@@ -1,4 +1,7 @@
+import type { AccessIdentity } from './security/access';
+
 export interface RouteContext {
+    identity: AccessIdentity;
     request: Request;
     env: Env;
     execution: ExecutionContext;
