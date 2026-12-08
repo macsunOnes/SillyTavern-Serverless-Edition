@@ -5,6 +5,8 @@ export interface StoryMessage { role: 'system' | 'assistant' | 'user'; content: 
 export interface StoryCard {
     name: string;
     first_mes: string;
+    alternate_greetings?: string[];
+    character_book?: { entries?: StoryEntry[] };
     description?: string;
     personality?: string;
     scenario?: string;
@@ -14,6 +16,9 @@ export interface StoryCard {
 }
 export interface StoryEntry {
     order?: number;
+    insertion_order?: number;
+    keys?: string[];
+    enabled?: boolean;
     constant?: boolean;
     disable?: boolean;
     key?: string[];
@@ -60,15 +65,36 @@ export function fields(raw: string, tag: '场景' | '状态' | '选项'): string
     return values;
 }
 
-export function parseTurn(raw: string, name: string, voice: boolean) {
-    const scene = fields(raw, '场景');
+interface StoryFormat {
+    scenePolicy: 'required' | 'inherit';
+    optionLength: number;
+}
+
+export function parseTurn(raw: string, name: string, voice: boolean, format: StoryFormat, previousScene?: string[]) {
+    const scene = format.scenePolicy === 'inherit' && previousScene?.length && !/<\/?场景(?:\s|>|$)/u.test(raw)
+        ? previousScene
+        : fields(raw, '场景');
     const [affinity, mood, thought] = fields(raw, '状态');
     const options = fields(raw, '选项');
     const blocks = blocksFor(raw, name, voice);
-    if (!/^\d+$/u.test(affinity ?? '') || Number(affinity) > 100 || new Set(options).size !== 3 || !blocks.length) {
+    if (!/^\d+$/u.test(affinity ?? '') || Number(affinity) > 100 || new Set(options).size !== 3 || options.some(option => option.length > format.optionLength) || !blocks.length) {
         throw new HttpError(422, '回复中的状态或行动选项不完整。');
     }
     return { scene, status: { affinity: Number(affinity), mood, thought }, options, blocks };
+}
+
+export type StoryTurn = ReturnType<typeof parseTurn>;
+
+export function actionSet(options: string[], id: string) {
+    return { action_set_id: id, items: options.map((label, index) => ({ action_id: String(index), kind: 'choice', label })) };
+}
+
+export function clientTurn(turn: StoryTurn, actionSetId: string) {
+    return { ...turn, schema_version: 1, actions: actionSet(turn.options, actionSetId),
+        blocks: turn.blocks.map((block, index, blocks) => ({ ...block, block_id: String(index),
+            kind: block.speaker ? 'dialogue' : index > 0 && blocks[index - 1]?.speaker && /^[（(]/u.test(block.text)
+                ? 'reaction' : 'narration',
+        })) };
 }
 
 export function storyMessages(
@@ -78,10 +104,10 @@ export function storyMessages(
     const info = [card.description, card.personality, card.scenario, card.system_prompt].filter(Boolean).join('\n\n');
     const selected: string[] = [];
     let size = info.length;
-    for (const entry of lore.toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0))) {
+    for (const entry of lore.toSorted((a, b) => (a.order ?? a.insertion_order ?? 0) - (b.order ?? b.insertion_order ?? 0))) {
         const content = entry.content?.trim();
-        if (!content || entry.disable || size + content.length >= 7200) continue;
-        if (entry.constant || entry.key?.some(key => key && recent.includes(key.toLowerCase()))) {
+        if (!content || entry.disable || entry.enabled === false || size + content.length >= 7200) continue;
+        if (entry.constant || (entry.key ?? entry.keys)?.some(key => key && recent.includes(key.toLowerCase()))) {
             selected.push(content);
             size += content.length;
         }
