@@ -121,37 +121,47 @@ export async function saveChat(env: Env, execution: ExecutionContext, input: Sav
 
     try {
         if (!existing) {
-            await env.DB.batch([
+            const results = await env.DB.batch([
                 env.DB.prepare(`
                     INSERT INTO chat_index(
                         id, scope, owner_id, name, current_revision, current_r2_key, metadata_json,
                         last_message, message_count, byte_length, created_at, updated_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(scope, owner_id, name) DO NOTHING
                 `).bind(
                     id, input.scope, input.ownerId, input.name, revision, r2Key, JSON.stringify(input.metadata),
                     input.lastMessage.slice(-400), input.messageCount, written.size, now, now,
                 ),
                 env.DB.prepare(`
                     INSERT INTO chat_revisions(chat_id, revision, r2_key, etag, byte_length, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                `).bind(id, revision, r2Key, written.httpEtag, written.size, now),
+                    SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chat_index WHERE id = ? AND current_r2_key = ?)
+                `).bind(id, revision, r2Key, written.httpEtag, written.size, now, id, r2Key),
                 env.DB.prepare(`
-                    INSERT INTO chat_search(chat_id, revision, search_text, updated_at) VALUES (?, ?, ?, ?)
-                `).bind(id, revision, input.searchText, now),
+                    INSERT INTO chat_search(chat_id, revision, search_text, updated_at)
+                    SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chat_index WHERE id = ? AND current_r2_key = ?)
+                `).bind(id, revision, input.searchText, now, id, r2Key),
             ]);
+            if (Number(results[0]?.meta.changes ?? 0) !== 1) {
+                await compensateRevision(env, id, revision, r2Key);
+                throw new HttpError(409, 'Chat revision conflict');
+            }
         } else {
             const results = await env.DB.batch([
                 env.DB.prepare(`
                     INSERT INTO chat_revisions(chat_id, revision, r2_key, etag, byte_length, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                `).bind(id, revision, r2Key, written.httpEtag, written.size, now),
+                    SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (
+                        SELECT 1 FROM chat_index WHERE id = ? AND current_revision = ? AND tombstoned_at IS NULL
+                    )
+                    ON CONFLICT(chat_id, revision) DO NOTHING
+                `).bind(id, revision, r2Key, written.httpEtag, written.size, now, id, expectedRevision),
                 env.DB.prepare(`
                     UPDATE chat_index SET current_revision = ?, current_r2_key = ?, metadata_json = ?,
                         last_message = ?, message_count = ?, byte_length = ?, updated_at = ?
                     WHERE id = ? AND current_revision = ? AND tombstoned_at IS NULL
+                        AND EXISTS (SELECT 1 FROM chat_revisions WHERE chat_id = ? AND revision = ? AND r2_key = ?)
                 `).bind(
                     revision, r2Key, JSON.stringify(input.metadata), input.lastMessage.slice(-400),
-                    input.messageCount, written.size, now, id, expectedRevision,
+                    input.messageCount, written.size, now, id, expectedRevision, id, revision, r2Key,
                 ),
             ]);
             if (Number(results[1]?.meta.changes ?? 0) !== 1) {
