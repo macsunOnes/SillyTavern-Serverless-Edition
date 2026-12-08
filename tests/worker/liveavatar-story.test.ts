@@ -1,6 +1,7 @@
 import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
+import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
 import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
 import { putState } from '../../src/worker/storage/state';
@@ -9,7 +10,7 @@ const opening = '<场景>小院|夜|静</场景>\n苏清漪：「师弟，进来
 const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>\n<选项>问她原因|请她指点|暂时离开</选项>';
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await putState(env, 'character', '苏清漪.png', {
@@ -49,6 +50,18 @@ it('loads the card, streams the next turn, and commits options to the same sessi
     await waitOnExecutionContext(say.task);
     expect(events.at(-1)).toMatchObject({ type: 'final', session, turn: { options: ['问她原因', '请她指点', '暂时离开'] } });
     expect(run.mock.calls[0]?.[1].messages[0].content).toContain('赵乾的修为是炼气圆满。');
+
+    const created = send('start', {});
+    const second = await (await created.response).json<{ session: string }>();
+    expect(second.session).not.toBe(session);
+    const list = send('list', {});
+    const summary = await (await list.response).json<{ sessions: { session: string; title: string }[] }>();
+    expect(summary.sessions).toEqual(expect.arrayContaining([expect.objectContaining({ session, title: '赵乾现在是什么修为？' }),
+        expect.objectContaining({ session: second.session, title: '' })]));
+    const resume = send('resume', { session });
+    const restored = await (await resume.response).json();
+    expect(restored).toMatchObject({ session, history: [{ choice: null }, { choice: '赵乾现在是什么修为？' }],
+        options: ['问她原因', '请她指点', '暂时离开'] });
 
     const stale = send('choose', { session, choice: '进屋' });
     expect((await stale.response).status).toBe(400);
