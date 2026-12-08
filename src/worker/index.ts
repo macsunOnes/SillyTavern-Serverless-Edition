@@ -12,6 +12,7 @@ import { registerJobRoutes } from './routes/jobs';
 import { registerMediaRoutes } from './routes/media';
 import { registerSpriteRoutes } from './routes/sprites';
 import { registerStateRoutes } from './routes/state';
+import { registerStoryRoutes } from './routes/story';
 import { registerSystemRoutes } from './routes/system';
 import { registerVectorRoutes } from './routes/vectors';
 export { MaintenanceWorkflow } from './workflows/maintenance';
@@ -22,6 +23,7 @@ registerAssetRoutes(router);
 registerBackupRoutes(router);
 registerStateRoutes(router);
 registerCharacterRoutes(router);
+registerStoryRoutes(router);
 registerChatRoutes(router);
 registerExtensionRoutes(router);
 registerAiRoutes(router);
@@ -55,8 +57,8 @@ export default {
         const url = new URL(request.url);
         try {
             validateRequestBoundary(request, env);
-            await requireAccess(request, env);
-            const response = await router.dispatch({ request, env, execution, url });
+            const identity = await requireAccess(request, env);
+            const response = await router.dispatch({ request, env, execution, url, identity });
             if (response) return withSecurityHeaders(response, env.APP_ORIGIN);
             if (mayFallBackToAssets(request)) return withSecurityHeaders(await env.ASSETS.fetch(request));
             return withSecurityHeaders(json({ error: 'Not found' }, { status: 404 }), env.APP_ORIGIN);
