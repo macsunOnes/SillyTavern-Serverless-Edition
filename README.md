@@ -14,7 +14,7 @@ Production origin: <https://sillytavern.zuens2020.work>
 - D1 is the source of truth for core metadata, settings, presets, cards, groups, worlds, immutable chat revision pointers, capability profiles, vector manifests, jobs, and migrations. It stores no credentials or embedding arrays.
 - R2 stores immutable chat revisions, cards, avatars, worlds, backgrounds, sprites, saved gallery media, attachments, backup parts, and vector rebuild source chunks.
 - KV is a disposable read cache. Every cached value can be regenerated from D1.
-- Models run only through the `AI` binding with AI Gateway `sillytavern`. Provider credentials and Unified Billing remain in Cloudflare and are not readable by the Worker.
+- Gateway models use the `AI` binding. The optional LiveAvatar Qwen chat profile uses a fixed Hugging Face Space endpoint and a Worker Secret.
 - Embedding is fixed to `@cf/baai/bge-m3`; vectors live in one 1024-dimensional cosine Vectorize index.
 - Long backups, garbage collection, Data Maid work, and vector rebuilds run in a Cloudflare Workflow with bounded batches.
 - Runtime git/zip extension installation and arbitrary endpoint proxies are permanently disabled. Bundled browser extensions, reviewed Gateway capability adapters, and deploy-time folders under `public/scripts/extensions/third-party` remain.
@@ -35,7 +35,7 @@ The deployment uses exactly one resource of each application type:
 
 Set the generated D1 and KV IDs and the Access Application AUD in `wrangler.jsonc`. Keep `workers_dev`, preview URLs, and `nodejs_compat` disabled.
 
-No application secret is required. Any BYOK credentials belong to the AI Gateway or its Secrets Store scope, never D1, Worker variables, browser storage, or the repository.
+No application secret is required for Gateway models. Store Gateway BYOK credentials in AI Gateway or its Secrets Store scope. The optional LiveAvatar Qwen credential is stored as a Worker Secret.
 
 ## Build and deploy
 
@@ -63,6 +63,8 @@ The first launch uses an empty database and bootstraps bundled defaults. Legacy 
 ## AI and vectors
 
 Open **AI Gateway Capabilities** in the UI and enter a Gateway model ID for each feature you want to enable. Chat, text, caption, classification, image, TTS, STT, translation, reasoning, tools, structured output, and native model web search are independent profiles. Unconfigured capabilities return `CAPABILITY_NOT_CONFIGURED`.
+
+For the private LiveAvatar deployment, set the `LIVEAVATAR_QWEN_HF_TOKEN` Worker Secret and set the Chat profile model ID to `liveavatar-qwen-9b`. The Worker sends requests to the configured Space and forwards its stream. The adapter supports up to 1,024 generated tokens and keeps the system message and most recent dialogue within the Space's 64-message limit. Verify the selected model from the deployed Chat capability profile and test a streamed completion through the Access-protected Worker. The Space release was verified to generate 1,024 tokens and reject a limit of 1,025 tokens. [Space release](https://huggingface.co/spaces/Jacksonone/liveavatar-qwen38-9b-stream/commit/4901b63843544aa54e2e40da00fbe6bceb8ebd3e)
 
 The embedding profile is fixed and cannot be edited in the UI. Vector insertion is limited to four 8 KiB chunks and 32 KiB total text per call; `topK` is at most 20; multi-collection queries accept at most eight collections and use one Vectorize lookup.
 
