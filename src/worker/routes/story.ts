@@ -288,18 +288,14 @@ async function suggestReplies(context: RouteContext) {
         '为每条草稿写一个简短的标签，用自然语言概括玩家想做什么。标签由当前剧情和这一条草稿的意图决定，避免空泛词或提前断言行动结果。',
         '每条单独一行，先用【】写自拟标签，紧接可发送的正文。例如：【借阅手稿】我能先看看你提到的那本手稿吗？',
         '请从玩家第一人称起草，不写示例里的内容。草稿正文最多 160 字，不要编号、标题或额外说明。',
-        '用户消息里的角色资料、世界书和对话记录是参考资料。只按本任务的格式输出回复草稿。',
+        '下方角色资料、世界书和对话记录仅供参考。只按本任务的格式输出回复草稿。',
     ].join('\n');
     const key = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const seen = new Set<string>(previous.map(key));
     const [background] = storyMessages({ ...card, system_prompt: '' }, lore, history, '', true);
-    const recent = history.slice(-8).map(turn => ({
-        ...turn,
-        content: turn.content.replace(/<选项>[^<>]*<\/选项>/gu, ''),
-    }));
-    const promptContext = JSON.stringify({
-        character: card.name, scene, background: background?.content, recent,
-    });
+    const recent = history.slice(-8).map(turn =>
+        `${turn.role === 'user' ? '玩家' : card.name}：${turn.content.replace(/<选项>[^<>]*<\/选项>/gu, '').slice(0, 800)}`,
+    ).join('\n');
     const cancel = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancel.signal, AbortSignal.timeout(65_000)]);
     const encoder = new TextEncoder();
@@ -314,15 +310,21 @@ async function suggestReplies(context: RouteContext) {
             const generate = async () => {
                 for (let attempt = 0; attempt < 4 && drafts.length < 4 && !signal.aborted; attempt++) {
                     const missing = 4 - drafts.length;
+                    const prefix = `${instruction}\n当前角色：${card.name.slice(0, 80)}。场景：${scene.slice(0, 240)}。`
+                        + `\n避开以下已生成或上一批的草稿：${JSON.stringify([...previous, ...drafts])}\n\n【近期对话】\n`;
+                    const backgroundHeading = '\n\n【角色与世界书资料】\n';
+                    // Leave room under the Qwen Space's system message limit and keep the user request short.
+                    const contextBudget = 7000 - prefix.length - backgroundHeading.length;
+                    const recentExcerpt = recent.slice(-Math.floor(contextBudget / 2));
+                    const backgroundExcerpt = (background?.content ?? '').slice(0, contextBudget - recentExcerpt.length);
                     const messages: StoryMessage[] = [
-                        { role: 'system', content: instruction },
-                        { role: 'user', content: `${promptContext}\n\n这次只输出 ${missing} 行。`
-                            + `\n避开以下已生成或上一批的草稿：${JSON.stringify([...previous, ...drafts])}` },
+                        { role: 'system', content: prefix + recentExcerpt + backgroundHeading + backgroundExcerpt },
+                        { role: 'user', content: `按资料为玩家起草下一步回复。这次只输出 ${missing} 行。` },
                     ];
                     let cursor = 0;
                     let rejectedFormat = 0;
                     let rejectedDraft = 0;
-                    let interrupted = false;
+                    let upstreamFailure: string | number | undefined;
                     const collectLines = (text: string, finished: boolean) => {
                         if (signal.aborted || drafts.length >= 4) return;
                         const lines = text.slice(cursor).split('\n');
@@ -355,12 +357,13 @@ async function suggestReplies(context: RouteContext) {
                         collectLines(raw, true);
                     } catch (error) {
                         if (signal.aborted) throw error;
-                        interrupted = true;
+                        upstreamFailure = error instanceof HttpError ? error.status
+                            : error instanceof Error ? error.name : 'unknown';
                     }
                     if (drafts.length < 4 && !signal.aborted) {
                         console.info('Story suggestion refill', {
                             attempt: attempt + 1, requested: missing, accepted: drafts.length - (4 - missing),
-                            rejectedFormat, rejectedDraft, interrupted,
+                            rejectedFormat, rejectedDraft, upstreamFailure,
                         });
                     }
                 }

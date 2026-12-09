@@ -145,6 +145,11 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     expect(response.headers.get('content-type')).toContain('application/x-ndjson');
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    const messages = run.mock.calls[0]?.[1].messages;
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('小院') });
+    expect(messages[0].content.length).toBeLessThanOrEqual(7000);
+    expect(messages[1]).toEqual({ role: 'user', content: '按资料为玩家起草下一步回复。这次只输出 4 行。' });
     delta('【打招呼】我先问候！\n【探');
     delta('听动静】我在门边停下，');
     delta('问她刚才听到了什么。\n');
