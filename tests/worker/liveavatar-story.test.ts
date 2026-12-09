@@ -145,14 +145,15 @@ it.each([false, true])('streams drafts without replacing actions (completion ret
     expect(response.headers.get('content-type')).toContain('application/x-ndjson');
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
-    delta('<建议>我先问候！</建议>\n<建议>我在门边停下，');
+    delta('<建议><标签>打招呼</标签>我先问候！</建议>\n<建议><标');
+    delta('签>探听动静</标签>我在门边停下，');
     delta('问她刚才听到了什么。</建议>\n');
     expect(await reader.read()).toMatchObject({
-        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
+        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '探听动静', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    const remaining = '<建议>我把灯提高，照向门外。</建议>\n<建议>我请她坐下来谈。</建议>\n<建议>我决定先去井边看看。</建议>';
+    const remaining = '<建议><标签>照亮门外</标签>我把灯提高，照向门外。</建议>\n<建议><标签>坐下谈谈</标签>我请她坐下来谈。</建议>\n<建议><标签>查看井台</标签>我决定先去井边看看。</建议>';
     if (retry) {
         upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
         upstream.close();
@@ -165,9 +166,9 @@ it.each([false, true])('streams drafts without replacing actions (completion ret
     let tail = '';
     for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
     expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-        { type: 'suggestion', index: 1, text: '我把灯提高，照向门外。' },
-        { type: 'suggestion', index: 2, text: '我请她坐下来谈。' },
-        { type: 'suggestion', index: 3, text: '我决定先去井边看看。' },
+        { type: 'suggestion', index: 1, label: '照亮门外', text: '我把灯提高，照向门外。' },
+        { type: 'suggestion', index: 2, label: '坐下谈谈', text: '我请她坐下来谈。' },
+        { type: 'suggestion', index: 3, label: '查看井台', text: '我决定先去井边看看。' },
         { type: 'done' },
     ]);
     await waitOnExecutionContext(context);
