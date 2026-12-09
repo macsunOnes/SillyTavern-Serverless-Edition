@@ -253,6 +253,20 @@ function proxyAiResponse(response: Response): Response {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+function qwenTextMessage(message: JsonObject): JsonObject {
+    const { content } = message;
+    if (typeof content === 'string') return message;
+    const unsupported = 'LiveAvatar Qwen only supports non-empty arrays of text blocks or plain text';
+    if (!Array.isArray(content) || content.length === 0) throw new HttpError(400, unsupported);
+    const text = content.map(value => {
+        const part = objectValue(value);
+        if (part.type !== 'text' || typeof part.text !== 'string') throw new HttpError(400, unsupported);
+        return part.text;
+    }).join('\n');
+    if (text.length > 131_072) throw new HttpError(413, 'A message is too large');
+    return { ...message, content: text };
+}
+
 export async function invokeCapability(
     context: Pick<RouteContext, 'env' | 'request'>,
     name: AICapability,
@@ -272,7 +286,7 @@ export async function invokeCapability(
             const requestBody = {
                 ...outbound,
                 model: liveAvatarQwenModel,
-                messages: system ? [system, ...recent] : recent,
+                messages: (system ? [system, ...recent] : recent).map(qwenTextMessage),
                 max_tokens: typeof outbound.max_tokens === 'number'
                     ? Math.min(outbound.max_tokens, liveAvatarQwenMaxTokens)
                     : undefined,

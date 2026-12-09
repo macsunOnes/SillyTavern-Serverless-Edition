@@ -280,6 +280,45 @@ describe('AI Gateway and Vectorize bindings', () => {
         }
     });
 
+    it('normalizes Qwen text blocks and rejects unsupported content before contacting the Space', async () => {
+        await responseJson(await request('/api/ai/capabilities/chat', {
+            modelId: 'liveavatar-qwen-9b', enabled: true,
+        }, { method: 'PUT' }));
+        const context = {
+            env: { ...env, LIVEAVATAR_QWEN_HF_TOKEN: 'test-token' },
+            request: new Request('https://test.example'),
+        };
+        const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, {
+            headers: { 'content-type': 'text/event-stream' },
+        }));
+        try {
+            const response = await invokeCapability(context, 'chat', {
+                messages: [
+                    { role: 'system', content: 'Story context' },
+                    { role: 'user', content: [{ type: 'text', text: 'First' }, { type: 'text', text: 'Second' }] },
+                ],
+                stream: true,
+                max_tokens: 2048,
+            });
+            expect(response.headers.get('content-type')).toBe('text/event-stream');
+            expect(JSON.parse(String(upstream.mock.calls[0]?.[1]?.body))).toMatchObject({
+                messages: [
+                    { role: 'system', content: 'Story context' },
+                    { role: 'user', content: 'First\nSecond' },
+                ],
+                stream: true,
+                max_tokens: 1024,
+            });
+
+            await expect(invokeCapability(context, 'chat', {
+                messages: [{ role: 'user', content: [{ type: 'text', text: 'First' }, { type: 'image_url' }] }],
+            })).rejects.toMatchObject({ status: 400, message: expect.stringContaining('only supports') });
+            expect(upstream).toHaveBeenCalledOnce();
+        } finally {
+            upstream.mockRestore();
+        }
+    });
+
     it('keeps gpt-oss visible replies within the completion budget', async () => {
         await responseJson(await request('/api/ai/capabilities/chat', {
             modelId: '@cf/openai/gpt-oss-20b', enabled: true,
