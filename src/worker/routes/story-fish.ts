@@ -18,7 +18,7 @@ class FishStreamError extends Error {}
 
 const transcriptionAnnotations = new Set([
     '背景音乐', '背景音', '音乐', '噪音', '噪声', '背景噪音', '背景噪声', '杂音', '环境音', '环境音效',
-    '回声', '混响', '背景有其他人的说话声', '背景有人说话', '背景说话声',
+    '回声', '混响', '背景嘈杂声', '背景有其他人的说话声', '背景有人说话', '背景说话声',
     '轻声耳语', '吸气声', '呼气声', '呼吸声', '咳嗽声', '笑声', '静音', '听不清',
     'background music', 'music', 'background noise', 'noise', 'background speech', 'echo', 'silence', 'inaudible', 'beep',
 ]);

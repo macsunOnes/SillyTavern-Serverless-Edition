@@ -21,6 +21,7 @@ it.each([
     ['[beep]', ''],
     ['【其他声学注记】。', ''],
     ['[beep]师姐，请等一下。', '师姐，请等一下。'],
+    ['我想问一件事。[背景嘈杂声]', '我想问一件事。'],
     ['请查一下【灵根】和[旧名]。', '请查一下【灵根】和[旧名]。'],
 ])('keeps spoken words while removing known Fish Audio annotations (%#)', (input, expected) => {
     expect(cleanStoryTranscript(input)).toBe(expected);
