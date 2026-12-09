@@ -119,3 +119,51 @@ it('keeps stories per character, restores inherited scenes, and rejects a supers
     expect(JSON.parse((await send('list', { character_id: 'suqingyi' })).data).sessions)
         .not.toEqual(expect.arrayContaining([expect.objectContaining({ session })]));
 });
+
+it('streams independently usable drafts without advancing the story or replacing its actions', async () => {
+    let upstream!: ReadableStreamDefaultController<Uint8Array>;
+    const encoder = new TextEncoder();
+    const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+        new ReadableStream<Uint8Array>({ start(controller) { upstream = controller; } }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    )));
+    const bindings = { ...env, AI: { run } as unknown as Ai };
+    async function send(action: string, payload: object) {
+        const context = createExecutionContext();
+        const response = await worker.fetch(new Request(`https://sillytavern.test/api/liveavatar/story/${action}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        }) as Parameters<typeof worker.fetch>[0], bindings, context);
+        return { response, context };
+    }
+    function delta(content: string) {
+        upstream.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`));
+    }
+    const { response: started } = await send('start', {});
+    const opening = await started.json<{ session: string; turn: { actions: unknown } }>();
+    const { session } = opening;
+    const { response, context } = await send('suggestions', { session, previous: ['我先问候。'] });
+    expect(response.headers.get('content-type')).toContain('application/x-ndjson');
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    delta('<建议>我先问候！</建议>\n<建议>我在门边停下，');
+    delta('问她刚才听到了什么。</建议>\n');
+    expect(await reader.read()).toMatchObject({
+        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
+    });
+    const { response: snapshot } = await send('resume', { session });
+    expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
+    delta('<建议>我把灯提高，照向门外。</建议>\n<建议>我请她坐下来谈。</建议>\n<建议>我决定先去井边看看。</建议>');
+    upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstream.close();
+    let tail = '';
+    for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
+    expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+        { type: 'suggestion', index: 1, text: '我把灯提高，照向门外。' },
+        { type: 'suggestion', index: 2, text: '我请她坐下来谈。' },
+        { type: 'suggestion', index: 3, text: '我决定先去井边看看。' },
+        { type: 'done' },
+    ]);
+    await waitOnExecutionContext(context);
+    const { response: restored } = await send('resume', { session });
+    expect(await restored.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
+});

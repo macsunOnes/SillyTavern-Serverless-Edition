@@ -264,6 +264,74 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
     return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
+async function suggestReplies(context: RouteContext) {
+    const body = await readJson(context.request, 4096);
+    const session = requireString(body.session, 'session', 36);
+    const previous = body.previous ?? [];
+    if (!Array.isArray(previous) || previous.length > 4
+        || previous.some(draft => typeof draft !== 'string' || draft.length > 220)) {
+        throw new HttpError(400, '上一批回复建议格式无效。');
+    }
+    const row = await context.env.DB.prepare(`SELECT history_json, scene_json, character_id, release_id
+        FROM liveavatar_story_turns WHERE id = ? AND owner = ?`)
+        .bind(session, context.identity.diagnosticId)
+        .first<{ history_json: string; scene_json: string | null; character_id: string; release_id: string }>();
+    if (!row) throw new HttpError(404, '没有找到这个故事。');
+    const character = resolveCharacter(row.character_id, row.release_id);
+    const card = await loadCard(context.env, character);
+    const lore = await loadWorld(context.env, card);
+    const history = JSON.parse(row.history_json) as StoryMessage[];
+    const scene = row.scene_json ? (JSON.parse(row.scene_json) as string[]).join('｜') : '';
+    const instruction = [
+        '暂停扮演角色，替玩家写四条可以直接发送的下一步回复草稿。每条从玩家视角写一到两句话，可以包含玩家台词或动作，不替其他角色说话，也不预写行动结果。',
+        '四条走向要明显不同：回应现有线索、采取具体行动、追问一个关键悬念、尝试另一条合理的路径。结合当前剧情，避免只是换措辞。',
+        '每条单独一行，格式为 <建议>完整草稿</建议>，输出四行。每条最多 160 字，不要编号、标题或额外说明。',
+        `当前场景：${scene}`,
+        `避开与上一批草稿相同或相近的内容：${JSON.stringify(previous)}`,
+    ].join('\n');
+    const key = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const seen = new Set<string>(previous.map(key));
+    const cancel = new AbortController();
+    const signal = AbortSignal.any([context.request.signal, cancel.signal, AbortSignal.timeout(45_000)]);
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+            const emit = (event: Record<string, unknown>) => {
+                if (!cancel.signal.aborted && !context.request.signal.aborted) {
+                    controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+                }
+            };
+            let cursor = 0;
+            let count = 0;
+            const generate = async () => {
+                await streamCompletion(context, storyMessages(card, lore, history, instruction, true), 850, signal, text => {
+                    if (signal.aborted || count >= 4) return;
+                    const pattern = /<建议>([^<>]*?)<\/建议>/gu;
+                    pattern.lastIndex = cursor;
+                    for (let match = pattern.exec(text); match && count < 4; match = pattern.exec(text)) {
+                        cursor = pattern.lastIndex;
+                        const draft = match[1]?.trim() ?? '';
+                        const normalized = key(draft);
+                        if (!normalized || draft.length > 220 || seen.has(normalized)) continue;
+                        seen.add(normalized);
+                        emit({ type: 'suggestion', index: count++, text: draft });
+                    }
+                });
+                if (count !== 4) throw new HttpError(502, '回复建议未全部生成，可以换一批。');
+                emit({ type: 'done' });
+            };
+            context.execution.waitUntil(generate()
+                .catch(() => emit({ type: 'error', error: count
+                    ? '回复建议未全部生成，可以换一批。' : '暂时无法生成回复建议，请重试。' }))
+                .finally(() => {
+                    if (!cancel.signal.aborted && !context.request.signal.aborted) controller.close();
+                }));
+        },
+        cancel() { cancel.abort(); },
+    });
+    return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
 async function refreshOptions(context: RouteContext, story: ActiveStory, card: StoryCard, lore: StoryEntry[]) {
     const key = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const seen = new Set(story.shown.map(key));
@@ -346,5 +414,6 @@ export function registerStoryRoutes(router: Router) {
     router.on('POST', '/api/liveavatar/story/start', startStory);
     router.on('POST', '/api/liveavatar/story/list', listStories);
     router.on('POST', '/api/liveavatar/story/resume', resumeStory);
+    router.on('POST', '/api/liveavatar/story/suggestions', suggestReplies);
     router.on('POST', '/api/liveavatar/story/:action', storyRequest);
 }
