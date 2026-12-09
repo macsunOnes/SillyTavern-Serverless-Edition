@@ -2,6 +2,7 @@ import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext 
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
 import characterSchema from '../../migrations/0004_liveavatar_story_characters.sql?raw';
+import releaseSchema from '../../migrations/0005_liveavatar_story_releases.sql?raw';
 import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
 import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
@@ -11,7 +12,7 @@ const opening = '<场景>小院|夜|静</场景>\n苏清漪：「师弟，进来
 const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>\n<选项>问她原因|请她指点|暂时离开</选项>';
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0005_liveavatar_story_releases.sql', releaseSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await putState(env, 'character', '苏清漪.png', {
@@ -118,4 +119,41 @@ it('keeps stories per character, restores inherited scenes, and rejects a supers
     expect((await send('resume', { session, character_id: 'suqingyi' })).response.status).toBe(404);
     expect(JSON.parse((await send('list', { character_id: 'suqingyi' })).data).sessions)
         .not.toEqual(expect.arrayContaining([expect.objectContaining({ session })]));
+});
+
+it('supports a new card using only release data and preserves its old release on resume', async () => {
+    const opening = '<场景>茶亭|午后|微风</场景>\n群友：「请坐。」\n<状态>27|谨慎</状态>\n<选项>坐下|道谢</选项>';
+    await putState(env, 'character', 'fixture-card.png', { data: { name: '群友', first_mes: opening } });
+    const config = { scenePolicy: 'inherit', optionCount: 2, optionLength: 12, statusFields: [
+        { key: 'attitude', label: '态度', type: 'integer', layout: 'summary' },
+        { key: 'disposition', label: '神色', type: 'text', layout: 'detail' },
+    ] };
+    await env.DB.prepare(`INSERT INTO liveavatar_story_releases
+        (character_id, release_id, card_file, subtitle, config_json, published)
+        VALUES ('fixture', 'fixture-v1', 'fixture-card.png', '兼容性样例', ?, 1)`).bind(JSON.stringify(config)).run();
+
+    async function send(path: string, payload: object) {
+        const task = createExecutionContext();
+        const response = await worker.fetch(new Request(`https://sillytavern.test/api/liveavatar/story/${path}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        }) as Parameters<typeof worker.fetch>[0], env, task);
+        const result = await response.json();
+        await waitOnExecutionContext(task);
+        return { status: response.status, result };
+    }
+    const catalog = await send('characters', {});
+    expect(catalog.result).toMatchObject({ characters: expect.arrayContaining([expect.objectContaining({
+        id: 'fixture', release_id: 'fixture-v1', name: '群友',
+    })]) });
+    const started = await send('start', { character_id: 'fixture' });
+    const session = (started.result as { session: string }).session;
+    expect(started.result).toMatchObject({ turn: { status_items: [
+        { key: 'attitude', label: '态度', value: 27 },
+        { key: 'disposition', label: '神色', value: '谨慎' },
+    ], options: ['坐下', '道谢'] } });
+    await env.DB.prepare("UPDATE liveavatar_story_releases SET published = 0 WHERE character_id = 'fixture'").run();
+    expect((await send('start', { character_id: 'fixture' })).status).toBe(404);
+    expect((await send('resume', { session })).result).toMatchObject({
+        character: { release_id: 'fixture-v1' }, history: [{ turn: { options: ['坐下', '道谢'] } }],
+    });
 });

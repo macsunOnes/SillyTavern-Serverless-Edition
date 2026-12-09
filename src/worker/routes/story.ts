@@ -3,7 +3,7 @@ import type { RouteContext, Router } from '../router';
 import { invokeCapability } from './ai';
 import { actionSet, blocksFor, clientTurn, fields, parseTurn, storyMessages,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryTurn } from './story-format';
-import { defaultCharacter, loadCard, loadWorld, openingCatalog, publicCharacter, resolveCharacter, storyCatalog,
+import { defaultCharacterId, loadCard, loadWorld, openingCatalog, publicCharacter, resolveCharacter, storyCatalog, storyPortrait,
     type StoryCharacter } from './story-characters';
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
 
@@ -23,7 +23,7 @@ const voiceInstruction = '每段台词先在引号内用 [简短可听语气] �
 
 async function startStory({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
-    const character = body.character_id === undefined ? defaultCharacter : resolveCharacter(body.character_id);
+    const character = await resolveCharacter(env, body.character_id ?? defaultCharacterId);
     if (body.release_id !== undefined && body.release_id !== character.release) {
         throw new HttpError(409, '角色版本已变更，请重新选择。');
     }
@@ -66,7 +66,7 @@ async function acquireStory(context: RouteContext, id: string): Promise<ActiveSt
     try {
         return { id, lease, history: JSON.parse(row.history_json) as StoryMessage[],
             options: JSON.parse(row.options_json) as string[], shown: JSON.parse(row.shown_json) as string[],
-            character: resolveCharacter(row.character_id, row.release_id), actionSetId: row.action_set_id || id,
+            character: await resolveCharacter(context.env, row.character_id, row.release_id), actionSetId: row.action_set_id || id,
             ...(row.scene_json ? { scene: JSON.parse(row.scene_json) as string[] } : {}) };
     } catch (error) {
         await releaseStory(context.env, { id, lease });
@@ -100,7 +100,7 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
 
 async function listStories({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
-    const character = body.character_id === undefined ? defaultCharacter : resolveCharacter(body.character_id);
+    const character = await resolveCharacter(env, body.character_id ?? defaultCharacterId);
     const rows = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt, character_id
         FROM liveavatar_story_turns WHERE owner = ? AND character_id = ? ORDER BY updated_at DESC, id ASC`)
         .bind(identity.diagnosticId, character.id).all<{ session: string; title: string; updatedAt: number }>();
@@ -121,7 +121,7 @@ async function resumeStory(context: RouteContext) {
     if (!latest || (body.character_id !== undefined && latest.character_id !== body.character_id)) {
         throw new HttpError(404, '没有找到这个故事。');
     }
-    const character = resolveCharacter(latest.character_id, latest.release_id);
+    const character = await resolveCharacter(context.env, latest.character_id, latest.release_id);
     const card = await loadCard(context.env, character);
     const history = rows.results.map(row => ({ choice: row.choice,
         turn: row.turn_json ? JSON.parse(row.turn_json)
@@ -209,9 +209,13 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     signal.addEventListener('abort', () => thisSpeech?.cancel(), { once: true });
                     let previous = '';
                     let nextUpdate = 0;
+                    const optionInstruction = story.character.optionCount
+                        ? `写出完整的 <选项> 标签，含${story.character.optionCount}条行动，每条不超过${story.character.optionLength}字。`
+                        : '本故事使用自由输入，不输出行动选项。';
                     const instruction = [
                         card.post_history_instructions,
-                        `先写短台词或简短旁白，保留完整 <状态> 和 <选项> 标签，每个行动不超过${story.character.optionLength}字。`,
+                        `先写台词或简短旁白。<状态> 依次填写：${story.character.statusFields.map(field => field.label).join("｜")}。`,
+                        optionInstruction,
                         story.character.scenePolicy === 'inherit'
                             ? `当前场景：${story.scene?.join('｜') ?? ''}。只有场景变化时在首行写出完整的 <场景> 标签。`
                             : '每轮都写出完整的 <场景> 标签。',
@@ -265,23 +269,25 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 async function refreshOptions(context: RouteContext, story: ActiveStory, card: StoryCard, lore: StoryEntry[]) {
+    const count = story.character.optionCount;
+    if (!count) throw new HttpError(422, '这个故事使用自由输入。');
     const key = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const seen = new Set(story.shown.map(key));
-    const instructions = '界面操作：换一批可选回复，剧情尚未推进。依据当前场景和已知事实，给玩家三条走向不同的选项。'
-        + `只输出一行 <选项>第一项|第二项|第三项</选项>，每项不超过${story.character.optionLength}字，避开最近的建议及其近义改写。`
+    const instructions = `界面操作：换一批可选回复，剧情尚未推进。依据当前场景和事实，给玩家${count}条走向不同的选项。`
+        + `只输出一行 <选项>，每项用 | 分隔，每项不超过${story.character.optionLength}字，避开最近的建议及其近义改写。`
         + `\n当前场景：${story.scene?.join('｜') ?? ''}。最近的建议：${story.shown.slice(-12).join('｜')}`;
     for (let attempt = 0; attempt < 3; attempt++) {
-        const request = attempt ? instructions + '\n输出三个全新选项，保留完整标签。' : instructions;
+        const request = attempt ? instructions + '\n输出全新选项，保留完整标签。' : instructions;
         const raw = await streamCompletion(context, storyMessages(card, lore, story.history, request, true),
             512, context.request.signal, () => undefined);
         let options;
         try {
-            options = fields(raw.split('\n').join(' '), '选项');
+            options = fields(raw.split('\n').join(' '), '选项', count);
         } catch {
             continue;
         }
         const keys = options.map(key);
-        if (new Set(keys).size !== 3 || keys.some(value => !value || seen.has(value))
+        if (new Set(keys).size !== count || keys.some(value => !value || seen.has(value))
             || options.some(value => value.length > story.character.optionLength)) continue;
         const actionSetId = crypto.randomUUID();
         await saveStory(context.env, story, story.history, options, [...story.shown, ...options], actionSetId);
@@ -324,7 +330,7 @@ async function storyRequest(context: RouteContext) {
         const lore = await loadWorld(context.env, card);
         if (action === 'options') return await refreshOptions(context, story, card, lore);
         let selection = action === 'choose' ? body.choice : body.text;
-        if (action === 'choose' && (body.action_set_id !== undefined || story.character.id !== defaultCharacter.id)) {
+        if (action === 'choose' && (body.action_set_id !== undefined || story.character.id !== defaultCharacterId)) {
             const item = actionSet(story.options, story.actionSetId).items.find(item => item.action_id === body.action_id);
             if (body.action_set_id !== story.actionSetId || !item) throw new HttpError(409, '选项已更新，请重新选择。');
             selection = item.label;
@@ -342,6 +348,8 @@ async function storyRequest(context: RouteContext) {
 }
 
 export function registerStoryRoutes(router: Router) {
+    router.on('GET', '/api/liveavatar/story/portrait/:character/:release', ({ env, request, params }) =>
+        storyPortrait(env, request, params.character, params.release));
     router.on('POST', '/api/liveavatar/story/characters', async ({ env }) => json({ characters: await storyCatalog(env) }));
     router.on('POST', '/api/liveavatar/story/start', startStory);
     router.on('POST', '/api/liveavatar/story/list', listStories);
