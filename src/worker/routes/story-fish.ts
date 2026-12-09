@@ -16,6 +16,21 @@ const maxAudio = 8 * 1024 * 1024;
 type VoiceEvent = (event: Record<string, unknown>) => void;
 class FishStreamError extends Error {}
 
+const transcriptionAnnotations = new Set([
+    '背景音乐', '背景音', '音乐', '噪音', '噪声', '背景噪音', '背景噪声', '杂音', '环境音', '环境音效',
+    '回声', '混响', '背景有其他人的说话声', '背景有人说话', '背景说话声',
+    '轻声耳语', '吸气声', '呼气声', '呼吸声', '咳嗽声', '笑声', '静音', '听不清',
+    'background music', 'music', 'background noise', 'noise', 'background speech', 'echo', 'silence', 'inaudible',
+]);
+
+export function cleanStoryTranscript(text: string): string {
+    const cleaned = text.replace(/<\|speaker:\d+\|>/gu, '')
+        .replace(/\[([^\[\]\r\n]{1,32})\]|［([^［］\r\n]{1,32})］|【([^【】\r\n]{1,32})】/gu,
+            (match: string, ascii?: string, fullWidth?: string, decorative?: string) =>
+                transcriptionAnnotations.has((ascii ?? fullWidth ?? decorative ?? '').trim().toLowerCase()) ? '' : match)
+        .trim();
+    return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned.slice(0, 500) : '';
+}
 
 export async function transcribeStoryAudio(env: Env, audio: Uint8Array, signal: AbortSignal): Promise<string> {
     if (!env.FISH_AUDIO_API_KEY) throw new HttpError(503, '云端录音识别尚未配置。');
@@ -27,7 +42,7 @@ export async function transcribeStoryAudio(env: Env, audio: Uint8Array, signal: 
     }).catch(() => null);
     if (!response?.ok) throw new HttpError(502, `云端录音识别暂时不可用（${response?.status ?? '网络连接失败'}）。`);
     const result = await response.json<{ text?: unknown }>();
-    return typeof result.text === 'string' ? result.text.replace(/<\|speaker:\d+\|>/gu, '').trim().slice(0, 500) : '';
+    return typeof result.text === 'string' ? cleanStoryTranscript(result.text) : '';
 }
 
 async function synthesize(env: Env, text: string, emit: VoiceEvent, signal: AbortSignal): Promise<void> {

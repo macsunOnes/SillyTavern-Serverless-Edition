@@ -1,7 +1,7 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability } from './ai';
-import { actionSet, blocksFor, clientTurn, fields, parseTurn, storyMessages,
+import { actionSet, blocksFor, clientTurn, fields, parseTurn, storyMessages, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryTurn } from './story-format';
 import { defaultCharacter, loadCard, loadWorld, openingCatalog, publicCharacter, resolveCharacter, storyCatalog,
     type StoryCharacter } from './story-characters';
@@ -257,6 +257,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 if (!signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
             };
             const complete = async () => {
+                const playerInput = history.at(-1)?.content ?? '';
                 emit({ type: 'preview', blocks: [] });
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
@@ -273,6 +274,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     let nextUpdate = 0;
                     const instruction = [
                         card.post_history_instructions,
+                        '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
                         `先写短台词或简短旁白，保留完整 <状态> 和 <选项> 标签，每个行动不超过${story.character.optionLength}字。`,
                         story.character.scenePolicy === 'inherit'
                             ? `当前场景：${story.scene?.join('｜') ?? ''}。只有场景变化时在首行写出完整的 <场景> 标签。`
@@ -282,7 +284,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     ].filter(Boolean).join('\n');
                     const raw = await streamCompletion(context, storyMessages(card, lore, history, instruction), budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
-                        const blocks = blocksFor(text, card.name, voice);
+                        const blocks = blocksFor(withoutStoryPlayerDialogue(text, card.name, playerInput), card.name, voice);
                         const encoded = JSON.stringify(blocks);
                         if (encoded === previous) return;
                         previous = encoded;
@@ -290,20 +292,23 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         speech?.feed(blocks);
                         emit({ type: 'preview', blocks });
                     });
+                    const continuation = withoutStoryPlayerDialogue(raw, card.name, playerInput);
                     let parsed: StoryTurn;
                     try {
-                        parsed = parseTurn(raw, card.name, voice, story.character, story.scene);
+                        parsed = parseTurn(continuation, card.name, voice, story.character, story.scene);
                     } catch (error) {
                         if (!retry) continue;
                         throw error;
                     }
                     if (signal.aborted) return;
-                    const content = voice ? raw.replace(/([「“])\s*\[[^\[\]\r\n]{1,48}\]\s*/gu, '$1') : raw;
+                    const withoutVoiceCues = (text: string) => voice
+                        ? text.replace(/([「“])\s*\[[^\[\]\r\n]{1,48}\]\s*/gu, '$1') : text;
+                    const content = withoutVoiceCues(continuation);
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn(parsed, actionSetId);
                     const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block) };
                     const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
-                        actionSetId, { choice: history.at(-1)?.content ?? '', raw: content, turn: snapshot });
+                        actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
                     speech?.feed(parsed.blocks, true);
                     emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId });
                     await speech?.finish();

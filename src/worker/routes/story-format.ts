@@ -25,6 +25,31 @@ export interface StoryEntry {
     content?: string;
 }
 
+const dialogueLead = /^([^：:「“]{1,16})[：:]\s*(?=[「“]|$)/u;
+
+function speechKey(text: string): string {
+    return text.normalize('NFKC').replace(/[\s\p{P}]+/gu, '');
+}
+
+export function withoutStoryPlayerDialogue(raw: string, character: string, input: string): string {
+    const playerText = speechKey(input);
+    let startedDialogue = false;
+    return raw.split('\n').filter(value => {
+        const line = value.trim();
+        const speaker = dialogueLead.exec(line)?.[1]?.trim();
+        if (speaker && speaker !== character && /^(?:你|玩家|用户|我$)/u.test(speaker)) return false;
+
+        // With no speaker label, only discard a leading quote that copies the current input.
+        const quote = /^[「“]\s*(?:\[[^\[\]\r\n]{1,48}\]\s*)?([^」”]*)([」”]|$)/u.exec(line);
+        if (!startedDialogue && quote && playerText.length >= 8) {
+            const quotedText = speechKey(quote[1] ?? '');
+            if (quotedText.startsWith(playerText) || (!quote[2] && playerText.startsWith(quotedText))) return false;
+        }
+        if (speaker || quote) startedDialogue = true;
+        return true;
+    }).join('\n');
+}
+
 export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock[] {
     const body = raw.replace(/<(场景|状态|选项)>[^<>]*<\/\1>/gu, '')
         .split(/<\/?(?:场景|状态|选项)(?:>|$)|<[场状选]?$/u)[0] ?? '';
@@ -32,7 +57,7 @@ export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock
     for (const value of body.split('\n')) {
         let line = value.trim();
         if (!line) continue;
-        const prefix = /^([^：:「“]{1,16})[：:]\s*(?=[「“]|$)/u.exec(line);
+        const prefix = dialogueLead.exec(line);
         const speaker = prefix?.[1]?.trim() || (/^[「“]/u.test(line) ? name : '');
         if (!speaker) {
             blocks.push({ text: line });

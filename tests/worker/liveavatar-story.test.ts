@@ -5,10 +5,39 @@ import characterSchema from '../../migrations/0004_liveavatar_story_characters.s
 import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
 import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
+import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
+import { withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import { putState } from '../../src/worker/storage/state';
 
 const opening = '<场景>小院|夜|静</场景>\n苏清漪：「师弟，进来吧。」\n<状态>30|平静|来得正好</状态>\n<选项>进屋|留在门口|向她问好</选项>';
 const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>\n<选项>问她原因|请她指点|暂时离开</选项>';
+
+it.each([
+    ['[背景音乐]我想请你看一看这封信。', '我想请你看一看这封信。'],
+    ['师姐，我好像突破了。 [噪音]', '师姐，我好像突破了。'],
+    ['<|speaker:0|>［回声］慢一点。【背景有其他人的说话声】', '慢一点。'],
+    ['先等等。[吸气声]我有事想问。', '先等等。我有事想问。'],
+    ['[轻声耳语][ background music ]。', ''],
+    ['请查一下【灵根】和[旧名]。', '请查一下【灵根】和[旧名]。'],
+])('keeps spoken words while removing known Fish Audio annotations (%#)', (input, expected) => {
+    expect(cleanStoryTranscript(input)).toBe(expected);
+});
+
+it('preserves character dialogue and second-person narration while removing a leading player echo', () => {
+    const input = '我想请你看一看这封信。';
+    expect(withoutStoryPlayerDialogue('「我想请你看一看', '师姐', input)).toBe('');
+    expect(withoutStoryPlayerDialogue([
+        '「我想请你看一看这封信……有事相求。」',
+        '你只觉得灯光暗了一些。',
+        '师姐：「我想请你看一看这封信？你说的是这句？」',
+        '玩家：「我决定立刻离开。」',
+        '侍从：「请留步。」',
+    ].join('\n'), '师姐', input)).toBe([
+        '你只觉得灯光暗了一些。',
+        '师姐：「我想请你看一看这封信？你说的是这句？」',
+        '侍从：「请留步。」',
+    ].join('\n'));
+});
 
 beforeAll(async () => {
     await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema]].map(([name, sql]) => ({
@@ -66,6 +95,41 @@ it('loads the card, streams the next turn, and commits options to the same sessi
 
     const stale = send('choose', { session, choice: '进屋' });
     expect((await stale.response).status).toBe(400);
+});
+
+it('does not emit or save an extra player line as part of the story turn', async () => {
+    const playerLine = '你看着师姐，声音有些沙哑：「我想请你看一看这封信……还有件事。」';
+    const output = reply.replace('苏清漪：', `${playerLine}\n你感觉晚风凉了一点。\n苏清漪：`);
+    const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: output } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    )));
+    const bindings = { ...env, AI: { run } as unknown as Ai };
+    async function send(path: string, body: object) {
+        const ctx = createExecutionContext();
+        const response = await worker.fetch(new Request(`https://sillytavern.test/api/liveavatar/story/${path}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        }) as Parameters<typeof worker.fetch>[0], bindings, ctx);
+        const data = await response.text();
+        await waitOnExecutionContext(ctx);
+        return data;
+    }
+    const { session } = JSON.parse(await send('start', {}));
+    const text = '我想请你看一看这封信。';
+    const events = (await send('say', { session, text })).trim().split('\n').map(line => JSON.parse(line));
+    expect(events.map(event => event.type)).toContain('preview');
+    const blocks = [{ text: '你感觉晚风凉了一点。' }, { speaker: '苏清漪', text: '赵乾炼气圆满。' }];
+    expect(events.at(-1)).toMatchObject({ type: 'final', turn: { blocks } });
+    expect(JSON.stringify(events)).not.toContain('还有件事');
+
+    const stored = await env.DB.prepare(`SELECT choice, raw, turn_json FROM liveavatar_story_transcript
+        WHERE session_id = ? AND sequence = 1`).bind(session).first<{ choice: string; raw: string; turn_json: string }>();
+    expect(stored?.choice).toBe(text);
+    expect(stored?.raw).toContain(playerLine);
+    expect(JSON.parse(stored!.turn_json)).toMatchObject({ blocks });
+    const head = await env.DB.prepare('SELECT history_json FROM liveavatar_story_turns WHERE id = ?')
+        .bind(session).first<{ history_json: string }>();
+    expect(head?.history_json).not.toContain('还有件事');
 });
 
 it('keeps stories per character, restores inherited scenes, and rejects a superseded action set', async () => {
