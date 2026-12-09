@@ -1,7 +1,7 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability } from './ai';
-import { actionSet, blocksFor, clientTurn, fields, parseTurn, storyMessages, withoutStoryPlayerDialogue,
+import { actionSet, blocksFor, clientTurn, parseTurn, storyMessages, withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryTurn } from './story-format';
 import { defaultCharacter, loadCard, loadWorld, openingCatalog, publicCharacter, resolveCharacter, storyCatalog,
     type StoryCharacter } from './story-characters';
@@ -11,10 +11,7 @@ interface ActiveStory {
     id: string;
     lease: string;
     history: StoryMessage[];
-    options: string[];
-    shown: string[];
     character: StoryCharacter;
-    actionSetId: string;
     scene?: string[];
 }
 
@@ -53,10 +50,9 @@ async function acquireStory(context: RouteContext, id: string): Promise<ActiveSt
     const now = Date.now();
     const row = await context.env.DB.prepare(`UPDATE liveavatar_story_turns
         SET lease = ?, lease_until = ? WHERE id = ? AND owner = ? AND lease_until <= ?
-        RETURNING history_json, options_json, shown_json, character_id, release_id, scene_json, action_set_id`)
+        RETURNING history_json, character_id, release_id, scene_json`)
         .bind(lease, now + 180_000, id, context.identity.diagnosticId, now)
-        .first<{ history_json: string; options_json: string; shown_json: string; character_id: string; release_id: string;
-            scene_json: string | null; action_set_id: string }>();
+        .first<{ history_json: string; character_id: string; release_id: string; scene_json: string | null }>();
     if (!row) {
         const existing = await context.env.DB.prepare(
             'SELECT 1 FROM liveavatar_story_turns WHERE id = ? AND owner = ?',
@@ -65,8 +61,7 @@ async function acquireStory(context: RouteContext, id: string): Promise<ActiveSt
     }
     try {
         return { id, lease, history: JSON.parse(row.history_json) as StoryMessage[],
-            options: JSON.parse(row.options_json) as string[], shown: JSON.parse(row.shown_json) as string[],
-            character: resolveCharacter(row.character_id, row.release_id), actionSetId: row.action_set_id || id,
+            character: resolveCharacter(row.character_id, row.release_id),
             ...(row.scene_json ? { scene: JSON.parse(row.scene_json) as string[] } : {}) };
     } catch (error) {
         await releaseStory(context.env, { id, lease });
@@ -129,7 +124,7 @@ async function resumeStory(context: RouteContext) {
         turn: row.turn_json ? JSON.parse(row.turn_json)
             : clientTurn(parseTurn(row.raw, card.name, false, character), session),
     }));
-    const options = JSON.parse(latest.options_json) as string[];
+    const options: string[] = [];
     return json({ session, character: publicCharacter(card, character), history, options,
         actions: actionSet(options, latest.action_set_id || session) });
 }
@@ -188,7 +183,7 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
         turn: row.turn_json ? JSON.parse(row.turn_json)
             : clientTurn(parseTurn(row.raw ?? '', card!.name, false, character), session),
     }));
-    const options = JSON.parse(head.options_json) as string[];
+    const options: string[] = [];
     return json({ ...sync, mode: before !== null ? 'page' : isDelta ? 'delta' : 'snapshot',
         history, options, actions: actionSet(options, head.revision),
         has_more: available.length > storyPageSize });
@@ -258,6 +253,9 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
             };
             const complete = async () => {
                 const playerInput = history.at(-1)?.content ?? '';
+                const narrativeHistory = history.map(message => message.role === 'assistant'
+                    ? { ...message, content: withoutStoryOptions(message.content) }
+                    : message);
                 emit({ type: 'preview', blocks: [] });
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
@@ -273,16 +271,16 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     let previous = '';
                     let nextUpdate = 0;
                     const instruction = [
-                        card.post_history_instructions,
+                        withoutStoryOptions(card.post_history_instructions ?? ''),
                         '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
-                        `先写短台词或简短旁白，保留完整 <状态> 和 <选项> 标签，每个行动不超过${story.character.optionLength}字。`,
+                        '先写短台词或简短旁白，保留完整 <状态> 标签。只续写剧情，不在正文附加回复选项或行动菜单。',
                         story.character.scenePolicy === 'inherit'
                             ? `当前场景：${story.scene?.join('｜') ?? ''}。只有场景变化时在首行写出完整的 <场景> 标签。`
                             : '每轮都写出完整的 <场景> 标签。',
                         voice ? voiceInstruction : '',
                         retry ? '台词最多两句，务必保留已输出标签的闭合符。' : '',
                     ].filter(Boolean).join('\n');
-                    const raw = await streamCompletion(context, storyMessages(card, lore, history, instruction), budget, signal, text => {
+                    const raw = await streamCompletion(context, storyMessages(card, lore, narrativeHistory, instruction), budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
                         const blocks = blocksFor(withoutStoryPlayerDialogue(text, card.name, playerInput), card.name, voice);
                         const encoded = JSON.stringify(blocks);
@@ -303,7 +301,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     if (signal.aborted) return;
                     const withoutVoiceCues = (text: string) => voice
                         ? text.replace(/([「“])\s*\[[^\[\]\r\n]{1,48}\]\s*/gu, '$1') : text;
-                    const content = withoutVoiceCues(continuation);
+                    const content = withoutStoryOptions(withoutVoiceCues(continuation));
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn(parsed, actionSetId);
                     const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block) };
@@ -449,35 +447,9 @@ async function suggestReplies(context: RouteContext) {
     return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
-async function refreshOptions(context: RouteContext, story: ActiveStory, card: StoryCard, lore: StoryEntry[]) {
-    const key = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-    const seen = new Set(story.shown.map(key));
-    const instructions = '界面操作：换一批可选回复，剧情尚未推进。依据当前场景和已知事实，给玩家三条走向不同的选项。'
-        + `只输出一行 <选项>第一项|第二项|第三项</选项>，每项不超过${story.character.optionLength}字，避开最近的建议及其近义改写。`
-        + `\n当前场景：${story.scene?.join('｜') ?? ''}。最近的建议：${story.shown.slice(-12).join('｜')}`;
-    for (let attempt = 0; attempt < 3; attempt++) {
-        const request = attempt ? instructions + '\n输出三个全新选项，保留完整标签。' : instructions;
-        const raw = await streamCompletion(context, storyMessages(card, lore, story.history, request, true),
-            512, context.request.signal, () => undefined);
-        let options;
-        try {
-            options = fields(raw.split('\n').join(' '), '选项');
-        } catch {
-            continue;
-        }
-        const keys = options.map(key);
-        if (new Set(keys).size !== 3 || keys.some(value => !value || seen.has(value))
-            || options.some(value => value.length > story.character.optionLength)) continue;
-        const actionSetId = crypto.randomUUID();
-        await saveStory(context.env, story, story.history, options, [...story.shown, ...options], actionSetId);
-        return json({ session: story.id, options, actions: actionSet(options, actionSetId), revision: actionSetId });
-    }
-    throw new HttpError(422, '暂时没有生成新的回复选项，可以再试一次。');
-}
-
 async function storyRequest(context: RouteContext) {
     const action = context.params.action ?? '';
-    if (!['choose', 'say', 'options', 'transcribe'].includes(action)) throw new HttpError(404, '未知的剧情入口。');
+    if (!['say', 'transcribe'].includes(action)) throw new HttpError(404, '未知的剧情入口。');
     if (action === 'transcribe') {
         const id = requireString(context.request.headers.get('X-Story-Session'), 'session', 36);
         const duration = Number(context.request.headers.get('X-Story-Audio-Duration'));
@@ -507,17 +479,8 @@ async function storyRequest(context: RouteContext) {
     try {
         const card = await loadCard(context.env, story.character);
         const lore = await loadWorld(context.env, card);
-        if (action === 'options') return await refreshOptions(context, story, card, lore);
-        let selection = action === 'choose' ? body.choice : body.text;
-        if (action === 'choose' && (body.action_set_id !== undefined || story.character.id !== defaultCharacter.id)) {
-            const item = actionSet(story.options, story.actionSetId).items.find(item => item.action_id === body.action_id);
-            if (body.action_set_id !== story.actionSetId || !item) throw new HttpError(409, '选项已更新，请重新选择。');
-            selection = item.label;
-        }
-        const choice = requireString(selection, 'text', 500).trim();
-        if (!choice || (action === 'choose' && !story.options.includes(choice))) {
-            throw new HttpError(400, '请输入文字或选择当前行动。');
-        }
+        const choice = requireString(body.text, 'text', 500).trim();
+        if (!choice) throw new HttpError(400, '请输入文字。');
         const response = replyStream(context, story, card, lore, [...story.history, { role: 'user', content: choice }], body.voice === true);
         streaming = true;
         return response;

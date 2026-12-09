@@ -10,7 +10,7 @@ import { withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format
 import { putState } from '../../src/worker/storage/state';
 
 const opening = '<场景>小院|夜|静</场景>\n苏清漪：「师弟，进来吧。」\n<状态>30|平静|来得正好</状态>\n<选项>进屋|留在门口|向她问好</选项>';
-const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>\n<选项>问她原因|请她指点|暂时离开</选项>';
+const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>';
 
 it.each([
     ['[背景音乐]我想请你看一看这封信。', '我想请你看一看这封信。'],
@@ -57,7 +57,7 @@ beforeAll(async () => {
         (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
 });
 
-it('loads the card, streams the next turn, and commits options to the same session', async () => {
+it('loads the card, streams and commits a turn without reply options', async () => {
     const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
         `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\ndata: [DONE]\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } },
@@ -82,7 +82,7 @@ it('loads the card, streams the next turn, and commits options to the same sessi
     expect(sayResponse.headers.get('content-type')).toContain('application/x-ndjson');
     const events = (await sayResponse.text()).trim().split('\n').map(line => JSON.parse(line));
     await waitOnExecutionContext(say.task);
-    expect(events.at(-1)).toMatchObject({ type: 'final', session, turn: { options: ['问她原因', '请她指点', '暂时离开'] } });
+    expect(events.at(-1)).toMatchObject({ type: 'final', session, turn: { options: [] } });
     expect(run.mock.calls[0]?.[1].messages[0].content).toContain('赵乾的修为是炼气圆满。');
 
     const created = send('start', {});
@@ -95,10 +95,12 @@ it('loads the card, streams the next turn, and commits options to the same sessi
     const resume = send('resume', { session });
     const restored = await (await resume.response).json();
     expect(restored).toMatchObject({ session, history: [{ choice: null }, { choice: '赵乾现在是什么修为？' }],
-        options: ['问她原因', '请她指点', '暂时离开'] });
+        options: [] });
 
     const stale = send('choose', { session, choice: '进屋' });
-    expect((await stale.response).status).toBe(400);
+    expect((await stale.response).status).toBe(404);
+    expect((await send('options', { session }).response).status).toBe(404);
+    expect(JSON.stringify(run.mock.calls[0]?.[1].messages)).not.toContain('<选项>');
 });
 
 it('does not emit or save an extra player line as part of the story turn', async () => {
@@ -136,7 +138,7 @@ it('does not emit or save an extra player line as part of the story turn', async
     expect(head?.history_json).not.toContain('还有件事');
 });
 
-it('keeps stories per character, restores inherited scenes, and rejects a superseded action set', async () => {
+it('keeps stories per character, and restores inherited scenes without action sets', async () => {
     const status = '\n<状态>28|平静|等他答复</状态>';
     const start = `<场景>御书房|夜|烛火微暖</场景>\n苏晚棠：「请看折子。」${status}\n<选项>接过折子|品尝蜜糕|询问近况</选项>`;
     const alternate = start.replace('御书房', '汴州灾民营');
@@ -146,7 +148,6 @@ it('keeps stories per character, restores inherited scenes, and rejects a supers
     } });
     const output = [
         `苏晚棠：「账册在这儿。」${status}\n<选项>翻看账册|继续询问|放下折子</选项>`,
-        '<选项>询问赈银|交给侍从|看看窗外</选项>',
         `<场景>御花园|深夜|雨声</场景>\n苏晚棠：「到了。」${status}\n<选项>找处避雨|撑开纸伞|沿路走走</选项>`,
     ];
     const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
@@ -173,12 +174,9 @@ it('keeps stories per character, restores inherited scenes, and rejects a supers
     expect(sameScene).toMatchObject({ type: 'final', turn: { scene: ['汴州灾民营', '夜', '烛火微暖'],
         schema_version: 1, blocks: [{ kind: 'dialogue', speaker: '苏晚棠' }] } });
     expect(run.mock.calls[0]?.[1].messages[0].content).toContain('账册在御书房。');
-    const refreshed = JSON.parse((await send('options', { session })).data);
-    const stale = await send('choose', { session, action_id: '0', action_set_id: sameScene.turn.actions.action_set_id });
-    expect(stale.response.status).toBe(409);
-    const choose = await send('choose', { session, action_id: '0', action_set_id: refreshed.actions.action_set_id });
-    expect(JSON.parse(choose.data.trim().split('\n').at(-1)!))
-        .toMatchObject({ type: 'final', turn: { scene: ['御花园', '深夜', '雨声'] } });
+    const next = await send('say', { session, text: '询问赈银' });
+    expect(JSON.parse(next.data.trim().split('\n').at(-1)!))
+        .toMatchObject({ type: 'final', turn: { scene: ['御花园', '深夜', '雨声'], options: [] } });
     const resumed = JSON.parse((await send('resume', { session, character_id: 'suwantang' })).data);
     expect(resumed.history.map((item: { turn: { scene: string[] } }) => item.turn.scene[0]))
         .toEqual(['汴州灾民营', '汴州灾民营', '御花园']);

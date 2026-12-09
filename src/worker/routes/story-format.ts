@@ -25,6 +25,10 @@ export interface StoryEntry {
     content?: string;
 }
 
+export function withoutStoryOptions(raw: string): string {
+    return raw.replace(/<选项>[^<>]*<\/选项>/gu, '').trim();
+}
+
 const dialogueLead = /^([^：:「“]{1,16})[：:]\s*(?=[「“]|$)/u;
 
 function speechKey(text: string): string {
@@ -81,7 +85,7 @@ export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock
     return blocks;
 }
 
-export function fields(raw: string, tag: '场景' | '状态' | '选项'): string[] {
+export function fields(raw: string, tag: '场景' | '状态'): string[] {
     const inside = new RegExp(`<${tag}>\\s*([^<>\\n]+?)\\s*</${tag}>`, 'u').exec(raw)?.[1];
     const values = inside?.split(/[|｜]/u).map(value => value.trim());
     if (values?.length !== 3 || values.some(value => !value)) {
@@ -92,7 +96,6 @@ export function fields(raw: string, tag: '场景' | '状态' | '选项'): string
 
 interface StoryFormat {
     scenePolicy: 'required' | 'inherit';
-    optionLength: number;
 }
 
 export function parseTurn(raw: string, name: string, voice: boolean, format: StoryFormat, previousScene?: string[]) {
@@ -100,12 +103,11 @@ export function parseTurn(raw: string, name: string, voice: boolean, format: Sto
         ? previousScene
         : fields(raw, '场景');
     const [affinity, mood, thought] = fields(raw, '状态');
-    const options = fields(raw, '选项');
     const blocks = blocksFor(raw, name, voice);
-    if (!/^\d+$/u.test(affinity ?? '') || Number(affinity) > 100 || new Set(options).size !== 3 || options.some(option => option.length > format.optionLength) || !blocks.length) {
-        throw new HttpError(422, '回复中的状态或行动选项不完整。');
+    if (!/^\d+$/u.test(affinity ?? '') || Number(affinity) > 100 || !blocks.length) {
+        throw new HttpError(422, '回复中的状态或剧情正文不完整。');
     }
-    return { scene, status: { affinity: Number(affinity), mood, thought }, options, blocks };
+    return { scene, status: { affinity: Number(affinity), mood, thought }, options: [] as string[], blocks };
 }
 
 export type StoryTurn = ReturnType<typeof parseTurn>;
@@ -126,14 +128,14 @@ export function storyMessages(
     card: StoryCard, lore: StoryEntry[], history: StoryMessage[], instruction: string, separateTurn = false,
 ): StoryMessage[] {
     const recent = history.slice(-5).map(turn => turn.content).join('\n').toLowerCase();
-    const info = [card.description, card.personality, card.scenario, card.system_prompt].filter(Boolean).join('\n\n');
+    const info = [card.description, card.personality, card.scenario, card.system_prompt].filter(Boolean).map(text => withoutStoryOptions(text!)).join('\n\n');
     const selected: string[] = [];
     let size = info.length;
     for (const entry of lore.toSorted((a, b) => (a.order ?? a.insertion_order ?? 0) - (b.order ?? b.insertion_order ?? 0))) {
         const content = entry.content?.trim();
         if (!content || entry.disable || entry.enabled === false || size + content.length >= 7200) continue;
         if (entry.constant || (entry.key ?? entry.keys)?.some(key => key && recent.includes(key.toLowerCase()))) {
-            selected.push(content);
+            selected.push(withoutStoryOptions(content));
             size += content.length;
         }
     }
