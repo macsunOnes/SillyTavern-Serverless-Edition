@@ -286,7 +286,8 @@ async function suggestReplies(context: RouteContext) {
         '暂停扮演角色，替玩家写可以直接发送的下一步回复草稿。每条从玩家视角写一到两句话，可以包含玩家台词或动作，不替其他角色说话，也不预写行动结果。',
         '让每条草稿走向明显不同，例如回应现有线索、采取具体行动、追问一个关键悬念、尝试另一条合理的路径。结合当前剧情，避免只是换措辞。',
         '为每条草稿写一个简短的标签，用自然语言概括玩家想做什么。标签由当前剧情和这一条草稿的意图决定，避免空泛词或提前断言行动结果。',
-        '每条单独一行，格式为 <建议><标签>简短行动目标</标签>完整草稿</建议>。草稿正文最多 160 字，不要编号、标题或额外说明。',
+        '每条单独一行，先用【】写自拟标签，紧接可发送的正文。例如：【借阅手稿】我能先看看你提到的那本手稿吗？',
+        '请从玩家第一人称起草，不写示例里的内容。草稿正文最多 160 字，不要编号、标题或额外说明。',
         `当前场景：${scene}`,
         `避开与上一批草稿相同或相近的内容：${JSON.stringify(previous)}`,
     ].join('\n');
@@ -309,12 +310,16 @@ async function suggestReplies(context: RouteContext) {
                     const missing = 4 - drafts.length;
                     const prompt = `${instruction}\n这次只输出 ${missing} 行。`
                         + (drafts.length ? `已经收到的草稿，禁止重写：${JSON.stringify(drafts)}` : '');
-                    await streamCompletion(context, storyMessages(card, lore, history, prompt, true), 850, signal, text => {
+                    const messages = storyMessages(card, lore, history, prompt, true);
+                    messages[0]!.content += '\n\n本次任务是替玩家起草输入。角色卡和历史仅提供剧情背景，最后一条消息指定本次输出格式。';
+                    const collectLines = (text: string, finished: boolean) => {
                         if (signal.aborted || drafts.length >= 4) return;
-                        const pattern = /<建议>\s*<标签>([^<>]+)<\/标签>([^<>]+)<\/建议>/gu;
-                        pattern.lastIndex = cursor;
-                        for (let match = pattern.exec(text); match && drafts.length < 4; match = pattern.exec(text)) {
-                            cursor = pattern.lastIndex;
+                        const lines = text.slice(cursor).split('\n');
+                        if (!finished) lines.pop();
+                        for (const line of lines) {
+                            cursor += line.length + 1;
+                            const match = /^\s*【([^【】]+)】\s*(.+?)\s*$/u.exec(line);
+                            if (!match) continue;
                             const label = match[1]!.trim().replace(/\s+/gu, ' ');
                             const draft = match[2]!.trim();
                             const normalized = key(draft);
@@ -322,8 +327,11 @@ async function suggestReplies(context: RouteContext) {
                             seen.add(normalized);
                             drafts.push(draft);
                             emit({ type: 'suggestion', index: drafts.length - 1, label, text: draft });
+                            if (drafts.length >= 4) break;
                         }
-                    });
+                    };
+                    const raw = await streamCompletion(context, messages, 850, signal, text => collectLines(text, false));
+                    collectLines(raw, true);
                 }
                 if (drafts.length !== 4) throw new HttpError(502, '回复建议未全部生成，可以换一批。');
                 emit({ type: 'done' });
