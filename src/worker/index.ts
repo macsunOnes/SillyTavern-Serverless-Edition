@@ -53,17 +53,18 @@ function mayFallBackToAssets(request: Request): boolean {
 
 export default {
     async fetch(request, env, execution): Promise<Response> {
-        if (request.method === 'OPTIONS') return optionsResponse(request, env);
         const url = new URL(request.url);
+        let origin: string | undefined;
         try {
-            validateRequestBoundary(request, env);
+            if (request.method === 'OPTIONS') return optionsResponse(request, env);
+            origin = validateRequestBoundary(request, env);
             const identity = await requireAccess(request, env);
             const response = await router.dispatch({ request, env, execution, url, identity });
-            if (response) return withSecurityHeaders(response, env.APP_ORIGIN);
+            if (response) return withSecurityHeaders(response, origin);
             if (mayFallBackToAssets(request)) return withSecurityHeaders(await env.ASSETS.fetch(request));
-            return withSecurityHeaders(json({ error: 'Not found' }, { status: 404 }), env.APP_ORIGIN);
+            return withSecurityHeaders(json({ error: 'Not found' }, { status: 404 }), origin);
         } catch (error) {
-            return withSecurityHeaders(errorResponse(error), env.APP_ORIGIN);
+            return withSecurityHeaders(errorResponse(error), origin);
         }
     },
 } satisfies ExportedHandler<Env>;

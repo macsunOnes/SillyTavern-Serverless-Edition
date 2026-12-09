@@ -103,6 +103,20 @@ describe('Cloudflare Access boundary', () => {
         const invalid = new Request(valid, { headers: { host: 'sillytavern.zuens2020.work', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' } });
         expect(() => validateRequestBoundary(invalid, boundaryEnv)).toThrow(HttpError);
     });
+
+    it('accepts the configured alias and keeps writes same-origin on both hosts', () => {
+        const primary = 'https://sillytavern.zuens2020.work';
+        const alias = 'https://story.aita.life';
+        const boundaryEnv = { APP_ORIGIN: primary, APP_ORIGIN_ALIAS: alias, TEST_BYPASS_ACCESS: 'false' } as const;
+        const write = (address: string, origin: string) => new Request(address + '/api/ping', {
+            method: 'POST',
+            headers: { host: new URL(address).host, origin, 'sec-fetch-site': 'same-origin' },
+        });
+        expect(validateRequestBoundary(write(alias, alias), boundaryEnv)).toBe(alias);
+        expect(validateRequestBoundary(write(primary, primary), boundaryEnv)).toBe(primary);
+        expect(() => validateRequestBoundary(write(alias, primary), boundaryEnv)).toThrow(HttpError);
+        expect(() => validateRequestBoundary(write('https://other.aita.life', 'https://other.aita.life'), boundaryEnv)).toThrow(HttpError);
+    });
 });
 
 describe('single-instance storage and routes', () => {
