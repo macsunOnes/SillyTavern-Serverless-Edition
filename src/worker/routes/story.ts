@@ -283,16 +283,16 @@ async function suggestReplies(context: RouteContext) {
     const history = JSON.parse(row.history_json) as StoryMessage[];
     const scene = row.scene_json ? (JSON.parse(row.scene_json) as string[]).join('｜') : '';
     const instruction = [
-        '暂停扮演角色，替玩家写四条可以直接发送的下一步回复草稿。每条从玩家视角写一到两句话，可以包含玩家台词或动作，不替其他角色说话，也不预写行动结果。',
-        '四条走向要明显不同：回应现有线索、采取具体行动、追问一个关键悬念、尝试另一条合理的路径。结合当前剧情，避免只是换措辞。',
-        '每条单独一行，格式为 <建议>完整草稿</建议>，输出四行。每条最多 160 字，不要编号、标题或额外说明。',
+        '暂停扮演角色，替玩家写可以直接发送的下一步回复草稿。每条从玩家视角写一到两句话，可以包含玩家台词或动作，不替其他角色说话，也不预写行动结果。',
+        '让每条草稿走向明显不同，例如回应现有线索、采取具体行动、追问一个关键悬念、尝试另一条合理的路径。结合当前剧情，避免只是换措辞。',
+        '每条单独一行，格式为 <建议>完整草稿</建议>。每条最多 160 字，不要编号、标题或额外说明。',
         `当前场景：${scene}`,
         `避开与上一批草稿相同或相近的内容：${JSON.stringify(previous)}`,
     ].join('\n');
     const key = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const seen = new Set<string>(previous.map(key));
     const cancel = new AbortController();
-    const signal = AbortSignal.any([context.request.signal, cancel.signal, AbortSignal.timeout(45_000)]);
+    const signal = AbortSignal.any([context.request.signal, cancel.signal, AbortSignal.timeout(65_000)]);
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -301,27 +301,33 @@ async function suggestReplies(context: RouteContext) {
                     controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
                 }
             };
-            let cursor = 0;
-            let count = 0;
+            const drafts: string[] = [];
             const generate = async () => {
-                await streamCompletion(context, storyMessages(card, lore, history, instruction, true), 850, signal, text => {
-                    if (signal.aborted || count >= 4) return;
-                    const pattern = /<建议>([^<>]*?)<\/建议>/gu;
-                    pattern.lastIndex = cursor;
-                    for (let match = pattern.exec(text); match && count < 4; match = pattern.exec(text)) {
-                        cursor = pattern.lastIndex;
-                        const draft = match[1]?.trim() ?? '';
-                        const normalized = key(draft);
-                        if (!normalized || draft.length > 220 || seen.has(normalized)) continue;
-                        seen.add(normalized);
-                        emit({ type: 'suggestion', index: count++, text: draft });
-                    }
-                });
-                if (count !== 4) throw new HttpError(502, '回复建议未全部生成，可以换一批。');
+                for (let attempt = 0; attempt < 2 && drafts.length < 4 && !signal.aborted; attempt++) {
+                    let cursor = 0;
+                    const missing = 4 - drafts.length;
+                    const prompt = `${instruction}\n这次只输出 ${missing} 行。`
+                        + (drafts.length ? `已经收到的草稿，禁止重写：${JSON.stringify(drafts)}` : '');
+                    await streamCompletion(context, storyMessages(card, lore, history, prompt, true), 850, signal, text => {
+                        if (signal.aborted || drafts.length >= 4) return;
+                        const pattern = /<建议>([^<>]*?)<\/建议>/gu;
+                        pattern.lastIndex = cursor;
+                        for (let match = pattern.exec(text); match && drafts.length < 4; match = pattern.exec(text)) {
+                            cursor = pattern.lastIndex;
+                            const draft = match[1]?.trim() ?? '';
+                            const normalized = key(draft);
+                            if (!normalized || draft.length > 220 || seen.has(normalized)) continue;
+                            seen.add(normalized);
+                            drafts.push(draft);
+                            emit({ type: 'suggestion', index: drafts.length - 1, text: draft });
+                        }
+                    });
+                }
+                if (drafts.length !== 4) throw new HttpError(502, '回复建议未全部生成，可以换一批。');
                 emit({ type: 'done' });
             };
             context.execution.waitUntil(generate()
-                .catch(() => emit({ type: 'error', error: count
+                .catch(() => emit({ type: 'error', error: drafts.length
                     ? '回复建议未全部生成，可以换一批。' : '暂时无法生成回复建议，请重试。' }))
                 .finally(() => {
                     if (!cancel.signal.aborted && !context.request.signal.aborted) controller.close();

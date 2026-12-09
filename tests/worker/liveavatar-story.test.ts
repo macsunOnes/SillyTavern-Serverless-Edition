@@ -120,7 +120,7 @@ it('keeps stories per character, restores inherited scenes, and rejects a supers
         .not.toEqual(expect.arrayContaining([expect.objectContaining({ session })]));
 });
 
-it('streams independently usable drafts without advancing the story or replacing its actions', async () => {
+it.each([false, true])('streams drafts without replacing actions (completion retry: %s)', async (retry) => {
     let upstream!: ReadableStreamDefaultController<Uint8Array>;
     const encoder = new TextEncoder();
     const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
@@ -152,7 +152,14 @@ it('streams independently usable drafts without advancing the story or replacing
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    delta('<建议>我把灯提高，照向门外。</建议>\n<建议>我请她坐下来谈。</建议>\n<建议>我决定先去井边看看。</建议>');
+    const remaining = '<建议>我把灯提高，照向门外。</建议>\n<建议>我请她坐下来谈。</建议>\n<建议>我决定先去井边看看。</建议>';
+    if (retry) {
+        upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
+        upstream.close();
+        await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+        expect(run.mock.calls[1]?.[1].messages.at(-1).content).toContain('这次只输出 3 行');
+    }
+    delta(remaining);
     upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
     upstream.close();
     let tail = '';
