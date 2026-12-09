@@ -120,7 +120,7 @@ it('keeps stories per character, restores inherited scenes, and rejects a supers
         .not.toEqual(expect.arrayContaining([expect.objectContaining({ session })]));
 });
 
-it.each([false, true])('streams drafts without replacing actions (completion retry: %s)', async (retry) => {
+it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams drafts without replacing actions (%s)', async (retry) => {
     let upstream!: ReadableStreamDefaultController<Uint8Array>;
     const encoder = new TextEncoder();
     const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
@@ -153,12 +153,20 @@ it.each([false, true])('streams drafts without replacing actions (completion ret
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    const remaining = '【照亮门外】我把灯提高，照向门外。\n【坐下谈谈】我请她坐下来谈。\n【查看井台】我决定先去井边看看。';
-    if (retry) {
-        upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
+    const remaining = '1. 【照亮门外】我把灯提高，照向门外。\n- [坐下谈谈]：我请她坐下来谈。\n**【查看井台】** 我决定先去井边看看。';
+    if (retry !== 'complete') {
+        const ending = retry === 'interrupted' ? 'data: {"error":"upstream failure"}\n\n' : 'data: [DONE]\n\n';
+        upstream.enqueue(encoder.encode(ending));
         upstream.close();
         await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
         expect(run.mock.calls[1]?.[1].messages.at(-1).content).toContain('这次只输出 3 行');
+    }
+    if (retry === 'short then interrupted') {
+        delta('非标准输出，不加入本批。\n');
+        upstream.enqueue(encoder.encode('data: {"error":"upstream failure"}\n\n'));
+        upstream.close();
+        await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+        expect(run.mock.calls[2]?.[1].messages.at(-1).content).toContain('这次只输出 3 行');
     }
     delta(remaining);
     upstream.enqueue(encoder.encode('data: [DONE]\n\n'));

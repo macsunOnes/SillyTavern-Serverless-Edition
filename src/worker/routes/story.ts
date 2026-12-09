@@ -288,11 +288,18 @@ async function suggestReplies(context: RouteContext) {
         '为每条草稿写一个简短的标签，用自然语言概括玩家想做什么。标签由当前剧情和这一条草稿的意图决定，避免空泛词或提前断言行动结果。',
         '每条单独一行，先用【】写自拟标签，紧接可发送的正文。例如：【借阅手稿】我能先看看你提到的那本手稿吗？',
         '请从玩家第一人称起草，不写示例里的内容。草稿正文最多 160 字，不要编号、标题或额外说明。',
-        `当前场景：${scene}`,
-        `避开与上一批草稿相同或相近的内容：${JSON.stringify(previous)}`,
+        '用户消息里的角色资料、世界书和对话记录是参考资料。只按本任务的格式输出回复草稿。',
     ].join('\n');
     const key = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const seen = new Set<string>(previous.map(key));
+    const [background] = storyMessages({ ...card, system_prompt: '' }, lore, history, '', true);
+    const recent = history.slice(-8).map(turn => ({
+        ...turn,
+        content: turn.content.replace(/<选项>[^<>]*<\/选项>/gu, ''),
+    }));
+    const promptContext = JSON.stringify({
+        character: card.name, scene, background: background?.content, recent,
+    });
     const cancel = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancel.signal, AbortSignal.timeout(65_000)]);
     const encoder = new TextEncoder();
@@ -305,33 +312,57 @@ async function suggestReplies(context: RouteContext) {
             };
             const drafts: string[] = [];
             const generate = async () => {
-                for (let attempt = 0; attempt < 2 && drafts.length < 4 && !signal.aborted; attempt++) {
-                    let cursor = 0;
+                for (let attempt = 0; attempt < 4 && drafts.length < 4 && !signal.aborted; attempt++) {
                     const missing = 4 - drafts.length;
-                    const prompt = `${instruction}\n这次只输出 ${missing} 行。`
-                        + (drafts.length ? `已经收到的草稿，禁止重写：${JSON.stringify(drafts)}` : '');
-                    const messages = storyMessages(card, lore, history, prompt, true);
-                    messages[0]!.content += '\n\n本次任务是替玩家起草输入。角色卡和历史仅提供剧情背景，最后一条消息指定本次输出格式。';
+                    const messages: StoryMessage[] = [
+                        { role: 'system', content: instruction },
+                        { role: 'user', content: `${promptContext}\n\n这次只输出 ${missing} 行。`
+                            + `\n避开以下已生成或上一批的草稿：${JSON.stringify([...previous, ...drafts])}` },
+                    ];
+                    let cursor = 0;
+                    let rejectedFormat = 0;
+                    let rejectedDraft = 0;
+                    let interrupted = false;
                     const collectLines = (text: string, finished: boolean) => {
                         if (signal.aborted || drafts.length >= 4) return;
                         const lines = text.slice(cursor).split('\n');
                         if (!finished) lines.pop();
                         for (const line of lines) {
                             cursor += line.length + 1;
-                            const match = /^\s*【([^【】]+)】\s*(.+?)\s*$/u.exec(line);
-                            if (!match) continue;
-                            const label = match[1]!.trim().replace(/\s+/gu, ' ');
-                            const draft = match[2]!.trim();
+                            const candidate = line.trim().replace(/^(?:[-*•]\s+|\d{1,2}[.)、．]\s*)/u, '');
+                            if (!candidate || candidate.startsWith('```')) continue;
+                            const match = /^(?:\*\*)?(?:【([^【】]+)】|\[([^\[\]]+)\])(?:\*\*)?\s*[:：]?\s*(.+)$/u.exec(candidate);
+                            if (!match) {
+                                rejectedFormat++;
+                                continue;
+                            }
+                            const label = (match[1] ?? match[2] ?? '').trim().replace(/\s+/gu, ' ');
+                            const draft = match[3]!.trim();
                             const normalized = key(draft);
-                            if (!label || !normalized || draft.length > 220 || seen.has(normalized)) continue;
+                            if (!label || !normalized || draft.length > 220 || seen.has(normalized)) {
+                                rejectedDraft++;
+                                continue;
+                            }
                             seen.add(normalized);
                             drafts.push(draft);
                             emit({ type: 'suggestion', index: drafts.length - 1, label, text: draft });
                             if (drafts.length >= 4) break;
                         }
                     };
-                    const raw = await streamCompletion(context, messages, 850, signal, text => collectLines(text, false));
-                    collectLines(raw, true);
+                    try {
+                        const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(24_000)]);
+                        const raw = await streamCompletion(context, messages, 850, attemptSignal, text => collectLines(text, false));
+                        collectLines(raw, true);
+                    } catch (error) {
+                        if (signal.aborted) throw error;
+                        interrupted = true;
+                    }
+                    if (drafts.length < 4 && !signal.aborted) {
+                        console.info('Story suggestion refill', {
+                            attempt: attempt + 1, requested: missing, accepted: drafts.length - (4 - missing),
+                            rejectedFormat, rejectedDraft, interrupted,
+                        });
+                    }
                 }
                 if (drafts.length !== 4) throw new HttpError(502, '回复建议未全部生成，可以换一批。');
                 emit({ type: 'done' });
