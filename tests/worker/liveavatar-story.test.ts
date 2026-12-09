@@ -188,3 +188,45 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     const { response: restored } = await send('resume', { session });
     expect(await restored.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
 });
+
+it('returns a bounded snapshot, unchanged confirmation, a delta and older pages', async () => {
+    async function send(action: string, payload: object) {
+        const context = createExecutionContext();
+        const response = await worker.fetch(new Request(`https://sillytavern.test/api/liveavatar/story/${action}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        }) as Parameters<typeof worker.fetch>[0], env, context);
+        await waitOnExecutionContext(context);
+        return response;
+    }
+    const started = await (await send('start', {})).json<{ session: string; revision: string; turn: unknown }>();
+    const { session, revision, turn } = started;
+    expect(started).toMatchObject({ sequence: 0, revision: expect.any(String) });
+    const sync = (payload: object) => send('resume', { session, sync: true, ...payload });
+    const alreadyCurrent = await sync({ known_revision: revision, after_sequence: 0 });
+    expect(alreadyCurrent.headers.get('cache-control')).toBe('no-store');
+    expect(await alreadyCurrent.json()).toEqual({ mode: 'unchanged', session, revision, latest_sequence: 0 });
+
+    // Updating actions alone changes the revision while keeping the same transcript sequence.
+    await env.DB.prepare('UPDATE liveavatar_story_turns SET action_set_id = ? WHERE id = ?')
+        .bind('new-actions', session).run();
+    const refreshed = await (await sync({ known_revision: revision, after_sequence: 0 })).json();
+    expect(refreshed).toMatchObject({ mode: 'delta', revision: 'new-actions', history: [],
+        actions: { action_set_id: 'new-actions' } });
+
+    await env.DB.batch(Array.from({ length: 14 }, (_, index) => env.DB.prepare(
+        'INSERT INTO liveavatar_story_transcript (session_id, sequence, raw, turn_json) VALUES (?, ?, ?, ?)',
+    ).bind(session, index + 1, opening, JSON.stringify(turn))));
+    const snapshot = await (await sync({ known_revision: revision, after_sequence: 0 })).json<{
+        mode: string; latest_sequence: number; has_more: boolean; history: { sequence: number }[];
+    }>();
+    expect(snapshot).toMatchObject({ mode: 'snapshot', latest_sequence: 14, has_more: true });
+    expect(snapshot.history.map(entry => entry.sequence)).toEqual(Array.from({ length: 12 }, (_, index) => index + 3));
+    expect(await (await sync({ known_revision: 'new-actions', after_sequence: 13 })).json()).toMatchObject({
+        mode: 'delta', history: [{ sequence: 14 }],
+    });
+    expect(await (await sync({ before_sequence: 3 })).json()).toMatchObject({
+        mode: 'page', has_more: false, history: [{ sequence: 0 }, { sequence: 1 }, { sequence: 2 }],
+    });
+    expect((await sync({ before_sequence: 3, after_sequence: 2 })).status).toBe(400);
+    expect((await sync({ character_id: 'suwantang' })).status).toBe(404);
+});

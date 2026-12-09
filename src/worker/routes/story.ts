@@ -45,7 +45,7 @@ async function startStory({ env, identity, request }: RouteContext) {
         env.DB.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, raw, turn_json)
             VALUES (?, 0, ?, ?)`).bind(id, opening.raw, JSON.stringify(turn)),
     ]);
-    return json({ session: id, character: publicCharacter(card, character), turn });
+    return json({ session: id, character: publicCharacter(card, character), turn, revision: actionSetId, sequence: 0 });
 }
 
 async function acquireStory(context: RouteContext, id: string): Promise<ActiveStory> {
@@ -92,10 +92,11 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
     if (completed) statements.push(env.DB.prepare(`INSERT INTO liveavatar_story_transcript
         (session_id, sequence, choice, raw, turn_json)
         SELECT id, COALESCE((SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = id), -1) + 1, ?, ?, ?
-        FROM liveavatar_story_turns WHERE id = ? AND lease = ?`)
+        FROM liveavatar_story_turns WHERE id = ? AND lease = ? RETURNING sequence`)
         .bind(completed.choice, completed.raw, JSON.stringify(completed.turn), story.id, story.lease));
-    const [result] = await env.DB.batch(statements);
+    const [result, inserted] = await env.DB.batch<{ sequence: number }>(statements);
     if (!result?.meta.changes) throw new HttpError(409, '故事已更新，请再试一次。');
+    return inserted?.results[0]?.sequence;
 }
 
 async function listStories({ env, identity, request }: RouteContext) {
@@ -110,6 +111,7 @@ async function listStories({ env, identity, request }: RouteContext) {
 async function resumeStory(context: RouteContext) {
     const body = await readJson(context.request, 4096);
     const session = requireString(body.session, 'session', 36);
+    if (body.sync === true) return syncStory(context, session, body);
     const rows = await context.env.DB.prepare(`SELECT transcript.choice, transcript.raw, transcript.turn_json,
         sessions.options_json, sessions.character_id, sessions.release_id, sessions.action_set_id
         FROM liveavatar_story_turns AS sessions
@@ -130,6 +132,66 @@ async function resumeStory(context: RouteContext) {
     const options = JSON.parse(latest.options_json) as string[];
     return json({ session, character: publicCharacter(card, character), history, options,
         actions: actionSet(options, latest.action_set_id || session) });
+}
+
+const storyPageSize = 12;
+
+function storyCursor(value: unknown): number | null {
+    if (value === undefined) return null;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        throw new HttpError(400, '无效的剧情游标。');
+    }
+    return value;
+}
+
+async function syncStory(context: RouteContext, session: string, body: Record<string, unknown>) {
+    const after = storyCursor(body.after_sequence);
+    const before = storyCursor(body.before_sequence);
+    if (after !== null && before !== null) throw new HttpError(400, '无效的剧情游标组合。');
+    const known = body.known_revision === undefined ? null : requireString(body.known_revision, 'known_revision', 36);
+    const rows = await context.env.DB.prepare(`WITH head AS (
+        SELECT id, COALESCE(NULLIF(action_set_id, ''), id) AS revision, character_id, release_id, options_json,
+            (SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = s.id) AS latest_sequence
+        FROM liveavatar_story_turns AS s WHERE id = ?1 AND owner = ?2
+    )
+    SELECT head.*, transcript.sequence, transcript.choice, transcript.raw, transcript.turn_json
+    FROM head LEFT JOIN liveavatar_story_transcript AS transcript ON transcript.session_id = head.id
+        AND transcript.sequence IN (
+            SELECT sequence FROM liveavatar_story_transcript
+            WHERE session_id = head.id AND (?3 IS NULL OR sequence < ?3)
+                AND (?3 IS NOT NULL OR ?4 IS NULL OR head.revision != ?4 OR head.latest_sequence IS NOT ?5)
+            ORDER BY sequence DESC LIMIT 13
+        )
+    ORDER BY transcript.sequence ASC`).bind(session, context.identity.diagnosticId, before, known, after).all<{
+        revision: string; character_id: string; release_id: string; options_json: string;
+        latest_sequence: number | null; sequence: number | null; choice: string | null;
+        raw: string | null; turn_json: string | null;
+    }>();
+    const head = rows.results[0];
+    if (!head || head.latest_sequence === null ||
+        (body.character_id !== undefined && body.character_id !== head.character_id)) {
+        throw new HttpError(404, '没有找到这个故事。');
+    }
+    const sync = { session, revision: head.revision, latest_sequence: head.latest_sequence };
+    if (before === null && known === head.revision && after === head.latest_sequence) {
+        return json({ ...sync, mode: 'unchanged' });
+    }
+    const available = rows.results.filter(row => row.sequence !== null);
+    const page = available.slice(-storyPageSize);
+    const isDelta = before === null && after !== null && after <= head.latest_sequence
+        && (after === head.latest_sequence || (page[0]?.sequence ?? 0) <= after + 1);
+    const records = isDelta ? page.filter(row => row.sequence! > after) : page;
+    const needsLegacyCard = records.some(row => !row.turn_json);
+    const character = resolveCharacter(head.character_id, head.release_id);
+    const card = needsLegacyCard ? await loadCard(context.env, character) : undefined;
+    const history = records.map(row => ({ sequence: row.sequence!, choice: row.choice,
+        turn: row.turn_json ? JSON.parse(row.turn_json)
+            : clientTurn(parseTurn(row.raw ?? '', card!.name, false, character), session),
+    }));
+    const options = JSON.parse(head.options_json) as string[];
+    return json({ ...sync, mode: before !== null ? 'page' : isDelta ? 'delta' : 'snapshot',
+        history, options, actions: actionSet(options, head.revision),
+        has_more: available.length > storyPageSize });
 }
 
 async function streamCompletion(
@@ -240,10 +302,10 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn(parsed, actionSetId);
                     const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block) };
-                    await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
+                    const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
                         actionSetId, { choice: history.at(-1)?.content ?? '', raw: content, turn: snapshot });
                     speech?.feed(parsed.blocks, true);
-                    emit({ type: 'final', session: story.id, turn: snapshot });
+                    emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId });
                     await speech?.finish();
                     return;
                 }
@@ -403,7 +465,7 @@ async function refreshOptions(context: RouteContext, story: ActiveStory, card: S
             || options.some(value => value.length > story.character.optionLength)) continue;
         const actionSetId = crypto.randomUUID();
         await saveStory(context.env, story, story.history, options, [...story.shown, ...options], actionSetId);
-        return json({ session: story.id, options, actions: actionSet(options, actionSetId) });
+        return json({ session: story.id, options, actions: actionSet(options, actionSetId), revision: actionSetId });
     }
     throw new HttpError(422, '暂时没有生成新的回复选项，可以再试一次。');
 }
