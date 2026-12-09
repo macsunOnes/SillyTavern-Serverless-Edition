@@ -1,6 +1,8 @@
 import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
+import characterSchema from '../../migrations/0004_liveavatar_story_characters.sql?raw';
+import releaseSchema from '../../migrations/0005_liveavatar_story_releases.sql?raw';
 import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
 import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
@@ -10,7 +12,7 @@ const opening = '<场景>小院|夜|静</场景>\n苏清漪：「师弟，进来
 const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>\n<选项>问她原因|请她指点|暂时离开</选项>';
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0005_liveavatar_story_releases.sql', releaseSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await putState(env, 'character', '苏清漪.png', {
@@ -65,4 +67,93 @@ it('loads the card, streams the next turn, and commits options to the same sessi
 
     const stale = send('choose', { session, choice: '进屋' });
     expect((await stale.response).status).toBe(400);
+});
+
+it('keeps stories per character, restores inherited scenes, and rejects a superseded action set', async () => {
+    const status = '\n<状态>28|平静|等他答复</状态>';
+    const start = `<场景>御书房|夜|烛火微暖</场景>\n苏晚棠：「请看折子。」${status}\n<选项>接过折子|品尝蜜糕|询问近况</选项>`;
+    const alternate = start.replace('御书房', '汴州灾民营');
+    await putState(env, 'character', '苏晚棠.png', { data: {
+        name: '苏晚棠', first_mes: start, alternate_greetings: [alternate],
+        character_book: { entries: [{ enabled: true, keys: ['账册'], content: '账册在御书房。' }] },
+    } });
+    const output = [
+        `苏晚棠：「账册在这儿。」${status}\n<选项>翻看账册|继续询问|放下折子</选项>`,
+        '<选项>询问赈银|交给侍从|看看窗外</选项>',
+        `<场景>御花园|深夜|雨声</场景>\n苏晚棠：「到了。」${status}\n<选项>找处避雨|撑开纸伞|沿路走走</选项>`,
+    ];
+    const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: output.shift() } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    )));
+    const bindings = { ...env, AI: { run } as unknown as Ai };
+    async function send(path: string, body: object) {
+        const ctx = createExecutionContext();
+        const response = await worker.fetch(new Request(`https://sillytavern.test/api/liveavatar/story/${path}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        }) as Parameters<typeof worker.fetch>[0], bindings, ctx);
+        const data = await response.text();
+        await waitOnExecutionContext(ctx);
+        return { response, data };
+    }
+    const catalog = JSON.parse((await send('characters', {})).data);
+    expect(catalog.characters.map((item: { id: string }) => item.id)).toEqual(['suqingyi', 'suwantang']);
+    expect(catalog.characters[1].openings.map((item: { title: string }) => item.title)).toEqual(['御书房', '汴州灾民营']);
+    const created = JSON.parse((await send('start', { character_id: 'suwantang', opening_id: '1' })).data);
+    const { session } = created;
+    const say = await send('say', { session, text: '看一下账册。' });
+    const sameScene = JSON.parse(say.data.trim().split('\n').at(-1)!);
+    expect(sameScene).toMatchObject({ type: 'final', turn: { scene: ['汴州灾民营', '夜', '烛火微暖'],
+        schema_version: 1, blocks: [{ kind: 'dialogue', speaker: '苏晚棠' }] } });
+    expect(run.mock.calls[0]?.[1].messages[0].content).toContain('账册在御书房。');
+    const refreshed = JSON.parse((await send('options', { session })).data);
+    const stale = await send('choose', { session, action_id: '0', action_set_id: sameScene.turn.actions.action_set_id });
+    expect(stale.response.status).toBe(409);
+    const choose = await send('choose', { session, action_id: '0', action_set_id: refreshed.actions.action_set_id });
+    expect(JSON.parse(choose.data.trim().split('\n').at(-1)!))
+        .toMatchObject({ type: 'final', turn: { scene: ['御花园', '深夜', '雨声'] } });
+    const resumed = JSON.parse((await send('resume', { session, character_id: 'suwantang' })).data);
+    expect(resumed.history.map((item: { turn: { scene: string[] } }) => item.turn.scene[0]))
+        .toEqual(['汴州灾民营', '汴州灾民营', '御花园']);
+    expect(resumed.history.at(-1).choice).toBe('询问赈银');
+    expect((await send('resume', { session, character_id: 'suqingyi' })).response.status).toBe(404);
+    expect(JSON.parse((await send('list', { character_id: 'suqingyi' })).data).sessions)
+        .not.toEqual(expect.arrayContaining([expect.objectContaining({ session })]));
+});
+
+it('supports a new card using only release data and preserves its old release on resume', async () => {
+    const opening = '<场景>茶亭|午后|微风</场景>\n群友：「请坐。」\n<状态>27|谨慎</状态>\n<选项>坐下|道谢</选项>';
+    await putState(env, 'character', 'fixture-card.png', { data: { name: '群友', first_mes: opening } });
+    const config = { scenePolicy: 'inherit', optionCount: 2, optionLength: 12, statusFields: [
+        { key: 'attitude', label: '态度', type: 'integer', layout: 'summary' },
+        { key: 'disposition', label: '神色', type: 'text', layout: 'detail' },
+    ] };
+    await env.DB.prepare(`INSERT INTO liveavatar_story_releases
+        (character_id, release_id, card_file, subtitle, config_json, published)
+        VALUES ('fixture', 'fixture-v1', 'fixture-card.png', '兼容性样例', ?, 1)`).bind(JSON.stringify(config)).run();
+
+    async function send(path: string, payload: object) {
+        const task = createExecutionContext();
+        const response = await worker.fetch(new Request(`https://sillytavern.test/api/liveavatar/story/${path}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        }) as Parameters<typeof worker.fetch>[0], env, task);
+        const result = await response.json();
+        await waitOnExecutionContext(task);
+        return { status: response.status, result };
+    }
+    const catalog = await send('characters', {});
+    expect(catalog.result).toMatchObject({ characters: expect.arrayContaining([expect.objectContaining({
+        id: 'fixture', release_id: 'fixture-v1', name: '群友',
+    })]) });
+    const started = await send('start', { character_id: 'fixture' });
+    const session = (started.result as { session: string }).session;
+    expect(started.result).toMatchObject({ turn: { status_items: [
+        { key: 'attitude', label: '态度', value: 27 },
+        { key: 'disposition', label: '神色', value: '谨慎' },
+    ], options: ['坐下', '道谢'] } });
+    await env.DB.prepare("UPDATE liveavatar_story_releases SET published = 0 WHERE character_id = 'fixture'").run();
+    expect((await send('start', { character_id: 'fixture' })).status).toBe(404);
+    expect((await send('resume', { session })).result).toMatchObject({
+        character: { release_id: 'fixture-v1' }, history: [{ turn: { options: ['坐下', '道谢'] } }],
+    });
 });
