@@ -7,7 +7,7 @@ import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
 import { serveAitaStory } from '../../src/worker/aita-story';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
-import { withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
+import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
 import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
 
@@ -53,6 +53,21 @@ async function publishFixture(id: string, data: StoryCard, entries: StoryEntry[]
         env.DB.prepare('INSERT INTO aita_character_directory VALUES (?, ?)').bind(id, release),
     ]);
 }
+
+it('keeps the prior validated scene for inherited continuation with an incomplete new scene', () => {
+    const previous = ['小院', '深夜', '平静'];
+    const malformed = '<场景>只有一个值</场景>\n苏清漪：「请进。」\n<状态>30|平静|来了。</状态>';
+    expect(parseTurn(malformed, '苏清漪', false, { scenePolicy: 'inherit' }, previous)).toMatchObject({ scene: previous });
+    expect(() => parseTurn(malformed, '苏清漪', false, { scenePolicy: 'required' }, previous)).toThrow('回复缺少完整的场景');
+    expect(() => parseTurn(malformed, '苏清漪', false, { scenePolicy: 'inherit' })).toThrow('回复缺少完整的场景');
+});
+
+it('uses the stored status only when continuing a story without a valid update', () => {
+    const previous = { affinity: 29, mood: '平静', thought: '来了。' };
+    const continuation = '<场景>院子|深夜|烛火</场景>\n苏清漪：「请进。」';
+    expect(parseTurn(continuation, '苏清漪', false, { scenePolicy: 'required' }, undefined, previous).status).toEqual(previous);
+    expect(() => parseTurn(continuation, '苏清漪', false, { scenePolicy: 'required' })).toThrow('回复缺少完整的状态');
+});
 
 beforeAll(async () => {
     await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema]].map(([name, sql]) => ({

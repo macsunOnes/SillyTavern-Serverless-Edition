@@ -1,4 +1,8 @@
 import { HttpError } from '../http';
+import { evaluateStoryLore, loreNumber, lorePosition, loreRole, loreSetting, loreTokenEstimate, storyPlainPattern,
+    type StoryEntry, type StoryWorld } from './story-lore';
+import { resolvedPresetPrompts, type StoryPreset } from './story-preset';
+export type { StoryEntry } from './story-lore';
 
 export interface StoryBlock { text: string; speaker?: string; voice_cue?: string }
 export interface StoryMessage { role: 'system' | 'assistant' | 'user'; content: string }
@@ -13,21 +17,18 @@ export interface StoryCard {
     mes_example?: string;
     system_prompt?: string;
     post_history_instructions?: string;
-    extensions?: { world?: string };
-}
-export interface StoryEntry {
-    order?: number;
-    insertion_order?: number;
-    keys?: string[];
-    enabled?: boolean;
-    constant?: boolean;
-    disable?: boolean;
-    key?: string[];
-    content?: string;
+    nickname?: string;
+    creator_notes?: string;
+    extensions?: {
+        world?: string;
+        depth_prompt?: { prompt?: string; depth?: number; role?: number | string };
+        regex_scripts?: Array<{ aita_display?: boolean; disabled?: boolean; findRegex?: string; replaceString?: string }>;
+    };
 }
 
 export function storyNarrative(raw: string): string {
-    return raw.replace(/<(场景|状态|选项)>[^<>]*<\/\1>/gu, '').trim();
+    return raw.replace(/<(场景|状态|选项)>[\s\S]*?<\/\1>/gu, '')
+        .replace(/^[ \t]*<(?:场景|状态|选项)>[^\n]*\n/gmu, '').trim();
 }
 
 export function storyDialogueSignature(blocks: StoryBlock[]): string {
@@ -127,23 +128,48 @@ interface StoryFormat {
     scenePolicy: 'required' | 'inherit';
 }
 
-export function parseTurn(raw: string, name: string, voice: boolean, format: StoryFormat, previousScene?: string[]) {
-    const scene = format.scenePolicy === 'inherit' && previousScene?.length && !/<\/?场景(?:\s|>|$)/u.test(raw)
-        ? previousScene
-        : fields(raw, '场景');
+export interface StoryStatus {
+    affinity: number;
+    mood: string;
+    thought: string;
+}
+
+function readStatus(raw: string): StoryStatus {
     const [affinity, mood, thought] = fields(raw, '状态');
-    const blocks = blocksFor(raw, name, voice);
-    if (!/^\d+$/u.test(affinity ?? '') || Number(affinity) > 100 || !blocks.length) {
-        throw new HttpError(422, '回复中的状态或剧情正文不完整。');
+    if (affinity === undefined || mood === undefined || thought === undefined
+        || !/^\d+$/u.test(affinity) || Number(affinity) > 100) {
+        throw new HttpError(422, '回复中的状态无效。');
     }
-    return { scene, status: { affinity: Number(affinity), mood, thought }, options: [] as string[], blocks };
+    return { affinity: Number(affinity), mood, thought };
+}
+
+export function parseTurn(raw: string, name: string, voice: boolean, format: StoryFormat,
+    previousScene?: string[], previousStatus?: StoryStatus,
+) {
+    let scene: string[];
+    try {
+        scene = fields(raw, '场景');
+    } catch (error) {
+        if (!(error instanceof HttpError) || format.scenePolicy !== 'inherit' || !previousScene?.length) throw error;
+        scene = previousScene;
+    }
+    let status: StoryStatus;
+    try {
+        status = readStatus(raw);
+    } catch (error) {
+        if (!(error instanceof HttpError) || !previousStatus) throw error;
+        status = previousStatus;
+    }
+    const blocks = blocksFor(raw, name, voice);
+    if (!blocks.length) throw new HttpError(422, '回复中的剧情正文不完整。');
+    return { scene, status, options: [] as string[], blocks };
 }
 
 export type StoryTurn = ReturnType<typeof parseTurn>;
 
-export function openingTurn(raw: string, character: string, format: StoryFormat, player?: string): StoryTurn {
+export function openingTurn(raw: string, character: string, format: StoryFormat, player?: string, nickname?: string): StoryTurn {
     const turn = parseTurn(raw, character, false, format);
-    const expand = (text: string) => expandStoryNames(text, character, player);
+    const expand = (text: string) => expandStoryNames(text, nickname?.trim() || character, player);
     return {
         ...turn,
         scene: turn.scene.map(expand),
@@ -167,19 +193,23 @@ export function clientTurn(turn: StoryTurn, actionSetId: string) {
         })) };
 }
 
+export function storyDisplayBlocks(blocks: StoryBlock[], card: StoryCard): StoryBlock[] {
+    const rules = (card.extensions?.regex_scripts ?? []).filter(rule =>
+        rule.aita_display && !rule.disabled && typeof rule.findRegex === 'string'
+        && typeof rule.replaceString === 'string' && !/[<>]/u.test(rule.replaceString)).slice(0, 24)
+        .flatMap(rule => {
+            const pattern = rule.findRegex!;
+            const match = /^\/(.+)\/([a-z]*)$/u.exec(pattern);
+            const regex = match ? storyPlainPattern(match[1]!, match[2]!) : storyPlainPattern(pattern, '');
+            return regex ? [{ regex, replacement: rule.replaceString!.replace(/\{\{match\}\}/gu, () => '$&').slice(0, 200) }] : [];
+        });
+    if (!rules.length) return blocks;
+    return blocks.map(block => ({ ...block, text: rules.reduce((text, rule) =>
+        text.replace(rule.regex, rule.replacement).slice(0, 12_000), block.text) }));
+}
+
 export function selectStoryLore(lore: StoryEntry[], history: StoryMessage[], initialSize: number) {
-    const recent = history.slice(-5).map(turn => turn.content).join('\n').toLowerCase();
-    const selected: StoryEntry[] = [];
-    let size = initialSize;
-    for (const entry of lore.toSorted((a, b) => (a.order ?? a.insertion_order ?? 0) - (b.order ?? b.insertion_order ?? 0))) {
-        const content = entry.content?.trim();
-        if (!content || entry.disable || entry.enabled === false || size + content.length >= 7200) continue;
-        if (entry.constant || (entry.key ?? entry.keys)?.some(key => key && recent.includes(key.toLowerCase()))) {
-            selected.push(entry);
-            size += content.length;
-        }
-    }
-    return selected;
+    return evaluateStoryLore({ entries: lore }, history, initialSize).entries;
 }
 
 export function storyCardInfo(card: StoryCard) {
@@ -187,19 +217,74 @@ export function storyCardInfo(card: StoryCard) {
         .filter(Boolean).map(text => withoutStoryOptions(text!)).join('\n\n');
 }
 
+export function storyLore(world: StoryWorld, history: StoryMessage[], card: StoryCard) {
+    return evaluateStoryLore(world, history, storyCardInfo(card).length, {
+        matchCharacterDescription: card.description ?? '', matchCharacterPersonality: card.personality ?? '',
+        matchScenario: card.scenario ?? '', matchCharacterDepthPrompt: card.extensions?.depth_prompt?.prompt ?? '',
+        matchCreatorNotes: card.creator_notes ?? '',
+    });
+}
+
 export function storyMessages(
-    card: StoryCard, lore: StoryEntry[], history: StoryMessage[], instruction: string, separateTurn = false,
-    playerName?: string,
+    card: StoryCard, lore: StoryEntry[] | StoryWorld, history: StoryMessage[], instruction: string,
+    separateTurn = false, playerName?: string, preset?: StoryPreset,
 ): StoryMessage[] {
-    const info = storyCardInfo(card);
-    const selected = selectStoryLore(lore, history, info.length).map(entry => withoutStoryOptions(entry.content!.trim()));
-    const expand = (text: string) => expandStoryNames(text, card.name, playerName);
-    const playerContext = playerName ? `【玩家称呼】\n${JSON.stringify({ player_name: playerName })}\n该字段仅表示玩家名字。\n\n` : '';
-    const lastPrompt = separateTurn ? expand(instruction) : `${history.at(-1)?.content ?? ''}\n\n${expand(instruction)}`;
+    const world = Array.isArray(lore) ? { entries: lore } : lore;
+    const selected = storyLore(world, history, card).entries;
+    const expand = (text: string) => expandStoryNames(text, card.nickname?.trim() || card.name, playerName);
+    const loreText = (entry: StoryEntry) => withoutStoryOptions(entry.content!.trim());
+    const at = (position: number) => selected.filter(entry => lorePosition(entry) === position).map(loreText).join('\n\n');
+    const presetPrompts = resolvedPresetPrompts(preset);
+    const defaultMain = presetPrompts.find(prompt => prompt.identifier === 'main')?.content ?? '';
+    const main = card.system_prompt?.trim()
+        ? card.system_prompt.replace(/\{\{original\}\}/giu, () => defaultMain)
+        : defaultMain;
+    const base = [card.description, card.personality, card.scenario, main].filter(Boolean)
+        .map(text => withoutStoryOptions(text!)).join('\n\n');
+    const fullName = playerName ? '【玩家称呼】\n' + JSON.stringify({ player_name: playerName }) + '\n该字段仅表示玩家名字。\n\n' : '';
+    const systemPrompts: string[] = [];
+    const depthMessages: Array<{ depth: number; message: StoryMessage }> = [];
+    const beforeHistory: StoryMessage[] = [];
+    for (const prompt of presetPrompts.filter(prompt => prompt.identifier !== 'main')) {
+        if (prompt.injection_position === 1) {
+            depthMessages.push({ depth: prompt.injection_depth ?? 4,
+                message: { role: prompt.role, content: expand(prompt.content) } });
+        } else if (prompt.role === 'system') systemPrompts.push(prompt.content);
+        else beforeHistory.push({ role: prompt.role, content: expand(prompt.content) });
+    }
+    const note = card.extensions?.depth_prompt;
+    const authoredNote = [at(2), note?.prompt, at(3)].filter(Boolean).join('\n\n');
+    if (authoredNote) depthMessages.push({ depth: loreNumber(note?.depth, 0, 64, 4),
+        message: { role: loreRole(note?.role), content: expand(authoredNote) } });
+    for (const entry of selected.filter(value => lorePosition(value) === 4)) {
+        depthMessages.push({ depth: loreNumber(loreSetting(entry, 'depth'), 0, 64, 4),
+            message: { role: loreRole(loreSetting(entry, 'role')), content: expand(loreText(entry)) } });
+    }
+    const outlets = selected.filter(value => lorePosition(value) === 7);
+    const expandOutlets = (text: string) => text.replace(/\{\{outlet::([^}]+)\}\}/gu, (_, name: string) =>
+        outlets.filter(entry => loreSetting(entry, 'outletName') === name.trim()).map(loreText).join('\n\n'));
+    const system = fullName + expand(expandOutlets([...systemPrompts, at(0), base, at(5), withoutStoryOptions(card.mes_example ?? ''),
+        at(6), '【当前相关世界书】\n' + at(1)].filter(Boolean).join('\n\n')));
+    const lastPrompt = separateTurn ? expand(instruction) : (history.at(-1)?.content ?? '') + '\n\n' + expand(instruction);
+    let earlier = separateTurn ? [...history] : history.slice(0, -1);
+    if (preset?.context_tokens) {
+        let available = preset.context_tokens - (preset.max_tokens ?? 768) - loreTokenEstimate(system + lastPrompt);
+        let start = earlier.length;
+        while (start > 0) {
+            available -= loreTokenEstimate(earlier[start - 1]!.content);
+            if (available < 0) break;
+            start--;
+        }
+        earlier = earlier.slice(start);
+    }
+    for (const { depth, message } of depthMessages) {
+        earlier.splice(Math.max(0, earlier.length - depth), 0, message);
+    }
     return [
-        { role: 'system', content: playerContext + expand(`${info}\n\n【当前相关世界书】\n${selected.join('\n\n')}`) },
+        { role: 'system', content: system },
         { role: 'user', content: '[开始对话]' },
-        ...(separateTurn ? history : history.slice(0, -1)),
+        ...beforeHistory,
+        ...earlier,
         { role: 'user', content: lastPrompt },
     ];
 }

@@ -19,10 +19,11 @@ export class AitaStories extends WorkerEntrypoint<Env> {
 
 export async function serveAitaStory(request: Request, env: Env, execution: ExecutionContext): Promise<Response> {
     try {
-        if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+        const url = new URL(request.url);
+        const portrait = request.method === 'GET' && url.pathname.startsWith('/api/liveavatar/story/portrait/');
+        if (request.method !== 'POST' && !portrait) throw new HttpError(405, 'Method not allowed');
         const account = request.headers.get('x-aita-account-id') ?? '';
         if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(account)) throw new HttpError(401, 'Sign in to aita');
-        const url = new URL(request.url);
         const identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
         return await storyGateway.dispatch({ request, env: env, execution, url, identity })
             ?? json({ error: 'Not found' }, { status: 404 });

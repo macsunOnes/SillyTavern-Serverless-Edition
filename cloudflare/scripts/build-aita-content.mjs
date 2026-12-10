@@ -5,6 +5,7 @@ for (const asset of [
     'aita-characters.html',
     'css/aita-characters.css',
     'scripts/aita-characters.js',
+    'scripts/aita-regex-preview.js',
     'scripts/character-card-png.js',
     'img/aita-wordmark.svg',
 ]) {

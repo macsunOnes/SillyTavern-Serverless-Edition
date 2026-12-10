@@ -48,7 +48,7 @@ export async function transcribeStoryAudio(env: Env, audio: Uint8Array, signal: 
     return typeof result.text === 'string' ? cleanStoryTranscript(result.text) : '';
 }
 
-async function synthesize(env: Env, text: string, emit: VoiceEvent, signal: AbortSignal): Promise<void> {
+async function synthesize(env: Env, text: string, emit: VoiceEvent, signal: AbortSignal, voice?: string): Promise<void> {
     if (!env.FISH_AUDIO_API_KEY) throw new Error('Fish Audio is not configured');
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     const response = await fetch(FISH_TTS, {
@@ -94,7 +94,7 @@ async function synthesize(env: Env, text: string, emit: VoiceEvent, signal: Abor
             });
             const request = {
                 text: '', format: 'mp3', chunk_length: 100, latency: 'low',
-                ...(env.FISH_AUDIO_VOICE_ID ? { reference_id: env.FISH_AUDIO_VOICE_ID } : {}),
+                ...(voice || env.FISH_AUDIO_VOICE_ID ? { reference_id: voice || env.FISH_AUDIO_VOICE_ID } : {}),
             };
             for (const event of [{ event: 'start', request }, { event: 'text', text }, { event: 'flush' }, { event: 'stop' }]) {
                 socket.send(encode(event));
@@ -110,7 +110,7 @@ export class StorySpeech {
     private readonly jobs: Promise<void>[] = [];
     private emitted = 0;
 
-    constructor(private readonly env: Env, private readonly emit: VoiceEvent) {}
+    constructor(private readonly env: Env, private readonly emit: VoiceEvent, private readonly voice?: string) {}
 
     feed(blocks: StoryBlock[], final = false): void {
         const groups: StoryBlock[][] = [];
@@ -139,7 +139,7 @@ export class StorySpeech {
             const job = previous.then(async () => {
                 if (this.cancelSignal.signal.aborted) return;
                 try {
-                    await synthesize(this.env, text, emit, this.cancelSignal.signal);
+                    await synthesize(this.env, text, emit, this.cancelSignal.signal, this.voice);
                     emit({ type: 'voice.end' });
                 } catch (error) {
                     emit({ type: 'voice.error', error: '语音生成失败，可查看原文。',
@@ -152,4 +152,16 @@ export class StorySpeech {
 
     finish(): Promise<void[]> { return Promise.all(this.jobs); }
     cancel(): void { this.cancelSignal.abort(); }
+}
+
+export async function storyVoiceSample(env: Env, text: string, signal: AbortSignal, voice?: string) {
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    await synthesize(env, text, event => {
+        if (event.type === 'voice.chunk' && typeof event.audio === 'string') {
+            chunks.push(Uint8Array.from(atob(event.audio), value => value.charCodeAt(0)));
+        }
+    }, signal, voice).catch(() => { throw new HttpError(502, '无法试听该音色，请核对音色 ID 和权限。'); });
+    return new Response(new Blob(chunks, { type: 'audio/mpeg' }), {
+        headers: { 'content-type': 'audio/mpeg', 'cache-control': 'no-store' },
+    });
 }

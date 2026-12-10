@@ -1,9 +1,14 @@
 import { HttpError } from '../http';
-import { parseTurn, type StoryCard, type StoryEntry } from './story-format';
+import { parseTurn, type StoryCard } from './story-format';
+import type { StoryWorld } from './story-lore';
+import type { StoryPreset } from './story-preset';
 
 export interface StoryContent {
     card: { data: StoryCard };
-    world: { entries: StoryEntry[] };
+    world: StoryWorld;
+    cover?: string;
+    preset?: StoryPreset;
+    voice?: string;
     subtitle: string;
     scenePolicy: 'required' | 'inherit';
     optionLength: number;
@@ -47,6 +52,7 @@ export function openingCatalog(card: StoryCard, character: Pick<StoryCharacter, 
 
 export function publicCharacter(card: StoryCard, character: StoryCharacter) {
     return { id: character.id, release_id: character.release, name: card.name, subtitle: character.subtitle,
+        ...(character.cover ? { portrait_path: '/story/portrait/' + character.id + '/' + character.release } : {}),
         openings: openingCatalog(card, character).map(({ id, title, detail }) => ({ id, title, detail })) };
 }
 
@@ -56,4 +62,12 @@ export async function storyCatalog(env: Env) {
         const character = publishedCharacter(row);
         return publicCharacter(character.card.data, character);
     });
+}
+
+export async function storyCover(env: Env, digest: string | undefined) {
+    if (!digest || !/^[a-f\d]{64}$/u.test(digest)) throw new HttpError(404, '没有这张刊登封面。');
+    const object = await env.BUCKET.get('aita-card-cover/' + digest);
+    if (!object) throw new HttpError(404, '没有这张刊登封面。');
+    return new Response(object.body, { headers: { 'content-type': 'image/jpeg',
+        'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' } });
 }

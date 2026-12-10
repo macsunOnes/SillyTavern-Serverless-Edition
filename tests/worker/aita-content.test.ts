@@ -79,3 +79,29 @@ it('rejects an anonymous preview request and prevents story credentials from rea
         body: '{}',
     })).status).toBe(403);
 });
+
+it('holds cover and preset in the published snapshot without exposing draft configuration', async () => {
+    const invalid = await worker.fetch(new Request(root + '/api/aita-content/cover', {
+        method: 'POST', body: 'not a jpeg', headers: { 'content-type': 'image/jpeg' },
+    }) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    expect(invalid.status).toBe(400);
+    const bytes = new Uint8Array(48).fill(4);
+    bytes.set([255, 216], 0);
+    bytes.set([255, 217], bytes.length - 2);
+    const uploaded = await worker.fetch(new Request(root + '/api/aita-content/cover', {
+        method: 'POST', body: bytes, headers: { 'content-type': 'image/jpeg' },
+    }) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    expect(uploaded.status).toBe(200);
+    const cover = (await uploaded.json<{ sha256: string }>()).sha256;
+    const withPreset = { ...draft, cover,
+        preset: { name: '短回复', max_tokens: 400, temperature: 0.2, api_key: 'must-not-persist' },
+    };
+    expect((await send('/with-cover/draft', withPreset, 'PUT')).status).toBe(200);
+    const published = await (await send('/with-cover/publish', { revision: 1, active_release: null })).json<{ release_id: string }>();
+    const release = (await storyCatalog(env)).find(character => character.id === 'with-cover');
+    expect(release).toMatchObject({ portrait_path: '/story/portrait/with-cover/' + published.release_id });
+    expect(release).not.toHaveProperty('preset');
+    const persisted = await env.DB.prepare('SELECT content_json FROM aita_character_releases WHERE release_id = ?')
+        .bind(published.release_id).first<{ content_json: string }>();
+    expect(JSON.parse(persisted!.content_json).preset).toEqual({ name: '短回复', max_tokens: 400, temperature: 0.2 });
+});

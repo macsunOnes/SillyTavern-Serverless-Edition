@@ -1,8 +1,10 @@
 import { HttpError, json, readJson, requireString, safeName } from '../http';
 import type { RouteContext, Router } from '../router';
-import type { StoryContent } from './story-characters';
-import { streamCompletion } from './story';
-import { fields, openingTurn, parseTurn, selectStoryLore, storyCardInfo, storyMessages,
+import { storyCover, type StoryContent } from './story-characters';
+import { storyReplyInstruction, streamCompletion } from './story';
+import { parseStoryPreset } from './story-preset';
+import { storyVoiceSample } from './story-fish';
+import { fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage } from './story-format';
 
 declare global {
@@ -50,12 +52,31 @@ function parseDraft(input: Input): DraftContent {
             || data.alternate_greetings.some(item => typeof item !== 'string')))) {
         throw new HttpError(422, '请填写角色名，并检查默认开场与备用开场。');
     }
-    for (const field of ['description', 'personality', 'scenario', 'mes_example', 'system_prompt', 'post_history_instructions']) {
+    for (const field of ['description', 'personality', 'scenario', 'mes_example', 'system_prompt', 'post_history_instructions', 'nickname', 'creator', 'creator_notes', 'character_version']) {
         if (data[field] !== undefined && typeof data[field] !== 'string') throw new HttpError(422, `${field} 需为文字。`);
     }
 
+    const extensions = data.extensions === undefined ? {} : object(data.extensions, '角色卡扩展');
+    if (extensions.regex_scripts !== undefined && (!Array.isArray(extensions.regex_scripts)
+        || extensions.regex_scripts.length > 160 || extensions.regex_scripts.some(item => {
+            const rule = object(item, '正则规则');
+            return typeof rule.findRegex !== 'string' || typeof rule.replaceString !== 'string'
+                || typeof rule.scriptName !== 'string';
+        }))) throw new HttpError(422, '角色卡正则规则格式无效。');
+
     const world = object(input.world, '世界书');
+    for (const [key, min, max] of [['scan_depth', 0, 64], ['token_budget', 0, 8192], ['recursion_depth', 1, 8]] as const) {
+        const value = world[key];
+        if (value != null && (!Number.isInteger(value) || Number(value) < min || Number(value) > max)) {
+            throw new HttpError(422, '世界书数值设置超出范围：' + key);
+        }
+    }
+    if (world.recursive_scanning != null && typeof world.recursive_scanning !== 'boolean') {
+        throw new HttpError(422, '世界书递归开关无效。');
+    }
+
     const entries = Array.isArray(world.entries) ? world.entries : Object.values(object(world.entries, '世界书条目'));
+    if (entries.length > 512) throw new HttpError(422, '世界书最多支持 512 条。');
     for (const item of entries) {
         const entry = object(item, '世界书条目');
         if (typeof entry.content !== 'string') throw new HttpError(422, '世界书条目缺少正文。');
@@ -82,7 +103,11 @@ function parseDraft(input: Input): DraftContent {
         if (!/^[a-f0-9]{64}$/u.test(sha256)) throw new HttpError(400, '原始文件摘要无效。');
         source = { sha256, name: safeName(original.name) };
     }
+    const preset = parseStoryPreset(input.preset);
+    const cover = imageDigest(input.cover);
+    const voice = voiceReference(input.voice);
     return {
+        ...(preset ? { preset } : {}), ...(cover ? { cover } : {}), ...(voice ? { voice } : {}),
         card: card as unknown as { data: StoryCard },
         world: { ...world, entries: entries as StoryEntry[] },
         subtitle: typeof input.subtitle === 'string' ? input.subtitle.trim().slice(0, 120) : '',
@@ -91,6 +116,18 @@ function parseDraft(input: Input): DraftContent {
             key, typeof provenance[key] === 'string' ? provenance[key].trim().slice(0, 500) : '',
         ])) as DraftContent['provenance'],
     };
+}
+
+function imageDigest(value: unknown) {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string' || !/^[a-f\d]{64}$/u.test(value)) throw new HttpError(422, '封面标识无效。');
+    return value;
+}
+
+function voiceReference(value: unknown) {
+    if (value === undefined || value === '') return undefined;
+    if (typeof value !== 'string' || !/^[a-f\d]{32}$/u.test(value)) throw new HttpError(422, 'Fish Audio 音色 ID 无效。');
+    return value;
 }
 
 function message(error: unknown): string {
@@ -107,15 +144,16 @@ function inspectDraft(draft: DraftContent) {
         }
         if (errors.length) return { id: String(index), errors, raw };
         try {
-            const preview = openingTurn(raw, card.name, draft);
+            const turn = openingTurn(raw, card.name, draft, undefined, card.nickname);
+            const preview = { ...turn, blocks: storyDisplayBlocks(turn.blocks, card) };
             return { id: String(index), errors, raw, preview };
         } catch (error) { return { id: String(index), errors: [message(error)], raw }; }
     });
-    const diagnostics = draft.world.entries.flatMap((value, index) => {
-        const entry = value as StoryEntry & { keysecondary?: string[]; secondary_keys?: string[]; selective?: boolean };
-        if (entry.disable || entry.enabled === false || entry.constant) return [];
-        const secondary = entry.keysecondary ?? entry.secondary_keys ?? [];
-        return entry.selective && secondary.length ? [`第 ${index + 1} 条世界书使用次级触发词，当前预览仅按主触发词匹配。`] : [];
+    const diagnostics = draft.world.entries.flatMap((entry, index) => {
+        const ext = entry.extensions ?? {};
+        const preserved = ['sticky', 'cooldown', 'delay', 'automation_id', 'automationId', 'vectorized']
+            .some(key => !!(entry[key] ?? ext[key]));
+        return preserved ? ['第 ' + (index + 1) + ' 条含已保留的 ST 定时、向量或自动化设置。'] : [];
     });
     return { openings, diagnostics };
 }
@@ -142,6 +180,9 @@ async function saveDraft(context: RouteContext) {
     if (draft.source && !await context.env.BUCKET.head(`aita-card-source/${draft.source.sha256}`)) {
         throw new HttpError(422, '未找到导入原卡。');
     }
+    if (draft.cover && !await context.env.BUCKET.head('aita-card-cover/' + draft.cover)) {
+        throw new HttpError(422, '未找到已上传的角色封面。');
+    }
     const result = await context.env.DB.prepare(`INSERT INTO aita_character_drafts
         (character_id, revision, content_json, updated_at)
         SELECT ?, ?, ?, ? WHERE ? = 0 OR EXISTS (SELECT 1 FROM aita_character_drafts WHERE character_id = ?)
@@ -165,7 +206,6 @@ async function publishDraft(context: RouteContext) {
     if (validation.openings.some(opening => opening.errors.length)) {
         return json({ error: '请修正开场后再发布。', ...validation }, { status: 422 });
     }
-    if (validation.diagnostics.length) return json({ error: '请先处理世界书兼容问题。', ...validation }, { status: 422 });
     const release = crypto.randomUUID();
     const [stored] = await context.env.DB.batch([
         context.env.DB.prepare(`INSERT INTO aita_character_releases
@@ -206,16 +246,28 @@ async function previewDraft(context: RouteContext) {
     const preview = inspectDraft(draft);
     const opening = preview.openings[openingId];
     if (!opening) throw new HttpError(400, '请选择有效开场。');
-    const history: StoryMessage[] = [{ role: 'assistant', content: opening.raw }];
+    const history: StoryMessage[] = [{ role: 'assistant', content: storyNarrative(opening.raw) || opening.raw }];
     if (input) history.push({ role: 'user', content: input });
-    const matched = selectStoryLore(draft.world.entries, history, storyCardInfo(card).length)
-        .map(entry => ({ index: draft.world.entries.indexOf(entry), keys: entry.key ?? entry.keys ?? [], constant: entry.constant ?? false }));
-    if (body.run !== true) return json({ ...preview, matched });
+    const lore = storyLore(draft.world, history, card);
+    const matched = lore.entries.map(entry => ({ index: draft.world.entries.indexOf(entry),
+        keys: entry.key ?? entry.keys ?? [], constant: entry.constant ?? false }));
+    const result = { ...preview, matched, lore_details: lore.details };
+    if (body.run !== true) return json(result);
     if (!input || opening.errors.length) throw new HttpError(422, '请选用有效开场并输入测试内容。');
-    const instruction = '按资料续写角色对话。输出 <场景>场景名|时间|氛围</场景>，角色台词，以及 <状态>好感数字|心情|心声</状态>。';
-    const raw = await streamCompletion(context, storyMessages(card, draft.world.entries, history, instruction), 1200,
-        AbortSignal.any([context.request.signal, AbortSignal.timeout(28_000)]), () => {});
-    return json({ ...preview, matched, reply: parseTurn(raw, card.name, false, draft, opening.preview?.scene) });
+    const signal = AbortSignal.any([context.request.signal, AbortSignal.timeout(75_000)]);
+    for (const budget of [768, 1024]) {
+        const instruction = storyReplyInstruction(card, draft, opening.preview?.scene, opening.preview?.status, undefined, false, budget === 1024);
+        const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
+            signal, () => {}, draft.preset);
+        try {
+            const reply = parseTurn(withoutStoryPlayerDialogue(raw, card.name, input), card.name, false, draft,
+                opening.preview?.scene, opening.preview?.status);
+            return json({ ...result, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card) } });
+        } catch (error) {
+            if (budget === 1024) throw error;
+        }
+    }
+    throw new HttpError(502, '未生成剧情回复。');
 }
 
 export function registerAitaContentRoutes(router: Router) {
@@ -247,6 +299,29 @@ export function registerAitaContentRoutes(router: Router) {
         const sha256 = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
         await context.env.BUCKET.put(`aita-card-source/${sha256}`, bytes, { httpMetadata: { cacheControl: 'private, no-store' } });
         return json({ name, sha256 });
+    });
+    router.on('POST', root + '/cover', async context => {
+        allowed(context);
+        const limit = 1_800_000;
+        if (context.request.headers.get('content-type') !== 'image/jpeg'
+            || Number(context.request.headers.get('content-length')) > limit) throw new HttpError(400, '请上传有效的 JPEG 封面。');
+        const data = new Uint8Array(await context.request.arrayBuffer());
+        if (data.length < 32 || data.length > limit || data[0] !== 255 || data[1] !== 216
+            || data.at(-2) !== 255 || data.at(-1) !== 217) throw new HttpError(400, 'JPEG 封面格式或大小无效。');
+        const digest = await crypto.subtle.digest('SHA-256', data);
+        const sha256 = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
+        await context.env.BUCKET.put('aita-card-cover/' + sha256, data);
+        return json({ sha256 });
+    });
+    router.on('GET', root + '/cover/:digest', context => {
+        allowed(context);
+        return storyCover(context.env, context.params.digest);
+    });
+    router.on('POST', root + '/voice', async context => {
+        allowed(context);
+        const body = await readJson(context.request, 1024);
+        const text = requireString(body.text, '试听文本', 120);
+        return storyVoiceSample(context.env, text, context.request.signal, voiceReference(body.voice));
     });
     router.on('GET', root + '/:id/draft', async context => {
         allowed(context);

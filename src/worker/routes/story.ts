@@ -2,12 +2,13 @@ import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability } from './ai';
 import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn,
-    storyDialogueSignature, storyMessages, storyNarrative, storyPlayerName,
+    storyDialogueSignature, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
-    type StoryCard, type StoryEntry, type StoryMessage, type StoryTurn } from './story-format';
-import { openingCatalog, publicCharacter, resolveCharacter, storyCatalog,
+    type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
+import { openingCatalog, publicCharacter, resolveCharacter, storyCatalog, storyCover,
     type StoryCharacter } from './story-characters';
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
+import { storySampling, type StoryPreset } from './story-preset';
 
 interface ActiveStory {
     id: string;
@@ -31,7 +32,8 @@ async function startStory({ env, identity, request }: RouteContext) {
     if (!opening) throw new HttpError(400, '未找到这个故事开场。');
     const actionSetId = crypto.randomUUID();
     const playerName = storyPlayerName(body.player_name);
-    const turn = clientTurn(openingTurn(opening.raw, card.name, character, playerName), actionSetId);
+    const opened = openingTurn(opening.raw, card.name, character, playerName, card.nickname);
+    const turn = clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId);
     const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
     const id = crypto.randomUUID();
     const now = Date.now();
@@ -194,10 +196,10 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
 }
 
 export async function streamCompletion(
-    context: RouteContext, messages: StoryMessage[], budget: number, signal: AbortSignal, onText: (text: string) => void,
+    context: RouteContext, messages: StoryMessage[], budget: number, signal: AbortSignal, onText: (text: string) => void, preset?: StoryPreset,
 ): Promise<string> {
     const response = await invokeCapability({ env: context.env, request: new Request(context.url, { signal }), shortDialogue: true }, 'chat',
-        { messages, max_tokens: budget, temperature: 0.4, stream: true });
+        { messages, ...storySampling(preset, budget), stream: true });
     if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
         throw new HttpError(502, '云端聊天模型暂时不可用。');
     }
@@ -245,6 +247,24 @@ export async function streamCompletion(
     return text;
 }
 
+export function storyReplyInstruction(card: StoryCard, character: Pick<StoryCharacter, 'scenePolicy'>,
+    scene?: string[], previousStatus?: StoryStatus, playerName?: string, voice = false, retry = false,
+) {
+    return [
+        withoutStoryOptions(card.post_history_instructions ?? ''),
+        '接着玩家刚发的这句话行动或回答。给出一条新信息、一个新反应或一个后果，让故事往下走。',
+        '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
+        previousStatus ? `上一轮状态（好感｜心情｜心声）：${[previousStatus.affinity, previousStatus.mood, previousStatus.thought].join('｜')}。根据本轮发展决定是否更新。` : '',
+        playerName ? '可在合适时用玩家名字称呼对方，也可沿用剧情中的称谓。' : '',
+        '先写短台词或简短旁白。最后一行用 <状态>好感数值｜心情｜心声</状态>，恰好三个字段。正文里不附加回复选项或行动菜单。',
+        character.scenePolicy === 'inherit'
+            ? `当前地点：${scene?.join('｜') ?? ''}。切换地点时首行写 <场景>地点｜时间｜氛围</场景>，原地续聊时省略地点标签。`
+            : '首行写 <场景>地点｜时间｜氛围</场景>，恰好三个字段。',
+        voice ? voiceInstruction : '',
+        retry ? '必须在地点和状态标签之外写角色台词。另起一行，以「」括住一句直接回应玩家的话，然后给出一个后续方向。不要只输出标签或复述玩家台词。' : '',
+    ].filter(Boolean).join('\n');
+}
+
 function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard, lore: StoryEntry[],
     history: StoryMessage[], voice: boolean, playerName?: string): Response {
     const cancelled = new AbortController();
@@ -263,7 +283,10 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 const dialogueHistory = history.map(message => message.role === 'assistant'
                     ? { ...message, content: storyNarrative(message.content) || message.content }
                     : message);
-                const previousStatus = /<状态>\s*([^<>\n]+?)\s*<\/状态>/u.exec(lastReply)?.[1];
+                const lastTurn = await context.env.DB.prepare(`SELECT turn_json FROM liveavatar_story_transcript
+                    WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ turn_json: string }>();
+                const previousStatus = lastTurn?.turn_json
+                    ? (JSON.parse(lastTurn.turn_json) as { status?: StoryStatus }).status : undefined;
                 emit({ type: 'preview', blocks: [] });
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
@@ -273,25 +296,13 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         if (voice) emit({ type: 'voice.reset' });
                         emit({ type: 'preview', blocks: [], retry: true });
                     }
-                    speech = voice ? new StorySpeech(context.env, emit) : undefined;
+                    speech = voice ? new StorySpeech(context.env, emit, story.character.voice) : undefined;
                     const thisSpeech = speech;
                     signal.addEventListener('abort', () => thisSpeech?.cancel(), { once: true });
                     let previous = '';
                     let nextUpdate = 0;
-                    const instruction = [
-                        withoutStoryOptions(card.post_history_instructions ?? ''),
-                        '接着玩家刚发的这句话行动或回答。给出一条新信息、一个新反应或一个后果，让故事往下走。',
-                        '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
-                        previousStatus ? `上一轮状态（好感｜心情｜心声）：${previousStatus}。根据本轮发展决定是否更新。` : '',
-                        playerName ? '可在合适时用玩家名字称呼对方，也可沿用剧情中的称谓。' : '',
-                        '先写短台词或简短旁白，保留完整 <状态> 标签。只续写剧情，不在正文附加回复选项或行动菜单。',
-                        story.character.scenePolicy === 'inherit'
-                            ? `当前场景：${story.scene?.join('｜') ?? ''}。只有场景变化时在首行写出完整的 <场景> 标签。`
-                            : '每轮都写出完整的 <场景> 标签。',
-                        voice ? voiceInstruction : '',
-                        retry ? '第一句直接回答玩家最新的问题或回应最新行动。然后给出一个后续方向。台词最多两句，标签必须完整闭合。' : '',
-                    ].filter(Boolean).join('\n');
-                    const messages = storyMessages(card, lore, dialogueHistory, instruction, false, playerName);
+                    const instruction = storyReplyInstruction(card, story.character, story.scene, previousStatus, playerName, voice, retry);
+                    const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory, instruction, false, playerName, story.character.preset);
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
                         const blocks = blocksFor(withoutStoryPlayerDialogue(text, card.name, playerInput), card.name, voice);
@@ -301,13 +312,14 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         if (encoded === previous) return;
                         previous = encoded;
                         nextUpdate = Date.now() + 90;
-                        speech?.feed(blocks);
-                        emit({ type: 'preview', blocks });
-                    });
+                        const display = storyDisplayBlocks(blocks, card);
+                        speech?.feed(display);
+                        emit({ type: 'preview', blocks: display });
+                    }, story.character.preset);
                     const continuation = withoutStoryPlayerDialogue(raw, card.name, playerInput);
                     let parsed: StoryTurn;
                     try {
-                        parsed = parseTurn(continuation, card.name, voice, story.character, story.scene);
+                        parsed = parseTurn(continuation, card.name, voice, story.character, story.scene, previousStatus);
                         if (lastDialogue && storyDialogueSignature(parsed.blocks) === lastDialogue) {
                             throw new HttpError(422, '角色重复了上一轮台词，请重试这一步。');
                         }
@@ -320,11 +332,11 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         ? text.replace(/([「“])\s*\[[^\[\]\r\n]{1,48}\]\s*/gu, '$1') : text;
                     const content = withoutStoryOptions(withoutVoiceCues(continuation));
                     const actionSetId = crypto.randomUUID();
-                    const turn = clientTurn(parsed, actionSetId);
+                    const turn = clientTurn({ ...parsed, blocks: storyDisplayBlocks(parsed.blocks, card) }, actionSetId);
                     const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block) };
                     const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
                         actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
-                    speech?.feed(parsed.blocks, true);
+                    speech?.feed(storyDisplayBlocks(parsed.blocks, card), true);
                     emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId });
                     await speech?.finish();
                     return;
@@ -509,6 +521,10 @@ async function storyRequest(context: RouteContext) {
 }
 
 export function registerStoryRoutes(router: Router) {
+    router.on('GET', '/api/liveavatar/story/portrait/:id/:release', async context => {
+        const character = await resolveCharacter(context.env, context.params.id, context.params.release);
+        return storyCover(context.env, character.cover);
+    });
     router.on('POST', '/api/liveavatar/story/characters', async ({ env }) => json({ characters: await storyCatalog(env) }));
     router.on('POST', '/api/liveavatar/story/start', startStory);
     router.on('POST', '/api/liveavatar/story/list', listStories);
