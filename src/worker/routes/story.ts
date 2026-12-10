@@ -1,7 +1,8 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability } from './ai';
-import { actionSet, blocksFor, clientTurn, parseTurn, storyMessages, withoutStoryOptions, withoutStoryPlayerDialogue,
+import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn, storyMessages, storyPlayerName,
+    withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryTurn } from './story-format';
 import { defaultCharacter, loadCard, loadWorld, openingCatalog, publicCharacter, resolveCharacter, storyCatalog,
     type StoryCharacter } from './story-characters';
@@ -28,7 +29,9 @@ async function startStory({ env, identity, request }: RouteContext) {
     const opening = openingCatalog(card, character).find(item => item.id === (body.opening_id ?? '0'));
     if (!opening) throw new HttpError(400, '未找到这个故事开场。');
     const actionSetId = crypto.randomUUID();
-    const turn = clientTurn(parseTurn(opening.raw, card.name, false, character), actionSetId);
+    const playerName = storyPlayerName(body.player_name);
+    const turn = clientTurn(openingTurn(opening.raw, card.name, character, playerName), actionSetId);
+    const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
     const id = crypto.randomUUID();
     const now = Date.now();
     await env.DB.batch([
@@ -36,7 +39,7 @@ async function startStory({ env, identity, request }: RouteContext) {
             (id, owner, history_json, options_json, shown_json, expires_at, updated_at, character_id,
              release_id, scene_json, action_set_id)
             VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`).bind(id, identity.diagnosticId,
-                JSON.stringify([{ role: 'assistant', content: opening.raw }]),
+                JSON.stringify([{ role: 'assistant', content: openingContext }]),
                 JSON.stringify(turn.options), JSON.stringify(turn.options), now, character.id, character.release,
                 JSON.stringify(turn.scene), actionSetId),
         env.DB.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, raw, turn_json)
@@ -241,7 +244,7 @@ async function streamCompletion(
 }
 
 function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard, lore: StoryEntry[],
-    history: StoryMessage[], voice: boolean): Response {
+    history: StoryMessage[], voice: boolean, playerName?: string): Response {
     const cancelled = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(125_000)]);
     const encoder = new TextEncoder();
@@ -273,6 +276,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const instruction = [
                         withoutStoryOptions(card.post_history_instructions ?? ''),
                         '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
+                        playerName ? '可在合适时用玩家名字称呼对方，也可沿用剧情中的称谓。' : '',
                         '先写短台词或简短旁白，保留完整 <状态> 标签。只续写剧情，不在正文附加回复选项或行动菜单。',
                         story.character.scenePolicy === 'inherit'
                             ? `当前场景：${story.scene?.join('｜') ?? ''}。只有场景变化时在首行写出完整的 <场景> 标签。`
@@ -280,7 +284,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         voice ? voiceInstruction : '',
                         retry ? '台词最多两句，务必保留已输出标签的闭合符。' : '',
                     ].filter(Boolean).join('\n');
-                    const raw = await streamCompletion(context, storyMessages(card, lore, narrativeHistory, instruction), budget, signal, text => {
+                    const messages = storyMessages(card, lore, narrativeHistory, instruction, false, playerName);
+                    const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
                         const blocks = blocksFor(withoutStoryPlayerDialogue(text, card.name, playerInput), card.name, voice);
                         const encoded = JSON.stringify(blocks);
@@ -330,7 +335,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 async function suggestReplies(context: RouteContext) {
-    const body = await readJson(context.request, 4096);
+    const body = await readJson(context.request, 8192);
     const session = requireString(body.session, 'session', 36);
     const previous = body.previous ?? [];
     if (!Array.isArray(previous) || previous.length > 4
@@ -357,7 +362,8 @@ async function suggestReplies(context: RouteContext) {
     ].join('\n');
     const key = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const seen = new Set<string>(previous.map(key));
-    const [background] = storyMessages({ ...card, system_prompt: '' }, lore, history, '', true);
+    const playerName = storyPlayerName(body.player_name);
+    const [background] = storyMessages({ ...card, system_prompt: '' }, lore, history, '', true, playerName);
     const recent = history.slice(-8).map(turn =>
         `${turn.role === 'user' ? '玩家' : card.name}：${turn.content.replace(/<选项>[^<>]*<\/选项>/gu, '').slice(0, 800)}`,
     ).join('\n');
@@ -481,7 +487,8 @@ async function storyRequest(context: RouteContext) {
         const lore = await loadWorld(context.env, card);
         const choice = requireString(body.text, 'text', 500).trim();
         if (!choice) throw new HttpError(400, '请输入文字。');
-        const response = replyStream(context, story, card, lore, [...story.history, { role: 'user', content: choice }], body.voice === true);
+        const response = replyStream(context, story, card, lore, [...story.history, { role: 'user', content: choice }],
+            body.voice === true, storyPlayerName(body.player_name));
         streaming = true;
         return response;
     } finally {

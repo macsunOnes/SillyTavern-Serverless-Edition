@@ -9,7 +9,7 @@ import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import { putState } from '../../src/worker/storage/state';
 
-const opening = '<场景>小院|夜|静</场景>\n苏清漪：「师弟，进来吧。」\n<状态>30|平静|来得正好</状态>\n<选项>进屋|留在门口|向她问好</选项>';
+const opening = '<场景>小院|夜|静</场景>\n苏清漪：「{{user}}，进来吧。」\n<状态>30|平静|来得正好</状态>\n<选项>进屋|留在门口|向她问好</选项>';
 const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>';
 
 it.each([
@@ -48,7 +48,7 @@ beforeAll(async () => {
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await putState(env, 'character', '苏清漪.png', {
-        data: { name: '苏清漪', first_mes: opening, extensions: { world: 'story-test-world' } },
+        data: { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。', extensions: { world: 'story-test-world' } },
     });
     await putState(env, 'world', 'story-test-world', {
         entries: { '0': { key: ['赵乾'], content: '赵乾的修为是炼气圆满。' } },
@@ -57,7 +57,7 @@ beforeAll(async () => {
         (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
 });
 
-it('loads the card, streams and commits a turn without reply options', async () => {
+it('applies the current player name to each new turn while preserving the saved opening and submitted text', async () => {
     const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
         `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\ndata: [DONE]\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } },
@@ -71,36 +71,56 @@ it('loads the card, streams and commits a turn without reply options', async () 
         return { response, task };
     };
 
-    const start = send('start', {});
+    const firstName = '青禾$&｜「';
+    const currentName = '新竹';
+    const text = '赵乾现在是什么修为？请照样记下 {{user}}。';
+    const start = send('start', { player_name: firstName });
     const startResponse = await start.response;
     expect(startResponse.status).toBe(200);
-    const { session } = await startResponse.json<{ session: string }>();
+    const initial = await startResponse.json<{ session: string; turn: { blocks: unknown[] } }>();
+    const { session } = initial;
+    expect(initial.turn.blocks).toEqual([{ block_id: '0', kind: 'dialogue', speaker: '苏清漪', text: `${firstName}，进来吧。` }]);
     await waitOnExecutionContext(start.task);
 
-    const say = send('say', { session, text: '赵乾现在是什么修为？' });
+    const say = send('say', { session, text, player_name: currentName });
     const sayResponse = await say.response;
     expect(sayResponse.headers.get('content-type')).toContain('application/x-ndjson');
     const events = (await sayResponse.text()).trim().split('\n').map(line => JSON.parse(line));
     await waitOnExecutionContext(say.task);
     expect(events.at(-1)).toMatchObject({ type: 'final', session, turn: { options: [] } });
-    expect(run.mock.calls[0]?.[1].messages[0].content).toContain('赵乾的修为是炼气圆满。');
+    const messages = run.mock.calls[0]?.[1].messages;
+    expect(messages[0].content).toContain('赵乾的修为是炼气圆满。');
+    expect(messages[0].content).toContain('苏清漪认得新竹。');
+    expect(messages[0].content).toContain(JSON.stringify(currentName));
+    expect(messages.at(-1).content).toContain(text);
 
     const created = send('start', {});
-    const second = await (await created.response).json<{ session: string }>();
+    const second = await (await created.response).json<{ session: string; turn: { blocks: unknown[] } }>();
     expect(second.session).not.toBe(session);
+    expect(second.turn.blocks).toMatchObject([{ speaker: '苏清漪', text: '你，进来吧。' }]);
     const list = send('list', {});
     const summary = await (await list.response).json<{ sessions: { session: string; title: string }[] }>();
-    expect(summary.sessions).toEqual(expect.arrayContaining([expect.objectContaining({ session, title: '赵乾现在是什么修为？' }),
+    expect(summary.sessions).toEqual(expect.arrayContaining([expect.objectContaining({ session, title: text }),
         expect.objectContaining({ session: second.session, title: '' })]));
     const resume = send('resume', { session });
     const restored = await (await resume.response).json();
-    expect(restored).toMatchObject({ session, history: [{ choice: null }, { choice: '赵乾现在是什么修为？' }],
+    expect(restored).toMatchObject({ session, history: [{ choice: null, turn: initial.turn }, { choice: text }],
         options: [] });
 
     const stale = send('choose', { session, choice: '进屋' });
     expect((await stale.response).status).toBe(404);
     expect((await send('options', { session }).response).status).toBe(404);
     expect(JSON.stringify(run.mock.calls[0]?.[1].messages)).not.toContain('<选项>');
+});
+
+it.each([null, { name: '青禾' }, '青禾\n新竹', '禾'.repeat(400)])('uses the default address for an invalid player name (%#)', async playerName => {
+    const context = createExecutionContext();
+    const response = await worker.fetch(new Request('https://sillytavern.test/api/liveavatar/story/start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ player_name: playerName }),
+    }) as Parameters<typeof worker.fetch>[0], env, context);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ turn: { blocks: [{ speaker: '苏清漪', text: '你，进来吧。' }] } });
+    await waitOnExecutionContext(context);
 });
 
 it('does not emit or save an extra player line as part of the story turn', async () => {
@@ -207,13 +227,14 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     const { response: started } = await send('start', {});
     const opening = await started.json<{ session: string; turn: { actions: unknown } }>();
     const { session } = opening;
-    const { response, context } = await send('suggestions', { session, previous: ['我先问候。'] });
+    const { response, context } = await send('suggestions', { session, player_name: '新竹', previous: ['我先问候。'] });
     expect(response.headers.get('content-type')).toContain('application/x-ndjson');
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
     const messages = run.mock.calls[0]?.[1].messages;
     expect(messages).toHaveLength(2);
     expect(messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('小院') });
+    expect(messages[0].content).toContain(JSON.stringify('新竹'));
     expect(messages[0].content.length).toBeLessThanOrEqual(7000);
     expect(messages[1]).toEqual({ role: 'user', content: '按资料为玩家起草下一步回复。这次只输出 4 行。' });
     delta('【打招呼】我先问候！\n【探');

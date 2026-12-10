@@ -12,4 +12,10 @@
 
 统一快照包含场景、状态、带类型的正文块与 `actions`。应用使用 `action_set_id` 和 `action_id` 选择本轮行动。刷新后旧集合返回 409。苏晚棠沿用卡片的 14 字行动限制，续写只有换场时才需提供场景标签。加上迁移 0004 后，同场继承与换场结果随已提交快照保存，恢复故事无需重跑模型。
 
-部署讨论与 App 验收集中在 [LiveAvatar #97](https://github.com/macsunOnes/LiveAvatar/issues/97)，架构见 [#99](https://github.com/macsunOnes/LiveAvatar/issues/99)。
+## 玩家称呼
+
+`start`、`say` 和 `suggestions` 可携带 `player_name`，来源为 aita 当前账号的用户名。角色卡、世界书和新开场中的 `{{user}}` 使用该值，缺省时沿用「你」。模型可按情节自然称呼玩家，角色卡里写定的关系称谓仍可使用。
+
+改名后，下一次生成请求使用当前用户名。已保存的开场和回合按原快照恢复，故事归属与语音缓存继续按现有凭据处理。`player_name` 只参与称呼和模型上下文。
+
+部署讨论与 App 验收集中在 [aita #97](https://github.com/macsunOnes/aita/issues/97)，架构见 [#99](https://github.com/macsunOnes/aita/issues/99)。
