@@ -32,3 +32,6 @@ public/scripts/extensions/third-party/*
 public/css/user.css
 public/settings.json
 public/stats.json
+
+/dist-aita-content/
+/node_modules

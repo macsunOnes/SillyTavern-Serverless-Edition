@@ -1,0 +1,24 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "aita-character-management-qa",
+  "main": "./src/worker/aita-content-preview.ts",
+  "compatibility_date": "2026-08-22",
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "assets": {
+    "directory": "./dist-aita-content",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none"
+  },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "aita-character-phase1-qa",
+    "database_id": "e22b8c54-8464-46ae-a34a-a1f0e9cc6fb0",
+    "migrations_dir": "./migrations"
+  }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "aita-character-phase1-qa" }],
+  "ai": { "binding": "AI" },
+  "vars": { "AI_GATEWAY_ID": "sillytavern-private" }
+}

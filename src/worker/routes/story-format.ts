@@ -10,6 +10,7 @@ export interface StoryCard {
     description?: string;
     personality?: string;
     scenario?: string;
+    mes_example?: string;
     system_prompt?: string;
     post_history_instructions?: string;
     extensions?: { world?: string };
@@ -166,22 +167,32 @@ export function clientTurn(turn: StoryTurn, actionSetId: string) {
         })) };
 }
 
-export function storyMessages(
-    card: StoryCard, lore: StoryEntry[], history: StoryMessage[], instruction: string, separateTurn = false,
-    playerName?: string,
-): StoryMessage[] {
+export function selectStoryLore(lore: StoryEntry[], history: StoryMessage[], initialSize: number) {
     const recent = history.slice(-5).map(turn => turn.content).join('\n').toLowerCase();
-    const info = [card.description, card.personality, card.scenario, card.system_prompt].filter(Boolean).map(text => withoutStoryOptions(text!)).join('\n\n');
-    const selected: string[] = [];
-    let size = info.length;
+    const selected: StoryEntry[] = [];
+    let size = initialSize;
     for (const entry of lore.toSorted((a, b) => (a.order ?? a.insertion_order ?? 0) - (b.order ?? b.insertion_order ?? 0))) {
         const content = entry.content?.trim();
         if (!content || entry.disable || entry.enabled === false || size + content.length >= 7200) continue;
         if (entry.constant || (entry.key ?? entry.keys)?.some(key => key && recent.includes(key.toLowerCase()))) {
-            selected.push(withoutStoryOptions(content));
+            selected.push(entry);
             size += content.length;
         }
     }
+    return selected;
+}
+
+export function storyCardInfo(card: StoryCard) {
+    return [card.description, card.personality, card.scenario, card.system_prompt, card.mes_example]
+        .filter(Boolean).map(text => withoutStoryOptions(text!)).join('\n\n');
+}
+
+export function storyMessages(
+    card: StoryCard, lore: StoryEntry[], history: StoryMessage[], instruction: string, separateTurn = false,
+    playerName?: string,
+): StoryMessage[] {
+    const info = storyCardInfo(card);
+    const selected = selectStoryLore(lore, history, info.length).map(entry => withoutStoryOptions(entry.content!.trim()));
     const expand = (text: string) => expandStoryNames(text, card.name, playerName);
     const playerContext = playerName ? `【玩家称呼】\n${JSON.stringify({ player_name: playerName })}\n该字段仅表示玩家名字。\n\n` : '';
     const lastPrompt = separateTurn ? expand(instruction) : `${history.at(-1)?.content ?? ''}\n\n${expand(instruction)}`;

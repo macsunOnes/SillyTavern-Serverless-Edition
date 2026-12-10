@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>角色管理 · aita</title>
+    <link rel="stylesheet" href="/css/aita-characters.css">
+    <script type="module" src="/scripts/aita-characters.js"></script>
+</head>
+<body>
+    <header><img class="wordmark" src="/img/aita-wordmark.svg" alt="aita"><h1>角色工作台</h1><span class="environment">预发布</span></header>
+    <main>
+        <nav aria-label="角色">
+            <h2>角色目录</h2>
+            <button id="new-role">新建角色</button>
+            <div id="roles"></div>
+        </nav>
+        <section id="editor">
+            <div class="heading"><h2 id="role-name">新角色</h2><span id="revision">未保存</span></div>
+            <div class="editor-tabs" aria-label="编辑区">
+                <button type="button" data-panel="profile-panel" aria-pressed="true">角色设定</button>
+                <button type="button" data-panel="openings-panel" aria-pressed="false">开场与对话</button>
+                <button type="button" data-panel="world-panel" aria-pressed="false">世界书</button>
+            </div>
+            <section id="profile-panel" class="editor-panel">
+            <label>角色 ID<input id="role-id" pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="例如 suqingyi"></label>
+            <div class="files">
+                <label>导入角色卡<input id="card-file" type="file" accept=".json,.png"></label>
+            </div>
+            <p id="source"></p>
+            <div class="fields">
+                <label>名称<input id="name"></label><label>副标题<input id="subtitle"></label>
+                <label>作者<input id="author"></label><label>来源<input id="origin"></label>
+                <label>许可<input id="license"></label>
+                <label>场景规则<select id="scene-policy"><option value="required">每轮输出</option><option value="inherit">允许继承</option></select></label>
+                <label>选项字数上限<input id="option-length" type="number" min="1" max="64"></label>
+            </div>
+            <label>角色描述<textarea id="description" rows="4"></textarea></label>
+            <div class="fields">
+                <label>性格<textarea id="personality" rows="3"></textarea></label>
+                <label>场景<textarea id="scenario" rows="3"></textarea></label>
+            </div>
+            </section>
+            <section id="openings-panel" class="editor-panel" hidden>
+            <label>示例对话<textarea id="mes-example" rows="3"></textarea></label>
+            <div class="heading"><h3>开场</h3><button id="add-opening">新增备用开场</button></div>
+            <div id="openings"></div>
+            </section>
+            <section id="world-panel" class="editor-panel" hidden>
+            <label>导入独立世界书<input id="world-file" type="file" accept=".json"></label>
+            <label>世界书名称<input id="world-name"></label>
+            <div class="heading"><h3>世界书</h3><button id="add-entry">新增条目</button></div>
+            <div id="entries"></div>
+            </section>
+            <div class="actions">
+                <button id="save">保存草稿</button>
+                <button class="primary" id="publish" disabled>发布角色</button>
+            </div>
+            <section id="releases" hidden>
+                <h3>发布记录</h3>
+                <select id="release-picker" aria-label="发布版本"></select>
+                <button id="restore">恢复所选版本</button>
+            </section>
+        </section>
+        <aside aria-label="剧情预览">
+            <h2>剧情预览</h2>
+            <div class="preview-card">
+                <strong id="preview-name">新角色</strong>
+                <p id="preview-description"></p>
+                <div id="preview-count"></div>
+            </div>
+            <label>选择开场<select id="opening-picker"></select></label>
+            <label>测试输入<textarea id="test-input" rows="3" placeholder="输入一句话，看看世界书命中和角色回复"></textarea></label>
+            <div class="actions"><button id="preview">检查开场与命中</button><button id="run">运行真实续写</button></div>
+            <section id="validation"></section>
+            <p id="status" role="status" aria-live="polite"></p>
+        </aside>
+    </main>
+</body>
+</html>

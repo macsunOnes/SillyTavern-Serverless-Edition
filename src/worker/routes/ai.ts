@@ -268,13 +268,17 @@ function qwenTextMessage(message: JsonObject): JsonObject {
 }
 
 export async function invokeCapability(
-    context: Pick<RouteContext, 'env' | 'request'>,
+    context: Pick<RouteContext, 'env' | 'request'> & { shortDialogue?: boolean },
     name: AICapability,
     payload: JsonObject,
 ): Promise<Response> {
     const profile = await getCapabilityProfile(context.env, name);
     if (!profile.enabled || !profile.modelId) return notConfigured(name);
     const outbound = applyModelDefaults(profile.modelId, validatedPayload(name, payload));
+    if (context.shortDialogue && profile.modelId === '@cf/qwen/qwen3.8-27b') {
+        outbound.reasoning_effort = 'low';
+        outbound.chat_template_kwargs = { enable_thinking: false };
+    }
     try {
         if (name === 'chat' && profile.modelId === liveAvatarQwenModel) {
             const token = context.env.LIVEAVATAR_QWEN_HF_TOKEN;

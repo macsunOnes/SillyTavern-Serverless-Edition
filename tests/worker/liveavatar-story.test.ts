@@ -8,7 +8,8 @@ import worker from '../../src/worker/index';
 import { serveAitaStory } from '../../src/worker/aita-story';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
-import { putState } from '../../src/worker/storage/state';
+import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
+import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
 
 const opening = '<场景>小院|夜|静</场景>\n苏清漪：「{{user}}，进来吧。」\n<状态>30|平静|来得正好</状态>\n<选项>进屋|留在门口|向她问好</选项>';
 const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>';
@@ -44,16 +45,21 @@ it('preserves character dialogue and second-person narration while removing a le
     ].join('\n'));
 });
 
+async function publishFixture(id: string, data: StoryCard, entries: StoryEntry[], scenePolicy = 'required') {
+    const release = id + '-new';
+    const content = JSON.stringify({ card: { data }, world: { entries }, subtitle: '', scenePolicy, optionLength: 28 });
+    await env.DB.batch([
+        env.DB.prepare(`INSERT INTO aita_character_releases VALUES (?, ?, 1, ?, 'test', 0)`).bind(id, release, content),
+        env.DB.prepare('INSERT INTO aita_character_directory VALUES (?, ?)').bind(id, release),
+    ]);
+}
+
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
-    await putState(env, 'character', '苏清漪.png', {
-        data: { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。', extensions: { world: 'story-test-world' } },
-    });
-    await putState(env, 'world', 'story-test-world', {
-        entries: { '0': { key: ['赵乾'], content: '赵乾的修为是炼气圆满。' } },
-    });
+    await publishFixture('suqingyi', { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。' },
+        [{ keys: ['赵乾'], content: '赵乾的修为是炼气圆满。' }]);
     await env.DB.prepare(`INSERT INTO ai_capability_profiles
         (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
 });
@@ -163,10 +169,8 @@ it('keeps stories per character, and restores inherited scenes without action se
     const status = '\n<状态>28|平静|等他答复</状态>';
     const start = `<场景>御书房|夜|烛火微暖</场景>\n苏晚棠：「请看折子。」${status}\n<选项>接过折子|品尝蜜糕|询问近况</选项>`;
     const alternate = start.replace('御书房', '汴州灾民营');
-    await putState(env, 'character', '苏晚棠.png', { data: {
-        name: '苏晚棠', first_mes: start, alternate_greetings: [alternate],
-        character_book: { entries: [{ enabled: true, keys: ['账册'], content: '账册在御书房。' }] },
-    } });
+    await publishFixture('suwantang', { name: '苏晚棠', first_mes: start, alternate_greetings: [alternate] },
+        [{ enabled: true, keys: ['账册'], content: '账册在御书房。' }], 'inherit');
     const output = [
         `苏晚棠：「账册在这儿。」${status}\n<选项>翻看账册|继续询问|放下折子</选项>`,
         `<场景>御花园|深夜|雨声</场景>\n苏晚棠：「到了。」${status}\n<选项>找处避雨|撑开纸伞|沿路走走</选项>`,

@@ -5,7 +5,7 @@ import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseT
     storyDialogueSignature, storyMessages, storyNarrative, storyPlayerName,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryTurn } from './story-format';
-import { defaultCharacter, loadCard, loadWorld, openingCatalog, publicCharacter, resolveCharacter, storyCatalog,
+import { openingCatalog, publicCharacter, resolveCharacter, storyCatalog,
     type StoryCharacter } from './story-characters';
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
 
@@ -22,11 +22,11 @@ const voiceInstruction = '每段台词先在引号内用 [简短可听语气] �
 
 async function startStory({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
-    const character = body.character_id === undefined ? defaultCharacter : resolveCharacter(body.character_id);
+    const character = await resolveCharacter(env, body.character_id);
     if (body.release_id !== undefined && body.release_id !== character.release) {
         throw new HttpError(409, '角色版本已变更，请重新选择。');
     }
-    const card = await loadCard(env, character);
+    const card = character.card.data;
     const opening = openingCatalog(card, character).find(item => item.id === (body.opening_id ?? '0'));
     if (!opening) throw new HttpError(400, '未找到这个故事开场。');
     const actionSetId = crypto.randomUUID();
@@ -65,7 +65,7 @@ async function acquireStory(context: RouteContext, id: string): Promise<ActiveSt
     }
     try {
         return { id, lease, history: JSON.parse(row.history_json) as StoryMessage[],
-            character: resolveCharacter(row.character_id, row.release_id),
+            character: await resolveCharacter(context.env, row.character_id, row.release_id),
             ...(row.scene_json ? { scene: JSON.parse(row.scene_json) as string[] } : {}) };
     } catch (error) {
         await releaseStory(context.env, { id, lease });
@@ -100,7 +100,7 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
 
 async function listStories({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
-    const character = body.character_id === undefined ? defaultCharacter : resolveCharacter(body.character_id);
+    const character = await resolveCharacter(env, body.character_id);
     const rows = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt, character_id
         FROM liveavatar_story_turns WHERE owner = ? AND character_id = ? ORDER BY updated_at DESC, id ASC`)
         .bind(identity.diagnosticId, character.id).all<{ session: string; title: string; updatedAt: number }>();
@@ -122,8 +122,8 @@ async function resumeStory(context: RouteContext) {
     if (!latest || (body.character_id !== undefined && latest.character_id !== body.character_id)) {
         throw new HttpError(404, '没有找到这个故事。');
     }
-    const character = resolveCharacter(latest.character_id, latest.release_id);
-    const card = await loadCard(context.env, character);
+    const character = await resolveCharacter(context.env, latest.character_id, latest.release_id);
+    const card = character.card.data;
     const history = rows.results.map(row => ({ choice: row.choice,
         turn: row.turn_json ? JSON.parse(row.turn_json)
             : clientTurn(parseTurn(row.raw, card.name, false, character), session),
@@ -181,8 +181,8 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
         && (after === head.latest_sequence || (page[0]?.sequence ?? 0) <= after + 1);
     const records = isDelta ? page.filter(row => row.sequence! > after) : page;
     const needsLegacyCard = records.some(row => !row.turn_json);
-    const character = resolveCharacter(head.character_id, head.release_id);
-    const card = needsLegacyCard ? await loadCard(context.env, character) : undefined;
+    const character = await resolveCharacter(context.env, head.character_id, head.release_id);
+    const card = needsLegacyCard ? character.card.data : undefined;
     const history = records.map(row => ({ sequence: row.sequence!, choice: row.choice,
         turn: row.turn_json ? JSON.parse(row.turn_json)
             : clientTurn(parseTurn(row.raw ?? '', card!.name, false, character), session),
@@ -193,10 +193,10 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
         has_more: available.length > storyPageSize });
 }
 
-async function streamCompletion(
+export async function streamCompletion(
     context: RouteContext, messages: StoryMessage[], budget: number, signal: AbortSignal, onText: (text: string) => void,
 ): Promise<string> {
-    const response = await invokeCapability({ env: context.env, request: new Request(context.url, { signal }) }, 'chat',
+    const response = await invokeCapability({ env: context.env, request: new Request(context.url, { signal }), shortDialogue: true }, 'chat',
         { messages, max_tokens: budget, temperature: 0.4, stream: true });
     if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
         throw new HttpError(502, '云端聊天模型暂时不可用。');
@@ -215,16 +215,17 @@ async function streamCompletion(
         }
         const event = JSON.parse(data) as {
             error?: unknown;
+            response?: string;
             choices?: { delta?: { content?: string }; finish_reason?: string }[];
         };
         if (event.error) throw new HttpError(502, '云端模型回复中断。');
-        for (const choice of event.choices ?? []) {
-            if (choice.finish_reason) finished = true;
-            if (!choice.delta?.content) continue;
-            text += choice.delta.content;
-            if (text.length > 12_000) throw new HttpError(502, '模型回复超出长度限制。');
-            onText(text);
-        }
+        const choice = event.choices?.[0];
+        if (choice?.finish_reason) finished = true;
+        const delta = choice?.delta?.content ?? event.response;
+        if (typeof delta !== 'string' || !delta) return;
+        text += delta;
+        if (text.length > 12_000) throw new HttpError(502, '模型回复超出长度限制。');
+        onText(text);
     }
     try {
         while (true) {
@@ -358,9 +359,9 @@ async function suggestReplies(context: RouteContext) {
         .bind(session, context.identity.diagnosticId)
         .first<{ history_json: string; scene_json: string | null; character_id: string; release_id: string }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
-    const character = resolveCharacter(row.character_id, row.release_id);
-    const card = await loadCard(context.env, character);
-    const lore = await loadWorld(context.env, card);
+    const character = await resolveCharacter(context.env, row.character_id, row.release_id);
+    const card = character.card.data;
+    const lore = character.world.entries;
     const history = JSON.parse(row.history_json) as StoryMessage[];
     const scene = row.scene_json ? (JSON.parse(row.scene_json) as string[]).join('｜') : '';
     const instruction = [
@@ -494,8 +495,8 @@ async function storyRequest(context: RouteContext) {
     const story = await acquireStory(context, requireString(body.session, 'session', 36));
     let streaming = false;
     try {
-        const card = await loadCard(context.env, story.character);
-        const lore = await loadWorld(context.env, card);
+        const card = story.character.card.data;
+        const lore = story.character.world.entries;
         const choice = requireString(body.text, 'text', 500).trim();
         if (!choice) throw new HttpError(400, '请输入文字。');
         const response = replyStream(context, story, card, lore, [...story.history, { role: 'user', content: choice }],
