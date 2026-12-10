@@ -25,6 +25,16 @@ export interface StoryEntry {
     content?: string;
 }
 
+export function storyNarrative(raw: string): string {
+    return raw.replace(/<(场景|状态|选项)>[^<>]*<\/\1>/gu, '').trim();
+}
+
+export function storyDialogueSignature(blocks: StoryBlock[]): string {
+    const dialogue = blocks.filter(block => block.speaker);
+    return (dialogue.length ? dialogue : blocks).map(block => block.text)
+        .join('').normalize('NFKC').replace(/[\s\p{P}]+/gu, '');
+}
+
 const playerNameSegments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 export function storyPlayerName(value: unknown): string | undefined {
@@ -73,7 +83,7 @@ export function withoutStoryPlayerDialogue(raw: string, character: string, input
 }
 
 export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock[] {
-    const body = raw.replace(/<(场景|状态|选项)>[^<>]*<\/\1>/gu, '')
+    const body = storyNarrative(raw)
         .split(/<\/?(?:场景|状态|选项)(?:>|$)|<[场状选]?$/u)[0] ?? '';
     const blocks: StoryBlock[] = [];
     for (const value of body.split('\n')) {

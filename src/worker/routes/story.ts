@@ -1,7 +1,8 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability } from './ai';
-import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn, storyMessages, storyPlayerName,
+import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn,
+    storyDialogueSignature, storyMessages, storyNarrative, storyPlayerName,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryTurn } from './story-format';
 import { defaultCharacter, loadCard, loadWorld, openingCatalog, publicCharacter, resolveCharacter, storyCatalog,
@@ -256,9 +257,12 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
             };
             const complete = async () => {
                 const playerInput = history.at(-1)?.content ?? '';
-                const narrativeHistory = history.map(message => message.role === 'assistant'
-                    ? { ...message, content: withoutStoryOptions(message.content) }
+                const lastReply = story.history.at(-1)?.content ?? '';
+                const lastDialogue = storyDialogueSignature(blocksFor(lastReply, card.name, true));
+                const dialogueHistory = history.map(message => message.role === 'assistant'
+                    ? { ...message, content: storyNarrative(message.content) || message.content }
                     : message);
+                const previousStatus = /<状态>\s*([^<>\n]+?)\s*<\/状态>/u.exec(lastReply)?.[1];
                 emit({ type: 'preview', blocks: [] });
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
@@ -275,19 +279,23 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     let nextUpdate = 0;
                     const instruction = [
                         withoutStoryOptions(card.post_history_instructions ?? ''),
+                        '接着玩家刚发的这句话行动或回答。给出一条新信息、一个新反应或一个后果，让故事往下走。',
                         '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
+                        previousStatus ? `上一轮状态（好感｜心情｜心声）：${previousStatus}。根据本轮发展决定是否更新。` : '',
                         playerName ? '可在合适时用玩家名字称呼对方，也可沿用剧情中的称谓。' : '',
                         '先写短台词或简短旁白，保留完整 <状态> 标签。只续写剧情，不在正文附加回复选项或行动菜单。',
                         story.character.scenePolicy === 'inherit'
                             ? `当前场景：${story.scene?.join('｜') ?? ''}。只有场景变化时在首行写出完整的 <场景> 标签。`
                             : '每轮都写出完整的 <场景> 标签。',
                         voice ? voiceInstruction : '',
-                        retry ? '台词最多两句，务必保留已输出标签的闭合符。' : '',
+                        retry ? '第一句直接回答玩家最新的问题或回应最新行动。然后给出一个后续方向。台词最多两句，标签必须完整闭合。' : '',
                     ].filter(Boolean).join('\n');
-                    const messages = storyMessages(card, lore, narrativeHistory, instruction, false, playerName);
+                    const messages = storyMessages(card, lore, dialogueHistory, instruction, false, playerName);
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
                         const blocks = blocksFor(withoutStoryPlayerDialogue(text, card.name, playerInput), card.name, voice);
+                        const partialDialogue = storyDialogueSignature(blocks);
+                        if (partialDialogue && lastDialogue.startsWith(partialDialogue)) return;
                         const encoded = JSON.stringify(blocks);
                         if (encoded === previous) return;
                         previous = encoded;
@@ -299,6 +307,9 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     let parsed: StoryTurn;
                     try {
                         parsed = parseTurn(continuation, card.name, voice, story.character, story.scene);
+                        if (lastDialogue && storyDialogueSignature(parsed.blocks) === lastDialogue) {
+                            throw new HttpError(422, '角色重复了上一轮台词，请重试这一步。');
+                        }
                     } catch (error) {
                         if (!retry) continue;
                         throw error;
