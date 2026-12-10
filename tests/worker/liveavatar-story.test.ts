@@ -2,9 +2,10 @@ import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext 
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
 import characterSchema from '../../migrations/0004_liveavatar_story_characters.sql?raw';
+import ownerSchema from '../../migrations/0005_aita_story_owners.sql?raw';
 import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
 import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
-import worker from '../../src/worker/index';
+import worker, { serveAitaStory } from '../../src/worker/index';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import { putState } from '../../src/worker/storage/state';
@@ -44,7 +45,7 @@ it('preserves character dialogue and second-person narration while removing a le
 });
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0005_aita_story_owners.sql', ownerSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await putState(env, 'character', '苏清漪.png', {
@@ -316,4 +317,35 @@ it('returns a bounded snapshot, unchanged confirmation, a delta and older pages'
     });
     expect((await sync({ before_sequence: 3, after_sequence: 2 })).status).toBe(400);
     expect((await sync({ character_id: 'suwantang' })).status).toBe(404);
+});
+
+it('requires the verified product account and keeps mapped legacy stories isolated', async () => {
+    const accountA = crypto.randomUUID();
+    const accountB = crypto.randomUUID();
+    const storyRequest = (route: string, body: object, account?: string) =>
+        new Request(`https://sillytavern.test/api/liveavatar/story/${route}`, {
+            method: 'POST', body: JSON.stringify(body),
+            headers: { 'Content-Type': 'application/json', ...(account ? { 'x-aita-account-id': account } : {}) },
+        }) as Parameters<typeof worker.fetch>[0];
+    const call = (route: string, body: object, account?: string) =>
+        serveAitaStory(storyRequest(route, body, account), env, createExecutionContext());
+    const denied = await call('list', {});
+    expect(denied.status).toBe(401);
+    expect((await call('migrate', {}, accountA)).status).toBe(400);
+
+    const legacy = await worker.fetch(storyRequest('start', {}, accountA), env, createExecutionContext());
+    const original = await legacy.json<{ session: string; revision: string; turn: unknown }>();
+    const resume = { session: original.session, sync: true };
+    expect((await call('resume', resume, accountA)).status).toBe(404);
+    await env.DB.prepare('INSERT INTO aita_story_owners VALUES (?, ?)').bind(accountA, 'test').run();
+    await expect(env.DB.prepare('INSERT INTO aita_story_owners VALUES (?, ?)').bind(accountB, 'test').run()).rejects.toThrow();
+
+    const resumed = await call('resume', resume, accountA);
+    expect(await resumed.json()).toMatchObject({ session: original.session, mode: 'snapshot', history: [{ turn: original.turn }] });
+    const unchanged = await call('resume', { ...resume, known_revision: original.revision, after_sequence: 0 }, accountA);
+    expect(await unchanged.json()).toMatchObject({ session: original.session, mode: 'unchanged' });
+    expect((await call('resume', resume, accountB)).status).toBe(404);
+    expect(await (await call('list', {}, accountB)).json()).toEqual({ sessions: [] });
+    const fresh = await (await call('start', {}, accountB)).json<{ session: string }>();
+    expect((await call('resume', { session: fresh.session }, accountA)).status).toBe(404);
 });
