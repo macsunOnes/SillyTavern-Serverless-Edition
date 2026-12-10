@@ -1,7 +1,6 @@
-import { WorkerEntrypoint } from 'cloudflare:workers';
 import { HttpError, json, withSecurityHeaders } from './http';
 import { Router } from './router';
-import { requireAccess, verifyAccessJwt } from './security/access';
+import { requireAccess } from './security/access';
 import { optionsResponse, validateRequestBoundary } from './security/request';
 import { registerCharacterRoutes } from './routes/characters';
 import { registerAssetRoutes } from './routes/assets';
@@ -69,49 +68,3 @@ export default {
         }
     },
 } satisfies ExportedHandler<Env>;
-
-const storyGateway = new Router();
-registerStoryRoutes(storyGateway);
-
-// Only the aita Worker binds this named entrypoint. The public endpoint still verifies Access.
-export class AitaStories extends WorkerEntrypoint<Env> {
-    override async fetch(request: Request): Promise<Response> {
-        return serveAitaStory(request, this.env, this.ctx);
-    }
-}
-
-export async function serveAitaStory(request: Request, env: Env, execution: ExecutionContext): Promise<Response> {
-    try {
-        if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
-        const account = request.headers.get('x-aita-account-id') ?? '';
-        if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(account)) throw new HttpError(401, 'Sign in to aita');
-        const url = new URL(request.url);
-        const db = env.DB.withSession('first-primary');
-        if (url.pathname === '/api/liveavatar/story/migrate') {
-            const proof = request.headers.get('x-aita-legacy-proof');
-            if (!proof || proof.length > 8192) throw new HttpError(400, 'Missing story migration proof');
-            const legacy = await verifyAccessJwt(proof, {
-                issuer: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD,
-            });
-            const linked = await db.prepare(`
-                INSERT INTO aita_story_owners (account_id, legacy_owner) VALUES (?, ?)
-                ON CONFLICT DO NOTHING RETURNING legacy_owner
-            `).bind(account, legacy.diagnosticId).first();
-            const current = linked ?? await db.prepare(
-                'SELECT legacy_owner FROM aita_story_owners WHERE account_id = ?',
-            ).bind(account).first();
-            if (current?.legacy_owner !== legacy.diagnosticId) throw new HttpError(409, 'Story identity is already linked');
-            return json({ linked: true });
-        }
-        const link = await db.prepare('SELECT legacy_owner FROM aita_story_owners WHERE account_id = ?')
-            .bind(account).first<{ legacy_owner: string }>();
-        const identity = {
-            subject: account, diagnosticId: `aita:${account}`,
-            ...(link ? { legacyStoryOwner: link.legacy_owner } : {}), expiresAt: 0,
-        };
-        return await storyGateway.dispatch({ request, env: env, execution, url, identity })
-            ?? json({ error: 'Not found' }, { status: 404 });
-    } catch (error) {
-        return errorResponse(error);
-    }
-}

@@ -14,7 +14,6 @@ const remoteKeySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 export interface AccessIdentity {
     subject: string;
     diagnosticId: string;
-    legacyStoryOwner?: string;
     expiresAt: number;
 }
 

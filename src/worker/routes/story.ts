@@ -53,14 +53,14 @@ async function acquireStory(context: RouteContext, id: string): Promise<ActiveSt
     const lease = crypto.randomUUID();
     const now = Date.now();
     const row = await context.env.DB.prepare(`UPDATE liveavatar_story_turns
-        SET lease = ?, lease_until = ? WHERE id = ? AND owner IN (?, ?) AND lease_until <= ?
+        SET lease = ?, lease_until = ? WHERE id = ? AND owner = ? AND lease_until <= ?
         RETURNING history_json, character_id, release_id, scene_json`)
-        .bind(lease, now + 180_000, id, context.identity.diagnosticId, context.identity.legacyStoryOwner ?? null, now)
+        .bind(lease, now + 180_000, id, context.identity.diagnosticId, now)
         .first<{ history_json: string; character_id: string; release_id: string; scene_json: string | null }>();
     if (!row) {
         const existing = await context.env.DB.prepare(
-            'SELECT 1 FROM liveavatar_story_turns WHERE id = ? AND owner IN (?, ?)',
-        ).bind(id, context.identity.diagnosticId, context.identity.legacyStoryOwner ?? null).first();
+            'SELECT 1 FROM liveavatar_story_turns WHERE id = ? AND owner = ?',
+        ).bind(id, context.identity.diagnosticId).first();
         throw existing ? new HttpError(409, '角色正在回复，请等本轮结束。') : new HttpError(404, '故事已结束，请新建故事。');
     }
     try {
@@ -102,8 +102,8 @@ async function listStories({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
     const character = body.character_id === undefined ? defaultCharacter : resolveCharacter(body.character_id);
     const rows = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt, character_id
-        FROM liveavatar_story_turns WHERE owner IN (?, ?) AND character_id = ? ORDER BY updated_at DESC, id ASC`)
-        .bind(identity.diagnosticId, identity.legacyStoryOwner ?? null, character.id).all<{ session: string; title: string; updatedAt: number }>();
+        FROM liveavatar_story_turns WHERE owner = ? AND character_id = ? ORDER BY updated_at DESC, id ASC`)
+        .bind(identity.diagnosticId, character.id).all<{ session: string; title: string; updatedAt: number }>();
     return json({ sessions: rows.results });
 }
 
@@ -115,8 +115,8 @@ async function resumeStory(context: RouteContext) {
         sessions.options_json, sessions.character_id, sessions.release_id, sessions.action_set_id
         FROM liveavatar_story_turns AS sessions
         JOIN liveavatar_story_transcript AS transcript ON transcript.session_id = sessions.id
-        WHERE sessions.id = ? AND sessions.owner IN (?, ?) ORDER BY transcript.sequence ASC`)
-        .bind(session, context.identity.diagnosticId, context.identity.legacyStoryOwner ?? null).all<{ choice: string | null; raw: string; turn_json: string | null;
+        WHERE sessions.id = ? AND sessions.owner = ? ORDER BY transcript.sequence ASC`)
+        .bind(session, context.identity.diagnosticId).all<{ choice: string | null; raw: string; turn_json: string | null;
             options_json: string; character_id: string; release_id: string; action_set_id: string }>();
     const latest = rows.results.at(-1);
     if (!latest || (body.character_id !== undefined && latest.character_id !== body.character_id)) {
@@ -151,7 +151,7 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
     const rows = await context.env.DB.prepare(`WITH head AS (
         SELECT id, COALESCE(NULLIF(action_set_id, ''), id) AS revision, character_id, release_id, options_json,
             (SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = s.id) AS latest_sequence
-        FROM liveavatar_story_turns AS s WHERE id = ?1 AND owner IN (?2, ?6)
+        FROM liveavatar_story_turns AS s WHERE id = ?1 AND owner = ?2
     )
     SELECT head.*, transcript.sequence, transcript.choice, transcript.raw, transcript.turn_json
     FROM head LEFT JOIN liveavatar_story_transcript AS transcript ON transcript.session_id = head.id
@@ -161,7 +161,7 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
                 AND (?3 IS NOT NULL OR ?4 IS NULL OR head.revision != ?4 OR head.latest_sequence IS NOT ?5)
             ORDER BY sequence DESC LIMIT 13
         )
-    ORDER BY transcript.sequence ASC`).bind(session, context.identity.diagnosticId, before, known, after, context.identity.legacyStoryOwner ?? null).all<{
+    ORDER BY transcript.sequence ASC`).bind(session, context.identity.diagnosticId, before, known, after).all<{
         revision: string; character_id: string; release_id: string; options_json: string;
         latest_sequence: number | null; sequence: number | null; choice: string | null;
         raw: string | null; turn_json: string | null;
@@ -354,8 +354,8 @@ async function suggestReplies(context: RouteContext) {
         throw new HttpError(400, '上一批回复建议格式无效。');
     }
     const row = await context.env.DB.prepare(`SELECT history_json, scene_json, character_id, release_id
-        FROM liveavatar_story_turns WHERE id = ? AND owner IN (?, ?)`)
-        .bind(session, context.identity.diagnosticId, context.identity.legacyStoryOwner ?? null)
+        FROM liveavatar_story_turns WHERE id = ? AND owner = ?`)
+        .bind(session, context.identity.diagnosticId)
         .first<{ history_json: string; scene_json: string | null; character_id: string; release_id: string }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
     const character = resolveCharacter(row.character_id, row.release_id);

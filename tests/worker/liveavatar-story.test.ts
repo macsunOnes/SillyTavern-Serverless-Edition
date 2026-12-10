@@ -2,10 +2,10 @@ import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext 
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
 import characterSchema from '../../migrations/0004_liveavatar_story_characters.sql?raw';
-import ownerSchema from '../../migrations/0005_aita_story_owners.sql?raw';
 import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
 import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
-import worker, { serveAitaStory } from '../../src/worker/index';
+import worker from '../../src/worker/index';
+import { serveAitaStory } from '../../src/worker/aita-story';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import { putState } from '../../src/worker/storage/state';
@@ -45,7 +45,7 @@ it('preserves character dialogue and second-person narration while removing a le
 });
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0005_aita_story_owners.sql', ownerSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await putState(env, 'character', '苏清漪.png', {
@@ -319,7 +319,7 @@ it('returns a bounded snapshot, unchanged confirmation, a delta and older pages'
     expect((await sync({ character_id: 'suwantang' })).status).toBe(404);
 });
 
-it('requires the verified product account and keeps mapped legacy stories isolated', async () => {
+it('keeps fresh product stories scoped to their verified accounts', async () => {
     const accountA = crypto.randomUUID();
     const accountB = crypto.randomUUID();
     const storyRequest = (route: string, body: object, account?: string) =>
@@ -327,25 +327,46 @@ it('requires the verified product account and keeps mapped legacy stories isolat
             method: 'POST', body: JSON.stringify(body),
             headers: { 'Content-Type': 'application/json', ...(account ? { 'x-aita-account-id': account } : {}) },
         }) as Parameters<typeof worker.fetch>[0];
-    const call = (route: string, body: object, account?: string) =>
-        serveAitaStory(storyRequest(route, body, account), env, createExecutionContext());
+    const replies = [reply, reply.replace('赵乾炼气圆满。', '他的书信仍在案上。')];
+    const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: replies.shift() } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    )));
+    const bindings = { ...env, AI: { run } as unknown as Ai };
+    const call = (route: string, body: object, account?: string, ctx = createExecutionContext()) =>
+        serveAitaStory(storyRequest(route, body, account), bindings, ctx);
     const denied = await call('list', {});
     expect(denied.status).toBe(401);
-    expect((await call('migrate', {}, accountA)).status).toBe(400);
+    expect((await call('migrate', {}, accountA)).status).toBe(404);
 
     const legacy = await worker.fetch(storyRequest('start', {}, accountA), env, createExecutionContext());
     const original = await legacy.json<{ session: string; revision: string; turn: unknown }>();
     const resume = { session: original.session, sync: true };
     expect((await call('resume', resume, accountA)).status).toBe(404);
-    await env.DB.prepare('INSERT INTO aita_story_owners VALUES (?, ?)').bind(accountA, 'test').run();
-    await expect(env.DB.prepare('INSERT INTO aita_story_owners VALUES (?, ?)').bind(accountB, 'test').run()).rejects.toThrow();
+    expect(await (await call('list', {}, accountA)).json()).toEqual({ sessions: [] });
+    expect((await call('say', { session: original.session, text: '继续。' }, accountA)).status).toBe(404);
 
-    const resumed = await call('resume', resume, accountA);
-    expect(await resumed.json()).toMatchObject({ session: original.session, mode: 'snapshot', history: [{ turn: original.turn }] });
-    const unchanged = await call('resume', { ...resume, known_revision: original.revision, after_sequence: 0 }, accountA);
-    expect(await unchanged.json()).toMatchObject({ session: original.session, mode: 'unchanged' });
-    expect((await call('resume', resume, accountB)).status).toBe(404);
+    const started = await call('start', {}, accountA);
+    const freshStory = await started.json<{ session: string; revision: string; turn: unknown }>();
+    const freshResume = { session: freshStory.session, sync: true };
+    const resumed = await call('resume', freshResume, accountA);
+    expect(await resumed.json()).toMatchObject({ session: freshStory.session, mode: 'snapshot', history: [{ turn: freshStory.turn }] });
+    const unchanged = await call('resume', { ...freshResume, known_revision: freshStory.revision, after_sequence: 0 }, accountA);
+    expect(await unchanged.json()).toMatchObject({ session: freshStory.session, mode: 'unchanged' });
+    expect((await call('resume', freshResume, accountB)).status).toBe(404);
     expect(await (await call('list', {}, accountB)).json()).toEqual({ sessions: [] });
+    const inputs = ['想请教赵乾的修为。', '他留下了什么线索？'];
+    for (const [index, text] of inputs.entries()) {
+        const ctx = createExecutionContext();
+        const response = await call('say', { session: freshStory.session, text }, accountA, ctx);
+        const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+        await waitOnExecutionContext(ctx);
+        expect(events.at(-1)).toMatchObject({ type: 'final', sequence: index + 1 });
+    }
+    const delta = await call('resume', { ...freshResume, known_revision: freshStory.revision, after_sequence: 0 }, accountA);
+    expect(await delta.json()).toMatchObject({ mode: 'delta', latest_sequence: 2,
+        history: [{ sequence: 1, choice: inputs[0] }, { sequence: 2, choice: inputs[1] }] });
+    expect((await call('say', { session: freshStory.session, text: '继续。' }, accountB)).status).toBe(404);
     const fresh = await (await call('start', {}, accountB)).json<{ session: string }>();
     expect((await call('resume', { session: fresh.session }, accountA)).status).toBe(404);
 });
