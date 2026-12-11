@@ -22,7 +22,7 @@ let state = initialState;
 const savedRecords = new Map();
 function recordFingerprint(record) {
     return JSON.stringify(record.data
-        ? [record.data, record._avatar, record._linkedLoreIds, record._originalFile?.name]
+        ? [record.data, record._avatar, record._linkedLoreIds, record._originalFile?.name, record._settings]
         : record);
 }
 
@@ -1224,20 +1224,24 @@ async function runStudioAction(publish) {
     if (studioActionRunning) return;
     const char = getSelectedCharacter();
     const lore = getSelectedLorebook();
+    const mode = state.mode;
     const status = document.getElementById('studio-status');
     document.activeElement?.blur();
+    const invalid = document.querySelector("#char-settings :invalid");
+    if (invalid) { invalid.reportValidity(); return; }
+    if (publish && (mode !== 'characters' || !char || !ApiService.canPublish)) return;
     if (publish && !window.confirm('发布当前草稿到 App 角色目录？')) return;
     studioActionRunning = true;
-    renderTopNav();
+    for (const button of document.querySelectorAll('#studio-save, #studio-publish, #studio-save-lore')) button.disabled = true;
     status.textContent = publish ? '发布中…' : '保存中…';
     try {
-        if (state.mode === 'characters' && char) {
+        if (mode === 'characters' && char) {
             if (savedRecords.get(char._id) !== recordFingerprint(char)) {
                 await ApiService.saveCharacter(char);
                 markSaved(char);
             }
             if (publish) await ApiService.publishCharacter(char);
-        } else if (state.mode === 'lorebooks' && lore && !publish) {
+        } else if (mode === 'lorebooks' && lore && !publish) {
             await ApiService.saveLorebook(lore);
             markSaved(lore);
         }
@@ -1252,8 +1256,6 @@ async function runStudioAction(publish) {
 }
 
 function renderTopNav() {
-    document.getElementById('studio-save').disabled = studioActionRunning || !(state.mode === 'characters' ? getSelectedCharacter() : getSelectedLorebook());
-    document.getElementById('studio-publish').disabled = studioActionRunning || !ApiService.canPublish || state.mode !== 'characters' || !getSelectedCharacter();
     const navChars = document.getElementById('nav-chars');
     const navLore = document.getElementById('nav-lore');
     document.getElementById('badge-char-count').textContent = state.characters.length;
@@ -1511,6 +1513,7 @@ function renderCharacterEditor(container, char) {
         { id: 'dialogue', label: '开场白与对话', icon: 'message-square' },
         { id: 'prompts', label: '提示词与元数据', icon: 'terminal' },
         { id: 'book', label: `角色世界书 (${getCharacterTotalBookEntries(char).total})`, icon: 'book' },
+        ...(!ApiService.isOfficial ? [{ id: 'settings', label: '角色配置', icon: 'sliders-horizontal' }] : []),
         { id: 'export', label: 'JSON & 导出', icon: 'download' },
     ];
 
@@ -1543,6 +1546,8 @@ function renderCharacterEditor(container, char) {
             </div>
 
             <div class="flex items-center gap-1.5 flex-wrap">
+              <button id="studio-save" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" ${studioActionRunning ? 'disabled' : ''}>保存角色</button>
+              ${ApiService.canPublish ? `<button id="studio-publish" type="button" class="px-2 py-1.5 text-xs bg-indigo-600 text-white rounded-lg disabled:opacity-50" ${studioActionRunning ? 'disabled' : ''}>发布角色</button>` : ''}
               <button id="btn-open-lore-drawer" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 transition-colors" title="随时对照当前角色的世界书条目">
                 <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
                 <span>世界书速览 (${getCharacterTotalBookEntries(char).total})</span>
@@ -1578,7 +1583,11 @@ function renderCharacterEditor(container, char) {
       `;
 
     const body = document.getElementById('char-tab-body');
-    if (state.charTab === 'basic') renderCharBasicTab(body, char);
+    document.querySelector('#studio-save').onclick = () => runStudioAction(false);
+    const publish = document.querySelector('#studio-publish');
+    if (publish) publish.onclick = () => runStudioAction(true);
+    if (state.charTab === 'settings' && !ApiService.isOfficial) renderCharSettingsTab(body, char);
+    else if (state.charTab === 'basic' || state.charTab === 'settings') renderCharBasicTab(body, char);
     else if (state.charTab === 'dialogue') renderCharDialogueTab(body, char);
     else if (state.charTab === 'prompts') renderCharPromptsTab(body, char);
     else if (state.charTab === 'book') renderCharBookTab(body, char);
@@ -1714,6 +1723,132 @@ function fieldTextarea(id, label, value, hint, rows = 5, mono = false) {
           ${hint ? `<p class="text-[11px] text-slate-400">${escapeHtml(hint)}</p>` : ''}
         </div>
       `;
+}
+
+function renderCharSettingsTab(body, char) {
+    const settings = char._settings ?? char._aita?.draft ?? {};
+    const releases = char._aita?.releases ?? [];
+    const field = 'w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm';
+    body.innerHTML = `
+      <div id="char-settings" class="space-y-4">
+        <label class="block text-xs font-medium">Fish Audio 音色 ID
+          <input id="char-voice" class="${field}" value="${escapeHtml(settings.voice ?? '')}">
+        </label>
+        <button id="char-voice-preview" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400">试听音色</button>
+        <audio id="char-voice-player" controls hidden></audio>
+        <label class="block text-xs font-medium">正则规则（ST JSON 列表）
+          <textarea id="char-regex" rows="8" class="${field}">${escapeHtml(JSON.stringify(char.data.extensions?.regex_scripts ?? [], null, 2))}</textarea>
+        </label>
+        <div class="space-y-2">
+          <label class="block text-xs font-medium">正则测试文本
+            <textarea id="char-regex-sample" rows="2" class="${field}"></textarea>
+          </label>
+          <button id="char-regex-test" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400">测试已启用规则</button>
+          <pre id="char-regex-result" class="text-xs whitespace-pre-wrap" role="status"></pre>
+        </div>
+        <label class="block text-xs font-medium">对话预设（JSON）
+          <textarea id="char-preset" rows="8" class="${field}">${escapeHtml(settings.preset ? JSON.stringify(settings.preset, null, 2) : '')}</textarea>
+        </label>
+        ${ApiService.canPublish ? `<div class="flex items-center gap-2 flex-wrap">
+          <label class="text-xs font-medium">发布历史
+            <select id="char-release" class="${field}" ${releases.length ? '' : 'disabled'}>
+              ${releases.map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>修订 ${escapeHtml(String(release.draft_revision))} · ${escapeHtml(new Date(release.published_at).toLocaleString())}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚无发布记录</option>'}
+            </select>
+          </label>
+          <button id="char-restore" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400 disabled:opacity-50" ${releases.length ? '' : 'disabled'}>恢复所选版本</button>
+        </div>` : ''}
+      </div>`;
+    const voice = body.querySelector('#char-voice');
+    voice.oninput = () => {
+        char._settings ??= { voice: settings.voice, preset: settings.preset };
+        char._settings.voice = voice.value.trim() || undefined;
+    };
+
+    const bindJSON = (selector, valid, empty, apply) => {
+        const input = body.querySelector(selector);
+        input.oninput = () => {
+            try {
+                const value = input.value.trim() ? JSON.parse(input.value) : empty;
+                if (!valid(value)) throw new Error();
+                apply(value);
+                input.setCustomValidity('');
+            } catch {
+                input.setCustomValidity('请检查 JSON 格式。');
+            }
+        };
+    };
+    bindJSON('#char-regex', value => Array.isArray(value) && value.every(rule => rule && typeof rule === 'object' && !Array.isArray(rule)), [], value => {
+        char.data.extensions ??= {};
+        char.data.extensions.regex_scripts = value;
+    });
+    bindJSON('#char-preset', value => value === undefined || (value && typeof value === 'object' && !Array.isArray(value)), undefined, value => {
+        char._settings ??= { voice: settings.voice, preset: settings.preset };
+        char._settings.preset = value;
+    });
+
+    const regexTest = body.querySelector('#char-regex-test');
+    regexTest.onclick = async () => {
+        const editor = body.querySelector('#char-regex');
+        if (!editor.reportValidity()) return;
+        const result = body.querySelector('#char-regex-result');
+        const worker = new Worker('/scripts/aita-regex-preview.js');
+        regexTest.disabled = true;
+        try {
+            let output = body.querySelector('#char-regex-sample').value;
+            for (const rule of char.data.extensions?.regex_scripts ?? []) {
+                if (rule.disabled || !rule.findRegex) continue;
+                output = await new Promise((resolve, reject) => {
+                    const timeout = setTimeout(() => reject(new Error('正则测试超时。')), 300);
+                    worker.onmessage = ({ data }) => {
+                        clearTimeout(timeout);
+                        if (data.error) reject(new Error(data.error));
+                        else resolve(data.output);
+                    };
+                    worker.postMessage({ pattern: rule.findRegex, replacement: rule.replaceString ?? '', input: output, trimStrings: rule.trimStrings });
+                });
+            }
+            result.textContent = output;
+        } catch (error) {
+            result.textContent = error.message;
+        } finally {
+            worker.terminate();
+            regexTest.disabled = false;
+        }
+    };
+
+    const preview = body.querySelector('#char-voice-preview');
+    preview.onclick = async () => {
+        preview.disabled = true;
+        try {
+            const blob = await ApiService.previewVoice(voice.value.trim(), char.data.name);
+            const player = body.querySelector('#char-voice-player');
+            if (!player?.isConnected) return;
+            if (player.src) URL.revokeObjectURL(player.src);
+            player.src = URL.createObjectURL(blob);
+            player.hidden = false;
+        } catch (error) {
+            showToast(error.message, 'error');
+        } finally {
+            preview.disabled = false;
+        }
+    };
+    const restore = body.querySelector('#char-restore');
+    if (restore) restore.onclick = async () => {
+        const release = body.querySelector('#char-release').value;
+        if (!release || release === char._aita.active_release || studioActionRunning || !window.confirm('恢复所选发布版本到 App 角色目录？')) return;
+        studioActionRunning = true;
+        restore.disabled = true;
+        for (const button of document.querySelectorAll('#studio-save, #studio-publish')) button.disabled = true;
+        try {
+            await ApiService.restoreCharacter(char, release);
+            showToast('已恢复发布版本。');
+        } catch (error) {
+            showToast(error.message, 'error');
+        } finally {
+            studioActionRunning = false;
+            renderAll();
+        }
+    };
 }
 
 function renderCharBasicTab(body, char) {
@@ -2424,6 +2559,7 @@ function renderLorebookEditor(container, lore) {
               <input id="f-lore-desc" type="text" value="${escapeHtml(lore.description || '')}" placeholder="添加世界书简介..." class="text-xs text-slate-500 dark:text-slate-400 bg-transparent w-full mt-1 focus:outline-none border-b border-transparent focus:border-emerald-500" />
             </div>
             <div class="flex items-center gap-1.5 flex-wrap">
+              <button id="studio-save-lore" type="button" class="p-2 text-xs text-emerald-600 dark:text-emerald-400" ${studioActionRunning ? 'disabled' : ''}>保存世界书</button>
               <button id="btn-lore-export-json" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-colors">
                 <i data-lucide="download" class="w-3.5 h-3.5"></i>
                 <span>导出世界书 JSON</span>
@@ -2466,6 +2602,7 @@ function renderLorebookEditor(container, lore) {
         <div id="lore-tab-body" class="flex-1 min-h-0 overflow-hidden flex flex-col"></div>
       `;
 
+    document.querySelector('#studio-save-lore').onclick = () => runStudioAction(false);
     renderLoreScopeBar(lore);
     wireLoreHeaderEvents(lore);
 
@@ -3012,9 +3149,7 @@ function renderLoreJsonTab(body, lore) {
 // =========================================================================
 document.addEventListener('DOMContentLoaded', async () => {
     if (ApiService.isOfficial) {
-        document.getElementById('studio-operations').hidden = true;
         document.getElementById('studio-system-link').hidden = true;
-        document.getElementById('studio-publish').hidden = true;
     }
     const status = document.getElementById('studio-status');
     try {
@@ -3027,8 +3162,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     if (!ApiService.isOfficial) mountStudioSystemSettings(ApiService);
-    document.getElementById('studio-save').onclick = () => runStudioAction(false);
-    document.getElementById('studio-publish').onclick = () => runStudioAction(true);
     document.getElementById('nav-chars').addEventListener('click', () => {
         state.mode = 'characters';
         state.searchQuery = '';
