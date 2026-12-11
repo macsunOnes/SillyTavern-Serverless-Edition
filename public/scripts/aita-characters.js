@@ -603,6 +603,7 @@ async function editChoicesSettings(save = false) {
         choicesSettings = save
             ? await api('/choices', { prompt: field.value, personaPrompt: $('persona-prompt').value, qwenPrompt: $('qwen-prompt').value, ...Object.fromEntries(qwenSamplingInputs.map(({ field, number }) => [field, number.value === '' ? null : number.valueAsNumber])), version: choicesSettings.version }, 'PUT')
             : await api('/choices');
+        $('story-model').textContent = choicesSettings.model || '未配置';
         field.value = choicesSettings.prompt;
         $('qwen-prompt').value = choicesSettings.qwenPrompt;
         for (const { field, number, syncSlider } of qwenSamplingInputs) {
@@ -612,6 +613,7 @@ async function editChoicesSettings(save = false) {
         $('persona-prompt').value = choicesSettings.personaPrompt;
         status.textContent = save ? '已保存' : '';
     } catch (error) {
+        if (!choicesSettings) $('story-model').textContent = '读取失败';
         status.textContent = error.message;
     } finally {
         controls.forEach(control => { control.disabled = !choicesSettings; });

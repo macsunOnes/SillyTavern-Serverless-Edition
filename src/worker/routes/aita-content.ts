@@ -1,4 +1,4 @@
-import { qwenSamplingFields, qwenSamplingLimits } from './ai';
+import { getCapabilityProfile, qwenSamplingFields, qwenSamplingLimits } from './ai';
 import { HttpError, json, readJson, requireString, safeName } from '../http';
 import type { RouteContext, Router } from '../router';
 import { storyCover, type StoryContent } from './story-characters';
@@ -271,6 +271,14 @@ async function previewDraft(context: RouteContext) {
     throw new HttpError(502, '未生成剧情回复。');
 }
 
+async function readSystemSettings(env: Env) {
+    const [settings, chat] = await Promise.all([
+        readStorySuggestionSettings(env.DB),
+        getCapabilityProfile(env, 'chat'),
+    ]);
+    return { ...settings, model: chat.enabled ? chat.modelId : null };
+}
+
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
     router.on('GET', '/aita/characters', context => {
@@ -287,7 +295,7 @@ export function registerAitaContentRoutes(router: Router) {
     });
     router.on('GET', root + '/choices', async context => {
         allowed(context);
-        return json(await readStorySuggestionSettings(context.env.DB));
+        return json(await readSystemSettings(context.env));
     });
     router.on('PUT', root + '/choices', async context => {
         allowed(context, true);
@@ -319,7 +327,7 @@ export function registerAitaContentRoutes(router: Router) {
                 etag = excluded.etag, updated_at = excluded.updated_at WHERE settings.etag = ?`)
             .bind(JSON.stringify({prompt: prompt.trim(), personaPrompt: identity.trim(), qwenPrompt: (qwenPrompt ?? current.qwenPrompt).trim(), ...sampling}), crypto.randomUUID(), now, now, version, version).run();
         if (!result.meta.changes) throw new HttpError(409, '全局提示词已被更新，请刷新后核对。');
-        return json(await readStorySuggestionSettings(context.env.DB));
+        return json(await readSystemSettings(context.env));
     });
     router.on('POST', root + '/source', async context => {
         allowed(context);
