@@ -3392,6 +3392,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     if (!ApiService.isOfficial) mountStudioSystemSettings(ApiService);
+    if (!ApiService.isOfficial && location.pathname === '/') {
+        void ApiService.readSession().then(session => {
+            const email = document.getElementById('studio-account-email');
+            email.textContent = session.email;
+            email.title = session.email;
+            document.querySelector('#studio-account button').setAttribute('aria-label', `退出登录（${session.email}）`);
+            document.getElementById('studio-account').hidden = false;
+        }).catch(error => showToast(error.message, 'error'));
+    }
     document.getElementById('nav-chars').addEventListener('click', () => {
         state.mode = 'characters';
         state.searchQuery = '';

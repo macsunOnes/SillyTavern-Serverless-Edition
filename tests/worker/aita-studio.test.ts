@@ -15,7 +15,7 @@ function request(path: string, init?: RequestInit) {
 
 describe('aita workbench browser access', () => {
     it('routes the workbench to aita Google login and keeps a verifier in an HttpOnly cookie', async () => {
-        const page = request('/aita/characters');
+        const page = request('/');
         expect((await studioResponse(page, new URL(page.url), env))?.headers.get('location')).toBe('/aita/auth/sign-in');
         const start = request('/aita/auth/start');
         const response = (await studioResponse(start, new URL(start.url), env))!;
@@ -33,6 +33,25 @@ describe('aita workbench browser access', () => {
         await expect(studioResponse(edit, new URL(edit.url), env)).rejects.toMatchObject({ status: 403 });
         expect(studioDataPath('/api/settings/get')).toBe(false);
         expect(studioDataPath('/api/worldinfo/edit')).toBe(true);
+    });
+
+    it('redirects the previous page to the studio root and revokes only the current browser session on logout', async () => {
+        const old = request('/aita');
+        expect((await studioResponse(old, new URL(old.url), env))?.headers.get('location')).toBe('/');
+        const token = 'a'.repeat(43);
+        const run = vi.fn(async () => ({}));
+        const bind = vi.fn(() => ({ run }));
+        const prepare = vi.fn(() => ({ bind }));
+        const settings = { ...env, AITA_ACCOUNTS: { prepare } as unknown as D1Database };
+        const logout = request('/aita/auth/sign-out', {
+            method: 'POST', headers: { origin: url, cookie: '__Host-aita-studio-session=' + token },
+        });
+        const response = await studioResponse(logout, new URL(logout.url), settings);
+        expect(response?.headers.get('location')).toBe('/aita/auth/sign-in');
+        expect(response?.headers.get('set-cookie')).toContain('__Host-aita-studio-session=;');
+        expect(prepare).toHaveBeenCalledWith('DELETE FROM sessions WHERE id = ?');
+        expect(bind).toHaveBeenCalledOnce();
+        expect(run).toHaveBeenCalledOnce();
     });
 
     it('exchanges an OAuth code through the account service binding and handles rejected codes', async () => {

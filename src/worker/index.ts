@@ -83,7 +83,20 @@ export default {
             if (env.AITA_WORKBENCH_ORIGIN && url.origin === env.AITA_WORKBENCH_ORIGIN) {
                 const entry = await studioResponse(request, url, env);
                 if (entry) return withSecurityHeaders(entry);
-                const identity = await requireStudioIdentity(request, env);
+                const page = request.method === 'GET' && url.pathname === '/';
+                const identity = await requireStudioIdentity(request, env).catch(error => {
+                    if (page && error instanceof HttpError && error.status === 401) return null;
+                    throw error;
+                });
+                if (!identity) return withSecurityHeaders(new Response(null, {
+                    status: 303, headers: { location: '/aita/auth/sign-in', 'cache-control': 'no-store' },
+                }));
+                if (page) url.pathname = '/aita/characters';
+                if (request.method === 'GET' && url.pathname === '/api/aita-content/session') {
+                    return withSecurityHeaders(json({ email: env.AITA_WORKBENCH_ADMIN_EMAIL, role: 'administrator' }, {
+                        headers: { 'cache-control': 'no-store' },
+                    }));
+                }
                 if (!studioDataPath(url.pathname)) throw new HttpError(404, 'Not found');
                 const routeEnv = aitaManagementPath(url.pathname)
                     ? { ...env, DB: env.AITA_CONTENT ?? env.DB, BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET }

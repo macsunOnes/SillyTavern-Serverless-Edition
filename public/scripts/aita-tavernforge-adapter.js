@@ -62,6 +62,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
 
     return {
         canPublish: false,
+        readSession() { return request(root + '/session'); },
         readSystemSettings() { return request(root + '/choices'); },
         saveSystemSettings(settings) { return request(root + '/choices', settings, 'PUT'); },
         async init() {
