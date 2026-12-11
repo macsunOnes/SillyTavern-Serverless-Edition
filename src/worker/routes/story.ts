@@ -100,10 +100,58 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
     return inserted?.results[0]?.sequence;
 }
 
+async function forkStory(context: RouteContext) {
+    const body = await readJson(context.request, 4096);
+    const session = requireString(body.session, 'session', 36);
+    const sequence = storyCursor(body.sequence);
+    if (sequence === null) throw new HttpError(400, '请选择要分支的轮次。');
+    const { env } = context;
+    const owner = context.identity.diagnosticId;
+    const parent = await env.DB.prepare(`SELECT character_id, release_id, title FROM liveavatar_story_turns
+        WHERE id = ? AND owner = ?`).bind(session, owner)
+        .first<{ character_id: string; release_id: string; title: string }>();
+    if (!parent) throw new HttpError(404, '没有找到这个故事。');
+    const { results } = await env.DB.prepare(`SELECT sequence, choice, raw, turn_json
+        FROM liveavatar_story_transcript WHERE session_id = ? AND sequence <= ?
+        ORDER BY sequence DESC LIMIT 11`).bind(session, sequence)
+        .all<{ sequence: number; choice: string | null; raw: string; turn_json: string | null }>();
+    const selected = results[0];
+    if (selected?.sequence !== sequence) throw new HttpError(404, '没有找到这个轮次。');
+    const character = await resolveCharacter(env, parent.character_id, parent.release_id);
+    const name = character.card.data.name;
+    const player = storyPlayerName(body.player_name);
+    const history: StoryMessage[] = [];
+    for (const row of results.reverse()) {
+        if (row.choice) history.push({ role: 'user', content: row.choice });
+        history.push({ role: 'assistant', content: expandStoryNames(
+            withoutStoryOptions(row.raw.replace(/([「“])\s*\[[^\[\]\r\n]{1,48}\]\s*/gu, '$1')), name, player) });
+    }
+    const id = crypto.randomUUID();
+    const revision = crypto.randomUUID();
+    const turn = selected.turn_json ? JSON.parse(selected.turn_json) as StoryTurn
+        : parseTurn(selected.raw, name, false, character);
+    const snapshot = clientTurn(turn, revision);
+    const title = `${parent.title || '故事'} · 分支（第 ${sequence + 1} 轮）`;
+    await env.DB.batch([
+        env.DB.prepare(`INSERT INTO liveavatar_story_turns
+            (id, owner, history_json, options_json, shown_json, expires_at, updated_at, title, character_id,
+                release_id, scene_json, action_set_id, main_chat, fork_sequence)
+            VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .bind(id, owner, JSON.stringify(history.slice(-21)), JSON.stringify(snapshot.options),
+                JSON.stringify(snapshot.options), Date.now(), title, character.id, character.release,
+                JSON.stringify(snapshot.scene), revision, session, sequence),
+        env.DB.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, choice, raw, turn_json)
+            SELECT ?, sequence, choice, raw, CASE WHEN sequence = ? THEN ? ELSE turn_json END
+            FROM liveavatar_story_transcript WHERE session_id = ? AND sequence <= ?`)
+            .bind(id, sequence, JSON.stringify(snapshot), session, sequence),
+    ]);
+    return json({ session: id, title, main_chat: session, fork_sequence: sequence }, { status: 201 });
+}
+
 async function listStories({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
     const character = await resolveCharacter(env, body.character_id);
-    const rows = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt, character_id
+    const rows = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt, character_id, main_chat, fork_sequence
         FROM liveavatar_story_turns WHERE owner = ? AND character_id = ? ORDER BY updated_at DESC, id ASC`)
         .bind(identity.diagnosticId, character.id).all<{ session: string; title: string; updatedAt: number }>();
     return json({ sessions: rows.results });
@@ -114,12 +162,14 @@ async function resumeStory(context: RouteContext) {
     const session = requireString(body.session, 'session', 36);
     if (body.sync === true) return syncStory(context, session, body);
     const rows = await context.env.DB.prepare(`SELECT transcript.choice, transcript.raw, transcript.turn_json,
-        sessions.options_json, sessions.character_id, sessions.release_id, sessions.action_set_id
+        sessions.options_json, sessions.character_id, sessions.release_id, sessions.action_set_id,
+        sessions.main_chat, sessions.fork_sequence
         FROM liveavatar_story_turns AS sessions
         JOIN liveavatar_story_transcript AS transcript ON transcript.session_id = sessions.id
         WHERE sessions.id = ? AND sessions.owner = ? ORDER BY transcript.sequence ASC`)
         .bind(session, context.identity.diagnosticId).all<{ choice: string | null; raw: string; turn_json: string | null;
-            options_json: string; character_id: string; release_id: string; action_set_id: string }>();
+            options_json: string; character_id: string; release_id: string; action_set_id: string;
+            main_chat: string | null; fork_sequence: number | null }>();
     const latest = rows.results.at(-1);
     if (!latest || (body.character_id !== undefined && latest.character_id !== body.character_id)) {
         throw new HttpError(404, '没有找到这个故事。');
@@ -132,6 +182,7 @@ async function resumeStory(context: RouteContext) {
     }));
     const options: string[] = [];
     return json({ session, character: publicCharacter(card, character), history, options,
+        main_chat: latest.main_chat, fork_sequence: latest.fork_sequence,
         actions: actionSet(options, latest.action_set_id || session) });
 }
 
@@ -624,27 +675,31 @@ async function suggestReplies(context: RouteContext) {
     return new Response(stream, { headers: suggestionHeaders });
 }
 
+export async function transcribeStoryRecording(context: RouteContext): Promise<Response> {
+    const duration = Number(context.request.headers.get('X-Story-Audio-Duration'));
+    const bytes = Number(context.request.headers.get('Content-Length'));
+    if (context.request.headers.get('Content-Type') !== 'audio/mp4'
+        || !Number.isFinite(bytes) || bytes < 32 || bytes > recordingBytes
+        || !Number.isFinite(duration) || duration <= 0 || duration > 45) {
+        throw new HttpError(400, '录音格式或长度无效。');
+    }
+    const audio = new Uint8Array(await context.request.arrayBuffer());
+    if (audio.length !== bytes || audio.length > recordingBytes
+        || new TextDecoder().decode(audio.subarray(4, 8)) !== 'ftyp') {
+        throw new HttpError(400, '录音格式或长度无效。');
+    }
+    const text = await transcribeStoryAudio(context.env, audio, context.request.signal);
+    return json({ text });
+}
+
 async function storyRequest(context: RouteContext) {
     const action = context.params.action ?? '';
     if (!['say', 'transcribe'].includes(action)) throw new HttpError(404, '未知的剧情入口。');
     if (action === 'transcribe') {
         const id = requireString(context.request.headers.get('X-Story-Session'), 'session', 36);
-        const duration = Number(context.request.headers.get('X-Story-Audio-Duration'));
-        const bytes = Number(context.request.headers.get('Content-Length'));
-        if (context.request.headers.get('Content-Type') !== 'audio/mp4'
-            || !Number.isFinite(bytes) || bytes < 32 || bytes > recordingBytes
-            || !Number.isFinite(duration) || duration <= 0 || duration > 45) {
-            throw new HttpError(400, '录音格式或长度无效。');
-        }
         const story = await acquireStory(context, id);
         try {
-            const audio = new Uint8Array(await context.request.arrayBuffer());
-            if (audio.length !== bytes || audio.length > recordingBytes
-                || new TextDecoder().decode(audio.subarray(4, 8)) !== 'ftyp') {
-                throw new HttpError(400, '录音格式或长度无效。');
-            }
-            const text = await transcribeStoryAudio(context.env, audio, context.request.signal);
-            return json({ text });
+            return await transcribeStoryRecording(context);
         } finally {
             await releaseStory(context.env, story);
         }
@@ -675,6 +730,7 @@ export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/st
     router.on('POST', prefix + '/characters', async ({ env }) => json({ characters: await storyCatalog(env) }));
     router.on('POST', prefix + '/start', startStory);
     router.on('POST', prefix + '/list', listStories);
+    router.on('POST', prefix + '/fork', forkStory);
     router.on('POST', prefix + '/resume', resumeStory);
     router.on('POST', prefix + '/suggestions', suggestReplies);
     router.on('POST', prefix + '/:action', storyRequest);

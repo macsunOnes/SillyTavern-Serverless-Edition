@@ -857,7 +857,7 @@ async function sendChatMessage(char, text) {
     renderRightSidebar();
 
     // Run Worldbook Trigger Engine on recent messages
-    const voiceReply = Boolean(branch.publishedSession) && branch.voiceReply !== false;
+    const voiceReply = !ApiService.isOfficial && (branch.voiceReply ?? Boolean(branch.publishedSession));
     let replyContent = '';
     let playingSegment;
     const pendingAudio = new Map();
@@ -895,12 +895,14 @@ async function sendChatMessage(char, text) {
             char,
             branch,
             openingId: branch.openingId ?? 0,
+            voice: voiceReply,
+            onUpdate: updatePublished,
             triggeredLore: ApiService.isOfficial ? simulateLorebookTriggers(getCombinedLorebookForChar(char),
                 branch.nodes.slice(-4).map(node => node.content).join('\n')).activated : [],
         });
     } catch (err) {
         branch.nodes.pop();
-        tree.activeNodeId = branch.nodes.at(-1)?.id;
+        if (tree.activeBranchId === branch.id) tree.activeNodeId = branch.nodes.at(-1)?.id;
         renderRightSidebar();
         if (getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
             const input = document.getElementById('phone-chat-input');
@@ -927,6 +929,7 @@ async function sendChatMessage(char, text) {
         content: typeof replyContent === 'string' ? replyContent : replyContent.content,
         source: typeof replyContent === 'string' ? undefined : replyContent.source,
         storyTurn: typeof replyContent === 'string' ? undefined : replyContent.turn,
+        storySequence: typeof replyContent === 'string' ? undefined : replyContent.sequence,
         triggeredLore: [],
         timestamp: Date.now(),
     };
@@ -937,7 +940,7 @@ async function sendChatMessage(char, text) {
     }
     else if (voiceReply) charNode.audioUnavailable = true;
     branch.nodes.push(charNode);
-    tree.activeNodeId = charNode.id;
+    if (tree.activeBranchId === branch.id) tree.activeNodeId = charNode.id;
     saveState();
     renderRightSidebar();
     if (playingSegment && getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
@@ -950,24 +953,40 @@ async function sendChatMessage(char, text) {
     }
 }
 
-function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText = '') {
+async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText = '') {
     const tree = ensureCharChatTree(char);
     const srcBranch = tree.branches[sourceBranchId];
     if (!srcBranch) return;
     const idx = srcBranch.nodes.findIndex(n => n.id === nodeId);
-    if (idx === -1) return;
+    if (idx === -1 || activeReplies.has(sourceBranchId)) return;
 
+    let fork;
+    if (srcBranch.publishedSession) {
+        const sequence = srcBranch.nodes[idx].storySequence;
+        if (!Number.isSafeInteger(sequence)) {
+            showToast('请选择已生成的角色回复作为分支起点。');
+            return;
+        }
+        try {
+            fork = await ApiService.forkPublishedStory(srcBranch.publishedSession, sequence, state.userName);
+        } catch (error) {
+            showToast(error.message, 'error');
+            return;
+        }
+    }
     const branchCount = Object.keys(tree.branches).length;
     const newBranchId = uidGen('branch');
     const slicedNodes = srcBranch.nodes.slice(0, idx + 1).map(n => ({ ...n }));
     tree.branches[newBranchId] = {
         id: newBranchId,
-        name: `分支 ${String.fromCharCode(65 + branchCount)} (从#${idx + 1})`,
+        name: fork?.title ?? `分支 ${branchCount}（从第 ${idx + 1} 条消息）`,
+        ...(fork && { publishedSession: fork.session, main_chat: fork.main_chat }),
         parentBranchId: sourceBranchId,
         forkFromNodeId: nodeId,
         openingId: srcBranch.openingId,
         nodes: slicedNodes,
     };
+    if (tree.activeBranchId !== sourceBranchId || getSelectedCharacter()?._id !== char._id) return;
     tree.activeBranchId = newBranchId;
     tree.activeNodeId = slicedNodes[slicedNodes.length - 1].id;
     saveState();
@@ -1226,7 +1245,7 @@ function bindPlaytestInput(aside, branch, input, sendButton) {
             if (capture.cancelled || duration < .25 || !hold.isConnected) return;
             stream.getTracks().forEach(track => track.stop());
             hold.textContent = '正在转文字…';
-            const text = await ApiService.transcribePublishedRecording(branch.publishedSession,
+            const text = await ApiService.transcribeRecording(branch.publishedSession,
                 new Blob(capture.chunks, { type: 'audio/mp4' }), duration);
             if (!capture.cancelled && input.isConnected && text) {
                 input.value = [input.value, text].filter(Boolean).join(' ');
@@ -1268,6 +1287,93 @@ function bindPlaytestInput(aside, branch, input, sendButton) {
         if (!recording?.released) stop(true);
     };
     showMode();
+}
+
+function bindPlaytestStories(aside, char, tree, branch, openingId) {
+    const menu = aside.querySelector('#phone-story-menu');
+    if (!menu) return;
+    const create = aside.querySelector('#phone-new-story');
+    const list = aside.querySelector('#phone-story-list');
+    const feedback = aside.querySelector('#phone-story-feedback');
+    function select(target) {
+        if (!menu.isConnected || getSelectedCharacter()?._id !== char._id) return;
+        tree.activeBranchId = target.id;
+        tree.activeNodeId = target.nodes.at(-1)?.id;
+        saveState();
+        renderRightSidebar();
+    }
+    function fromHistory(session, title, history, parent) {
+        const nodes = [];
+        for (const [sequence, { choice, turn }] of history.entries()) {
+            if (choice) nodes.push({ id: uidGen('node'), turn: nodes.length + 1, role: 'user', content: choice, triggeredLore: [] });
+            nodes.push({ id: uidGen('node'), turn: nodes.length + 1, role: 'char', storyTurn: turn, storySequence: sequence, triggeredLore: [],
+                content: turn.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n') });
+        }
+        const id = uidGen('branch');
+        const created = { id, name: title || '故事', openingId, publishedSession: session, main_chat: parent, nodes };
+        tree.branches[id] = created;
+        return created;
+    }
+    function addOption(label, selected, run) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.textContent = label;
+        if (selected) item.setAttribute('aria-current', 'true');
+        item.onclick = async () => {
+            item.disabled = true;
+            try { await run(); }
+            catch (error) { feedback.textContent = error.message; }
+            finally { item.disabled = false; }
+        };
+        list.append(item);
+    }
+
+    menu.ontoggle = async () => {
+        if (!menu.open) return;
+        list.replaceChildren();
+        feedback.textContent = '';
+        for (const local of Object.values(tree.branches).filter(item => !item.publishedSession)) {
+            addOption(local.name, local.id === branch.id, () => select(local));
+        }
+        if (!char._aita?.active_release) return;
+        try {
+            const { sessions } = await ApiService.listPublishedStories(char);
+            if (!menu.isConnected || !menu.open) return;
+            for (const { session, title, updatedAt } of sessions) {
+                const local = Object.values(tree.branches).find(item => item.publishedSession === session);
+                const date = Number.isFinite(updatedAt) ? new Date(updatedAt).toLocaleString() : '';
+                const name = title || '故事';
+                addOption(date ? `${name} · ${date}` : name, local?.id === branch.id, async () => {
+                    if (local) return select(local);
+                    const opened = await ApiService.resumePublishedStory(char, session);
+                    select(fromHistory(session, name, opened.history, opened.main_chat));
+                });
+            }
+        } catch (error) {
+            feedback.textContent = error.message;
+        }
+    };
+    create.onclick = async () => {
+        create.disabled = true;
+        try {
+            if (char._aita?.active_release) {
+                const opened = await ApiService.startPublishedStory(char, openingId, state.userName);
+                select(fromHistory(opened.session, '新故事', [{ turn: opened.turn }]));
+            } else {
+                const id = uidGen('branch');
+                const first = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][openingId] ?? '';
+                const created = { id, name: '新故事', openingId, nodes: [
+                    { id: uidGen('node'), turn: 1, role: 'char', content: first },
+                ] };
+                tree.branches[id] = created;
+                select(created);
+            }
+        } catch (error) {
+            feedback.textContent = error.message;
+        } finally {
+            create.disabled = false;
+        }
+    };
 }
 
 function renderRightSidebar() {
@@ -1334,13 +1440,20 @@ function renderRightSidebar() {
                   <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">${gIdx + 1}/${allGreetings.length}</span>
                   <button id="btn-phone-swipe-next" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
                 ` : ''}
-                ${branch.publishedSession ? '<button id="btn-phone-voice-reply" class="story-composer-action story-voice-reply-toggle" type="button"></button>' : ''}
+                ${appPreview ? '<button id="btn-phone-voice-reply" class="story-composer-action story-voice-reply-toggle" type="button"></button>' : ''}
                 <button id="btn-phone-api-cfg" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 " title="配置真实 LLM API (可选)">
                   <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
                 </button>
-                <button id="btn-phone-reset-chat" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="重置对话">
+                ${appPreview ? `<details id="phone-story-menu" class="story-menu">
+                  <summary>故事</summary>
+                  <div class="story-menu-panel">
+                    <button id="phone-new-story" type="button">新建故事</button>
+                    <div id="phone-story-list" aria-label="故事列表"></div>
+                    <div id="phone-story-feedback" aria-live="polite"></div>
+                  </div>
+                </details>` : `<button id="btn-phone-reset-chat" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="重置对话">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
-                </button>
+                </button>`}
               </div>
             </div>
 
@@ -1371,20 +1484,17 @@ function renderRightSidebar() {
                   </div>
                 `;
     }).join('')}
-                ${branch.publishedSession && activeReplies.has(branch.id) ? `<div data-streaming-branch="${branch.id}" aria-live="polite"></div>` : ''}
+                ${appPreview && activeReplies.has(branch.id) ? `<div data-streaming-branch="${branch.id}" aria-live="polite"></div>` : ''}
               </div>
             </div>
 
-            ${appPreview && char._aita?.active_release ? `<div class="story-preview-controls">
-              <button id="btn-published-voice" type="button">发布版语音试玩</button>
-            </div>` : ''}
             ${branch.publishedSession ? `<section id="published-suggestions-panel" class="story-suggestions" hidden>
               <div><strong>回复建议</strong><button id="btn-published-refresh" type="button">换一批</button></div>
               <div id="published-suggestion-rows" aria-live="polite"></div>
             </section>` : ''}
             <!-- Phone Input Bar -->
             <div class="p-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-end gap-1.5 shrink-0">
-              ${branch.publishedSession ? `<button type="button" id="phone-keyboard-mode" class="story-composer-action story-input-mode" aria-label="切换到语音输入"></button>
+              ${appPreview ? `<button type="button" id="phone-keyboard-mode" class="story-composer-action story-input-mode" aria-label="切换到语音输入"></button>
                 <button type="button" id="phone-hold-to-talk" class="story-hold-to-talk" hidden>按住说话</button>` : ''}
               <textarea id="phone-chat-input" rows="1" placeholder="以「${escapeHtml(state.userName || '你')}」身份发送消息..." class="flex-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs resize-none max-h-24 focus:outline-none focus:ring-1 focus:ring-indigo-500"></textarea>
               ${branch.publishedSession ? `
@@ -1439,9 +1549,9 @@ function renderRightSidebar() {
                       </div>
                       <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">${escapeHtml(formatMacros(node.content, char.data.name).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())}</p>
                     </div>
-                    <button type="button" data-fork-node="${escapeHtml(node.id)}" class="opacity-70 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-600 dark:text-indigo-300 shrink-0 transition-colors" title="从此轮次开启新分支">
+                    ${!branch.publishedSession || Number.isSafeInteger(node.storySequence) ? `<button type="button" data-fork-node="${escapeHtml(node.id)}" class="opacity-70 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-600 dark:text-indigo-300 shrink-0 transition-colors" title="从此轮次开启新分支">
                       分支
-                    </button>
+                    </button>` : ''}
                   </div>
                 </div>
               `;
@@ -1474,28 +1584,6 @@ function renderRightSidebar() {
         }
     });
 
-    const publishedVoice = aside.querySelector('#btn-published-voice');
-    if (publishedVoice) publishedVoice.onclick = async () => {
-        publishedVoice.disabled = true;
-        try {
-            const opened = await ApiService.startPublishedStory(char, branch.openingId ?? 0, state.userName);
-            const id = uidGen('branch');
-            const openingNode = { id: uidGen('node'), turn: 1, role: 'char',
-                content: opened.turn.blocks.map(block => block.text).join('\n'), storyTurn: opened.turn,
-                triggeredLore: [], timestamp: Date.now() };
-            tree.branches[id] = { id, name: '发布版语音', openingId: branch.openingId ?? 0,
-                publishedSession: opened.session, nodes: [openingNode] };
-            tree.activeBranchId = id;
-            tree.activeNodeId = openingNode.id;
-            saveState();
-            renderRightSidebar();
-        } catch (error) {
-            showToast(error.message, 'error');
-        } finally {
-            publishedVoice.disabled = false;
-        }
-    };
-
     const prevSwipe = document.getElementById('btn-phone-swipe-prev');
     const nextSwipe = document.getElementById('btn-phone-swipe-next');
     const applySwipe = (delta) => {
@@ -1510,7 +1598,8 @@ function renderRightSidebar() {
     if (prevSwipe) prevSwipe.addEventListener('click', () => applySwipe(-1));
     if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
 
-    document.getElementById('btn-phone-reset-chat').addEventListener('click', () => {
+    bindPlaytestStories(aside, char, tree, branch, gIdx);
+    document.getElementById('btn-phone-reset-chat')?.addEventListener('click', () => {
         for (const branch of Object.values(tree.branches)) {
             for (const node of branch.nodes) {
                 for (const segment of playtestAudio.get(node.id) ?? []) {
@@ -1529,7 +1618,7 @@ function renderRightSidebar() {
     const voiceReplyToggle = aside.querySelector('#btn-phone-voice-reply');
     if (voiceReplyToggle) {
         const updateToggle = () => {
-            const enabled = branch.voiceReply !== false;
+            const enabled = branch.voiceReply ?? Boolean(branch.publishedSession);
             voiceReplyToggle.setAttribute('aria-pressed', String(enabled));
             voiceReplyToggle.setAttribute('aria-label', '语音回复');
             voiceReplyToggle.title = enabled ? '当前为语音回复，点击切换到文字' : '当前为文字回复，点击切换到语音';
@@ -1538,7 +1627,7 @@ function renderRightSidebar() {
         };
         updateToggle();
         voiceReplyToggle.onclick = () => {
-            branch.voiceReply = branch.voiceReply === false;
+            branch.voiceReply = !(branch.voiceReply ?? Boolean(branch.publishedSession));
             saveState();
             updateToggle();
             showToast(branch.voiceReply ? '下一轮使用语音回复' : '下一轮使用文字回复');
@@ -1572,9 +1661,11 @@ function renderRightSidebar() {
     });
 
     aside.querySelectorAll('[data-fork-node]').forEach(btn => {
-        btn.addEventListener('click', (e) => {
+        btn.addEventListener('click', async (e) => {
             e.stopPropagation();
-            forkBranchFromNode(char, tree.activeBranchId, btn.getAttribute('data-fork-node'));
+            btn.disabled = true;
+            try { await forkBranchFromNode(char, tree.activeBranchId, btn.getAttribute('data-fork-node')); }
+            finally { btn.disabled = false; }
         });
     });
 
