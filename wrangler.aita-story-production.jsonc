@@ -1,0 +1,121 @@
+{
+  "name": "sillytavern-private",
+  "main": "./src/worker/index.ts",
+  "compatibility_date": "2026-08-22",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "story.aita.life",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+    "run_worker_first": [
+      "/api/*",
+      "/version",
+      "/callback",
+      "/callback/*",
+      "/thumbnail",
+      "/backgrounds/*",
+      "/characters/*",
+      "/User%20Avatars/*",
+      "/User Avatars/*",
+      "/assets/*",
+      "/user/images/*",
+      "/user/files/*",
+      "/scripts/extensions/third-party/*",
+      "/v1/story/*",
+      "/aita/characters",
+      "/aita/characters/",
+      "/aita-characters.html"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sillytavern-private-db",
+      "database_id": "dca39c4c-404a-474f-bded-16e7b8d76a63",
+      "migrations_dir": "./migrations"
+    },
+    {
+      "binding": "AITA_ACCOUNTS",
+      "database_name": "liveavatar-accounts-staging",
+      "database_id": "4d8d12bc-c773-4b38-aa4b-351cf213bded"
+    },
+    {
+      "binding": "AITA_STORY_DATA",
+      "database_name": "aita-story-clean-qa",
+      "database_id": "ba70bda5-4109-4778-a1ac-62cb7c378c6e"
+    },
+    {
+      "binding": "AITA_CONTENT",
+      "database_name": "aita-character-phase1-qa",
+      "database_id": "e22b8c54-8464-46ae-a34a-a1f0e9cc6fb0"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "CACHE",
+      "id": "08191bae657d42e59e3ddba1441320a0"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "sillytavern-private-assets"
+    },
+    {
+      "binding": "AITA_CONTENT_MEDIA",
+      "bucket_name": "aita-character-phase1-qa"
+    }
+  ],
+  "vectorize": [
+    {
+      "binding": "VECTOR_INDEX",
+      "index_name": "sillytavern-private-vector"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "workflows": [
+    {
+      "binding": "MAINTENANCE",
+      "name": "sillytavern-private-maintenance",
+      "class_name": "MaintenanceWorkflow"
+    }
+  ],
+  "vars": {
+    "ACCESS_AUD": "ef5628ab9fefabb302cf75bae3ad2da9af60625733a3ab064e19a1d00a439b6e",
+    "ACCESS_TEAM_DOMAIN": "https://jacksonones.cloudflareaccess.com",
+    "AI_GATEWAY_ID": "sillytavern-private",
+    "APP_NAME": "SillyTavern Serverless Edition",
+    "APP_ORIGIN": "https://story.aita.life",
+    "APP_VERSION": "2.0.0-serverless.0",
+    "EMBEDDING_MODEL": "@cf/baai/bge-m3",
+    "EMBEDDING_SCHEMA_VERSION": "1",
+    "MAX_JSON_BYTES": "1048576",
+    "MAX_UPLOAD_BYTES": "26214400",
+    "TEST_BYPASS_ACCESS": "false",
+    "APP_ORIGIN_ALIAS": "https://story.aita.life",
+    "AITA_STORY_ORIGIN": "https://story.aita.life"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 0.05,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.01
+    }
+  },
+  "keep_vars": true
+}
