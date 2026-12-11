@@ -22,7 +22,7 @@ let state = initialState;
 const savedRecords = new Map();
 function recordFingerprint(record) {
     return JSON.stringify(record.data
-        ? [record.data, record._avatar, record._linkedLoreIds, record._originalFile?.name, record._settings]
+        ? [record.data, record._avatar, record._linkedLoreIds, record._originalFile?.name, (record._settings ?? record._aita?.draft)?.voice, (record._settings ?? record._aita?.draft)?.preset]
         : record);
 }
 
@@ -1726,7 +1726,8 @@ function fieldTextarea(id, label, value, hint, rows = 5, mono = false) {
 }
 
 function renderCharSettingsTab(body, char) {
-    const settings = char._settings ?? char._aita?.draft ?? {};
+    const saved = char._aita?.draft;
+    const settings = char._settings ??= { voice: saved?.voice, preset: structuredClone(saved?.preset) };
     const releases = char._aita?.releases ?? [];
     const field = 'w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm';
     body.innerHTML = `
@@ -1736,9 +1737,7 @@ function renderCharSettingsTab(body, char) {
         </label>
         <button id="char-voice-preview" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400">试听音色</button>
         <audio id="char-voice-player" controls hidden></audio>
-        <label class="block text-xs font-medium">正则规则（ST JSON 列表）
-          <textarea id="char-regex" rows="8" class="${field}">${escapeHtml(JSON.stringify(char.data.extensions?.regex_scripts ?? [], null, 2))}</textarea>
-        </label>
+        <section id="char-regex" class="space-y-2"></section>
         <div class="space-y-2">
           <label class="block text-xs font-medium">正则测试文本
             <textarea id="char-regex-sample" rows="2" class="${field}"></textarea>
@@ -1746,9 +1745,10 @@ function renderCharSettingsTab(body, char) {
           <button id="char-regex-test" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400">测试已启用规则</button>
           <pre id="char-regex-result" class="text-xs whitespace-pre-wrap" role="status"></pre>
         </div>
-        <label class="block text-xs font-medium">对话预设（JSON）
-          <textarea id="char-preset" rows="8" class="${field}">${escapeHtml(settings.preset ? JSON.stringify(settings.preset, null, 2) : '')}</textarea>
-        </label>
+        <h3 class="text-sm font-medium">对话预设</h3>
+        <section id="char-preset" class="grid sm:grid-cols-2 gap-2"></section>
+        <section id="char-preset-prompts" class="space-y-2"></section>
+        <section id="char-preset-order" class="space-y-2"></section>
         ${ApiService.canPublish ? `<div class="flex items-center gap-2 flex-wrap">
           <label class="text-xs font-medium">发布历史
             <select id="char-release" class="${field}" ${releases.length ? '' : 'disabled'}>
@@ -1760,36 +1760,160 @@ function renderCharSettingsTab(body, char) {
       </div>`;
     const voice = body.querySelector('#char-voice');
     voice.oninput = () => {
-        char._settings ??= { voice: settings.voice, preset: settings.preset };
         char._settings.voice = voice.value.trim() || undefined;
     };
 
-    const bindJSON = (selector, valid, empty, apply) => {
-        const input = body.querySelector(selector);
-        input.oninput = () => {
-            try {
-                const value = input.value.trim() ? JSON.parse(input.value) : empty;
-                if (!valid(value)) throw new Error();
-                apply(value);
-                input.setCustomValidity('');
-            } catch {
-                input.setCustomValidity('请检查 JSON 格式。');
+    const listEditor = (host, records, label, create, render, limit, defaultRow = () => ({})) => {
+        let index = 0;
+        const draw = () => {
+            const rows = records();
+            host.innerHTML = `
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-sm font-medium">${label}（${rows.length}）</h3>
+                <select aria-label="${label}" class="${field}" ${rows.length ? '' : 'disabled'}>
+                  ${rows.map((row, i) => `<option value="${i}">${escapeHtml(row.scriptName || row.name || row.identifier || String(row.character_id ?? i + 1))}</option>`).join('')}
+                </select>
+                <button type="button" data-action="add" ${rows.length >= limit ? 'disabled' : ''}>新增</button>
+                ${rows.length ? '<button type="button" data-action="up">上移</button><button type="button" data-action="down">下移</button><button type="button" data-action="remove">移除</button>' : ''}
+              </div><div class="grid sm:grid-cols-2 gap-2"></div>`;
+            for (const button of host.querySelectorAll('[data-action]')) button.className = 'p-2 text-xs text-indigo-600 dark:text-indigo-400 disabled:opacity-50';
+            const select = host.querySelector('select');
+            select.value = String(index);
+            select.onchange = () => { index = Number(select.value); draw(); };
+            host.querySelector('[data-action="add"]').onclick = () => {
+                const items = create();
+                items.push(defaultRow());
+                index = items.length - 1;
+                draw();
+            };
+            if (!rows.length) return;
+            for (const [action, offset] of [['up', -1], ['down', 1]]) {
+                const button = host.querySelector('[data-action="' + action + '"]');
+                button.disabled = index + offset < 0 || index + offset >= rows.length;
+                button.onclick = () => {
+                    [rows[index], rows[index + offset]] = [rows[index + offset], rows[index]];
+                    index += offset;
+                    draw();
+                };
             }
+            host.querySelector('[data-action="remove"]').onclick = () => {
+                rows.splice(index, 1);
+                index = Math.max(0, Math.min(index, rows.length - 1));
+                draw();
+            };
+            render(host.lastElementChild, rows[index], () => {
+                const row = rows[index];
+                select.options[index].textContent = row.scriptName || row.name || row.identifier || String(row.character_id ?? index + 1);
+            });
         };
+        draw();
     };
-    bindJSON('#char-regex', value => Array.isArray(value) && value.every(rule => rule && typeof rule === 'object' && !Array.isArray(rule)), [], value => {
+
+    const fields = (host, read, write, definitions, changed = () => {}) => {
+        for (const [key, label, type, options] of definitions) {
+            const wrap = document.createElement('label');
+            wrap.className = 'block text-xs font-medium';
+            wrap.textContent = label;
+            if (type === 'positions') {
+                wrap.className = 'block text-xs font-medium sm:col-span-2';
+                for (const [id, title] of options) {
+                    const label = document.createElement('label');
+                    label.className = 'inline-flex items-center gap-1 ml-3';
+                    const box = document.createElement('input');
+                    box.type = 'checkbox';
+                    box.checked = read()[key]?.includes(id) ?? false;
+                    box.onchange = () => {
+                        const target = write();
+                        const selected = target[key] ?? [];
+                        target[key] = box.checked ? [...selected, id] : selected.filter(value => value !== id);
+                    };
+                    label.append(box, title);
+                    wrap.append(label);
+                }
+                host.append(wrap);
+                continue;
+            }
+            const input = document.createElement(type === 'textarea' || type === 'lines' ? 'textarea' : type === 'select' ? 'select' : 'input');
+            input.className = type === 'boolean' || type === 'inverted' ? 'ml-2' : field;
+            const value = read()[key];
+            if (type === 'select') {
+                const choices = typeof options[0][0] === 'number' ? [['', '默认'], ...options] : options;
+                for (const [id, title] of choices) {
+                    const option = document.createElement('option');
+                    option.value = String(id);
+                    option.textContent = title;
+                    input.append(option);
+                }
+            } else if (type === 'boolean' || type === 'inverted') {
+                input.type = 'checkbox';
+                input.checked = type === 'inverted' ? !value : value ?? options ?? false;
+            } else if (type === 'number') {
+                input.type = 'number';
+                if (options) [input.min, input.max, input.step] = options.map(String);
+            }
+            if (type === 'lines') input.value = (value ?? []).join('\n');
+            else if (type !== 'boolean' && type !== 'inverted') input.value = value ?? (type === 'select' && typeof options[0][0] === 'string' ? options[0][0] : '');
+            input.oninput = () => {
+                if (!input.checkValidity()) return;
+                const target = write();
+                if (type === 'boolean' || type === 'inverted') target[key] = type === 'inverted' ? !input.checked : input.checked;
+                else if (type === 'lines') target[key] = input.value.split('\n').filter(Boolean);
+                else if (type === 'number' || (type === 'select' && typeof options[0][0] === 'number')) {
+                    if (input.value === '') delete target[key];
+                    else target[key] = Number(input.value);
+                } else target[key] = input.value;
+                changed();
+            };
+            wrap.append(input);
+            host.append(wrap);
+        }
+    };
+
+    const rules = () => char.data.extensions?.regex_scripts ?? [];
+    listEditor(body.querySelector('#char-regex'), rules, '正则规则', () => {
         char.data.extensions ??= {};
-        char.data.extensions.regex_scripts = value;
-    });
-    bindJSON('#char-preset', value => value === undefined || (value && typeof value === 'object' && !Array.isArray(value)), undefined, value => {
-        char._settings ??= { voice: settings.voice, preset: settings.preset };
-        char._settings.preset = value;
-    });
+        return char.data.extensions.regex_scripts ??= [];
+    }, (host, rule, changed) => fields(host, () => rule, () => rule, [
+        ['scriptName', '规则名称', 'text'], ['disabled', '启用', 'inverted'],
+        ['findRegex', '查找正则', 'textarea'], ['replaceString', '替换内容', 'textarea'],
+        ['trimStrings', '裁掉文字（每行一个）', 'lines'], ['placement', '应用位置', 'positions', [[1, '用户输入'], [2, '角色输出'], [3, '斜杠命令'], [5, '世界书'], [6, '推理内容']]],
+        ['minDepth', '最小深度', 'number', [-1, 9999, 1]], ['maxDepth', '最大深度', 'number', [-1, 9999, 1]],
+        ['substituteRegex', '查找宏模式', 'select', [[0, '不替换'], [1, '原样替换'], [2, '转义替换']]],
+        ['markdownOnly', '仅显示', 'boolean'], ['promptOnly', '仅送模', 'boolean'],
+        ['runOnEdit', '编辑时运行', 'boolean'], ['aita_display', '用于 aita 正文', 'boolean'],
+    ], changed), 160, () => ({ id: crypto.randomUUID(), scriptName: '新规则', findRegex: '', replaceString: '', placement: [], disabled: true }));
+
+    const preset = () => settings.preset ?? {};
+    const editPreset = () => settings.preset ??= {};
+    fields(body.querySelector('#char-preset'), preset, editPreset, [
+        ['name', '预设名称', 'text'], ['temperature', '温度 temperature', 'number', [0, 5, 'any']],
+        ['top_p', '累计概率 top_p', 'number', [0, 1, 'any']],
+        ['max_tokens', '回复 Token 上限', 'number', [64, 4096, 1]], ['context_tokens', '上下文 Token 上限', 'number', [1024, 32768, 1]],
+        ['frequency_penalty', '频率惩罚', 'number', [-2, 2, 'any']], ['presence_penalty', '存在惩罚', 'number', [-2, 2, 'any']],
+    ]);
+    listEditor(body.querySelector('#char-preset-prompts'), () => preset().prompts ?? [], '提示词',
+        () => editPreset().prompts ??= [], (host, row, changed) => fields(host, () => row, () => row, [
+            ['identifier', '提示词 ID', 'text'], ['name', '名称', 'text'],
+            ['role', '消息角色', 'select', [['system', '系统'], ['user', '用户'], ['assistant', '助手']]],
+            ['content', '内容', 'textarea'], ['enabled', '启用', 'boolean', true], ['marker', '占位标记', 'boolean'],
+            ['injection_position', '插入位置', 'select', [[0, '相对位置'], [1, '指定深度']]],
+            ['injection_depth', '插入深度', 'number', [0, 64, 1]], ['injection_order', '插入顺序', 'number'],
+        ], changed), 64);
+    listEditor(body.querySelector('#char-preset-order'), () => preset().prompt_order ?? [], '提示词顺序组',
+        () => editPreset().prompt_order ??= [], (host, row, changed) => {
+            fields(host, () => row, () => row, [['character_id', 'ST 角色 ID', 'number']], changed);
+            const entries = document.createElement('div');
+            entries.className = 'sm:col-span-2 space-y-2';
+            host.append(entries);
+            listEditor(entries, () => row.order ?? [], '顺序条目', () => row.order ??= [], (panel, item, onChange) => {
+                fields(panel, () => item, () => item, [['identifier', '提示词 ID', 'text'], ['enabled', '启用', 'boolean', true]], onChange);
+            }, 64, () => ({ identifier: '' }));
+        }, 40, () => ({ order: [] }));
 
     const regexTest = body.querySelector('#char-regex-test');
     regexTest.onclick = async () => {
-        const editor = body.querySelector('#char-regex');
-        if (!editor.reportValidity()) return;
+        const invalid = body.querySelector('#char-regex :invalid');
+        if (invalid) { invalid.reportValidity(); return; }
         const result = body.querySelector('#char-regex-result');
         const worker = new Worker('/scripts/aita-regex-preview.js');
         regexTest.disabled = true;
