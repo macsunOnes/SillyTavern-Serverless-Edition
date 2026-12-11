@@ -260,7 +260,9 @@ async function previewDraft(context: RouteContext) {
     const preview = inspectDraft(draft);
     const opening = preview.openings[openingId];
     if (!opening) throw new HttpError(400, '请选择有效开场。');
-    const history: StoryMessage[] = [{ role: 'assistant', content: storyNarrative(opening.raw) || opening.raw }];
+    const promptOpening = body.prompt_opening === undefined
+        ? opening.raw : requireString(body.prompt_opening, '试玩开场', 12_000);
+    const history: StoryMessage[] = [{ role: 'assistant', content: storyNarrative(promptOpening) || promptOpening }];
     if (body.history !== undefined) {
         if (!Array.isArray(body.history) || body.history.length > 24) throw new HttpError(422, '试玩历史最多 24 条。');
         for (const entry of body.history) {
@@ -284,7 +286,7 @@ async function previewDraft(context: RouteContext) {
         try {
             const reply = parseTurn(withoutStoryPlayerDialogue(raw, card.name, input), card.name, false, draft,
                 opening.preview?.scene, opening.preview?.status);
-            return json({ ...result, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card) } });
+            return json({ ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card) } });
         } catch (error) {
             if (budget === 1024) throw error;
         }
@@ -411,5 +413,9 @@ export function registerAitaContentRoutes(router: Router) {
     router.on('PUT', root + '/:id/draft', saveDraft);
     router.on('POST', root + '/:id/publish', publishDraft);
     router.on('POST', root + '/:id/restore', restoreRelease);
+    router.on('POST', root + '/presets/validate', async context => {
+        allowed(context);
+        return json(parseStoryPreset(await readJson(context.request, maxDraftBytes)));
+    });
     router.on('POST', root + '/preview', previewDraft);
 }
