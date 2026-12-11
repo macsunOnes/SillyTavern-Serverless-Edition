@@ -1,0 +1,1 @@
+Vendored from [RPFiend/SillyTavern-Choices](https://github.com/RPFiend/SillyTavern-Choices/tree/7f89521e3204cc73e70a89c4dd188fbe7f6d73e9) under the included MIT license. The Worker builds this pinned copy.
