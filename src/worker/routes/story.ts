@@ -6,7 +6,7 @@ import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseT
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
 import { openingCatalog, publicCharacter, resolveCharacter, storyCatalog, storyCover,
-    type StoryCharacter } from './story-characters';
+    type StoryCharacter, type StoryContent } from './story-characters';
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
 import { storySampling, type StoryPreset } from './story-preset';
 
@@ -412,6 +412,16 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
+type SavedBatch = { suggestions: StorySuggestion[]; recent: string[]; labels: string[]; batch: number };
+
+function previousSuggestions(value: unknown): string[] {
+    const previous = value ?? [];
+    if (!Array.isArray(previous) || previous.length > 4
+        || previous.some(draft => typeof draft !== 'string' || draft.length > 220)) {
+        throw new HttpError(400, '上一批回复建议格式无效。');
+    }
+    return previous;
+}
 const suggestionPromptVersion = 29;
 const suggestionOutputFormat = '每行格式为【标签】正文。从完整正文摘取关键短语作为标签。说清亲属属于谁。同回合换批时更换行动目的。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
@@ -469,11 +479,7 @@ export async function boundStoryPersona(db: D1Database, session: string, owner: 
 async function suggestReplies(context: RouteContext) {
     const body = await readJson(context.request, 8192);
     const session = requireString(body.session, 'session', 36);
-    const previous = body.previous ?? [];
-    if (!Array.isArray(previous) || previous.length > 4
-        || previous.some(draft => typeof draft !== 'string' || draft.length > 220)) {
-        throw new HttpError(400, '上一批回复建议格式无效。');
-    }
+    const previous = previousSuggestions(body.previous);
     const owner = context.identity.diagnosticId;
     const playerName = storyPlayerName(body.player_name);
     const settings = await readStorySuggestionSettings(context.env.STORY_CATALOG ?? context.env.DB);
@@ -491,7 +497,6 @@ async function suggestReplies(context: RouteContext) {
         .first<{ history_json: string; scene_json: string | null; character_id: string;
             release_id: string; revision: string; opening_raw: string | null; suggestions_json: string | null }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
-    type SavedBatch = { suggestions: StorySuggestion[]; recent: string[]; labels: string[]; batch: number };
     const saved = row.suggestions_json ? JSON.parse(row.suggestions_json) as SavedBatch : null;
     if (body.mode !== 'impersonate' && !previous.length && saved) {
         const suggestions = saved.suggestions;
@@ -500,18 +505,48 @@ async function suggestReplies(context: RouteContext) {
     }
 
     const character = await resolveCharacter(context.env, row.character_id, row.release_id);
+    return generateStorySuggestions(context, {
+        character, history: JSON.parse(row.history_json) as StoryMessage[], openingRaw: row.opening_raw,
+        scene: row.scene_json ? JSON.parse(row.scene_json) as string[] : undefined,
+        impersonate: body.mode === 'impersonate', playerName, persona, settings, previous, saved,
+        persist: async value => {
+            await context.env.DB.prepare(`INSERT INTO aita_story_suggestions (session_id, revision, player_name, suggestions_json)
+                SELECT id, ?, ?, ? FROM liveavatar_story_turns
+                WHERE id = ? AND owner = ? AND COALESCE(NULLIF(action_set_id, ''), id) = ?
+                ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision,
+                    player_name = excluded.player_name, suggestions_json = excluded.suggestions_json`)
+                .bind(row.revision, suggestionCacheKey, JSON.stringify(value), session, owner, row.revision).run();
+        },
+    });
+}
+
+export async function suggestDraftReplies(context: RouteContext, character: StoryContent, history: StoryMessage[],
+    openingRaw: string, scene: string[] | undefined, body: Record<string, unknown>) {
+    return generateStorySuggestions(context, {
+        character, history, openingRaw, scene, impersonate: body.mode === 'impersonate',
+        playerName: storyPlayerName(body.player_name), persona: '',
+        settings: await readStorySuggestionSettings(context.env.DB), previous: previousSuggestions(body.previous),
+    });
+}
+
+async function generateStorySuggestions(context: RouteContext, {
+    character, history, openingRaw, scene, impersonate, playerName, persona, settings, previous, saved, persist,
+}: {
+    character: StoryContent; history: StoryMessage[]; openingRaw?: string | null; scene: string[] | undefined;
+    impersonate: boolean; playerName: string | undefined; persona: string;
+    settings: Awaited<ReturnType<typeof readStorySuggestionSettings>>; previous: string[];
+    saved?: SavedBatch | null; persist?: (value: SavedBatch) => Promise<void>;
+}) {
     const card = character.card.data;
-    const history = JSON.parse(row.history_json) as StoryMessage[];
-    // Use only the batch belonging to this account, session and committed turn.
-    const prior = saved?.recent ?? [];
-    const batch = (saved?.batch ?? -1) + 1;
+    const prior = [...new Set([...(saved?.recent ?? []), ...previous])].slice(-16);
+    const batch = (saved?.batch ?? (previous.length ? 0 : -1)) + 1;
     const directions = [
         '眼前证据、一个具体疑问、保护对方、一项当场决定',
         '改变谈话条件、核对信息来源、争取盟友、安排下一次接触',
         '应对眼前风险、给出承诺、让对方提供不同见证、亲自采取补救行动',
     ][batch % 3];
-    const opening = withoutStoryOptions(row.opening_raw ?? history.find(m => m.role === 'assistant')?.content ?? '');
-    if (body.mode === 'impersonate') {
+    const opening = withoutStoryOptions(openingRaw ?? history.find(m => m.role === 'assistant')?.content ?? '');
+    if (impersonate) {
         const playerProfile = storyLore(character.world, history, card).entries.flatMap(entry =>
             [...(entry.content ?? '').matchAll(/【(?=[^】]*(?:主角|玩家))[^】]*】([^【]*)/gu)].map(m => m[1]!.trim().slice(0, 800))
         ).filter(Boolean).slice(0, 2);
@@ -522,7 +557,7 @@ async function suggestReplies(context: RouteContext) {
             玩家示例台词: (card.mes_example ?? '').split(/\r?\n/u)
                 .filter(line => /^\s*\{\{user\}\}\s*[:：]/iu.test(line)).slice(0, 3)
                 .map(line => line.replace(/^\s*\{\{user\}\}\s*[:：]\s*/iu, '').slice(0, 240)),
-            本局所选开场: opening, 当前地点: row.scene_json ? JSON.parse(row.scene_json)[0] : null,
+            本局所选开场: opening, 当前地点: scene?.[0] ?? null,
         };
         // Bind the speaker from player-authored examples and an explicit form of address.
         // NPC examples and an account display name do not establish the player's role.
@@ -655,12 +690,9 @@ async function suggestReplies(context: RouteContext) {
                 }
                 if (drafts.length !== 4) throw new HttpError(502, '回复建议未全部生成，可以换一批。');
                 if (signal.aborted) return;
-                await context.env.DB.prepare(`INSERT INTO aita_story_suggestions (session_id, revision, player_name, suggestions_json)
-                    SELECT id, ?, ?, ? FROM liveavatar_story_turns
-                    WHERE id = ? AND owner = ? AND COALESCE(NULLIF(action_set_id, ''), id) = ?
-                    ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision,
-                        player_name = excluded.player_name, suggestions_json = excluded.suggestions_json`)
-                    .bind(row.revision, suggestionCacheKey, JSON.stringify({ suggestions: drafts, labels: [...(saved?.labels ?? []), ...drafts.map(d => d.label)].slice(-16), recent: [...prior, ...drafts.map(d => d.text)].slice(-16), batch }), session, owner, row.revision).run();
+                await persist?.({ suggestions: drafts,
+                    labels: [...(saved?.labels ?? []), ...drafts.map(d => d.label)].slice(-16),
+                    recent: [...prior, ...drafts.map(d => d.text)].slice(-16), batch });
                 emit({ type: 'done' });
             };
             context.execution.waitUntil(generate()
