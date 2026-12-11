@@ -237,3 +237,13 @@
 .story-menu-panel button { display: block; width: 100%; padding: .4rem; text-align: left; overflow-wrap: anywhere; }
 .story-menu-panel button:hover, .story-menu-panel button[aria-current="true"] { background: #32495b; }
 #phone-story-feedback { color: #f8c7a7; }
+
+/* Scrollable areas keep wheel, touch, and keyboard scrolling. */
+*, *::before, *::after { scrollbar-width: none; }
+*::-webkit-scrollbar { display: none; }
+#phone-chat-input {
+    field-sizing: content;
+    min-height: 2rem;
+    max-height: 7rem;
+    overflow-y: auto;
+}
