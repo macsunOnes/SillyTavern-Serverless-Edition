@@ -3,7 +3,6 @@ import { beforeAll, expect, it } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
 import publication from '../../migrations/0006_aita_character_publication.sql?raw';
 import worker from '../../src/worker/index';
-import preview from '../../src/worker/aita-content-preview';
 import { storyCatalog } from '../../src/worker/routes/story-characters';
 
 const opening = '<场景>院子|夜|安静</场景>\n角色：「请坐。」\n<状态>10|平静|来了。</状态>';
@@ -64,20 +63,6 @@ it('stores the original file, previews lore, guards publication, and publishes a
     expect((await send('/staged/publish', { revision: 2, active_release: first.release_id })).status).toBe(409);
     expect((await send('/staged/restore', { release_id: first.release_id, active_release: second.release_id })).status).toBe(200);
     expect(await storyCatalog(env)).toMatchObject([{ release_id: first.release_id, subtitle: '' }]);
-});
-
-it('rejects an anonymous preview request and prevents story credentials from reading draft administration', async () => {
-    const settings = { ...env, AITA_PREVIEW_ADMIN_PASSWORD: 'staging-only-test', AITA_PREVIEW_STORY_TOKEN: 'different-test-token' };
-    const previewRequest = (path: string, init?: RequestInit) => preview.fetch(
-        new Request(root + path, init) as Parameters<typeof preview.fetch>[0], settings, createExecutionContext());
-    expect((await previewRequest('/aita/characters')).status).toBe(401);
-    expect((await previewRequest('/api/aita-content', {
-        headers: { authorization: 'Bearer different-test-token' },
-    })).status).toBe(401);
-    expect((await previewRequest('/api/aita-content/staged/draft', {
-        method: 'PUT', headers: { authorization: 'Basic ' + btoa('operator:staging-only-test'), origin: 'https://unrelated.test' },
-        body: '{}',
-    })).status).toBe(403);
 });
 
 it('holds cover and preset in the published snapshot without exposing draft configuration', async () => {

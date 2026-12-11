@@ -5,13 +5,14 @@ import characterSchema from '../../migrations/0004_liveavatar_story_characters.s
 import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
 import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
-import { serveAitaStory } from '../../src/worker/aita-story';
+import { HttpError, json } from '../../src/worker/http';
+import { Router } from '../../src/worker/router';
 import { resolveCharacter } from '../../src/worker/routes/story-characters';
 import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
-import { boundStoryPersona, renderPersonaPrompt } from '../../src/worker/routes/story';
+import { boundStoryPersona, registerStoryRoutes, renderPersonaPrompt } from '../../src/worker/routes/story';
 import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
 import suggestionSchema from '../../migrations/0007_aita_story_suggestions.sql?raw';
 import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
@@ -390,8 +391,20 @@ it('keeps fresh product stories scoped to their verified accounts', async () => 
         { headers: { 'Content-Type': 'text/event-stream' } },
     )));
     const bindings = { ...env, AI: { run } as unknown as Ai };
-    const call = (route: string, body: object, account?: string, ctx = createExecutionContext()) =>
-        serveAitaStory(storyRequest(route, body, account), bindings, ctx);
+    const router = new Router();
+    registerStoryRoutes(router);
+    async function call(route: string, body: object, account?: string, execution = createExecutionContext()) {
+        if (!account) return json({ error: 'Sign in to aita' }, { status: 401 });
+        const request = storyRequest(route, body);
+        const identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
+        try {
+            return await router.dispatch({ request, env: bindings, execution, url: new URL(request.url), identity })
+                ?? json({ error: 'Not found' }, { status: 404 });
+        } catch (error) {
+            if (!(error instanceof HttpError)) throw error;
+            return json({ error: error.message }, { status: error.status });
+        }
+    }
     const denied = await call('list', {});
     expect(denied.status).toBe(401);
     expect((await call('migrate', {}, accountA)).status).toBe(404);

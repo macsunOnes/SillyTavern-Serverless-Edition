@@ -1,6 +1,6 @@
 # aita 剧情生产入口
 
-`https://story.aita.life` 由单个剧情 Worker 提供。App 和模拟器在登录 aita 后调用 `/v1/story/*`，使用账号服务签发的会话。工作台走同一个 Worker，管理员可以访问 `/aita/characters` 和管理 API。试玩与用户剧情共用同一角色目录、模型配置和生成代码。
+`https://story.aita.life` 由单个剧情 Worker 提供。当前 App 与模拟器构建固定使用此域名。登录 aita 后调用 `/v1/story/*`，使用账号服务签发的会话。工作台走同一个 Worker，管理员可以访问 `/aita/characters` 和管理 API。试玩与用户剧情共用同一角色目录、模型配置和生成代码。
 
 用户剧情路由按账号服务的会话格式验证有效期和注册状态，以稳定账号 ID 作为故事归属。管理员访问仍需 Cloudflare Access 和工作台授权。App 用户路径请求不会使用管理端身份或客户端提供的账号 ID。
 
@@ -20,3 +20,7 @@
 切换只把 `story.aita.life/v1/story/*` 交由 Worker 校验 aita 会话。原工作台、SillyTavern 和其他路径继续使用现有 Access 策略。iOS 候选可通过 `AITA_STORY_API_BASE_URL` 切换剧情地址，保持原账号的本地 SQLite 和语音分区。
 
 生产发布配置为 `wrangler.aita-story-production.jsonc`。部署前用 `npm run build` 生成静态资源。管理员允许名单沿用 Worker 现存的 `AITA_CONTENT_PUBLISHERS` 设置。项目旧故事、账号和实时服务别名已停止使用。
+
+## 旧入口退出
+
+仓库只发布正式剧情 Worker。用于兼容未升级客户端的旧部署按调用情况退役，避免中断仍使用旧包的设备。App 的旧缓存索引继续用于 SQLite 和本机音频，不参与 URL 组装。
