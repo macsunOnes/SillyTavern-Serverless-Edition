@@ -359,8 +359,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 19;
-const suggestionOutputFormat = '每行用反引号包住「【简短动作标签】一句可直接发送的建议」。标签以 2 到 6 个字为宜。不要编号或解释。';
+const suggestionPromptVersion = 22;
+const suggestionOutputFormat = '每行写一句玩家能直接发送的话，用【】标出句中玩家正在做的动作，作为标签。说清亲属属于谁。同回合换批时更换行动目的和结果。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
     '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
     '根据开场中对玩家的称呼、双方的处境和最近已发生的事，保持玩家身份。只写玩家这一侧，不代写对方的反应或决定。每条给出不同的实质推进方向，例如作出决定、取得线索、改变关系或采取下一步行动。避免原地等待、仅换措辞或重演已发生的事。',
@@ -403,8 +403,10 @@ async function suggestReplies(context: RouteContext) {
         .first<{ history_json: string; scene_json: string | null; character_id: string;
             release_id: string; revision: string; opening_raw: string | null; suggestions_json: string | null }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
-    if (!previous.length && row.suggestions_json) {
-        const suggestions = JSON.parse(row.suggestions_json) as StorySuggestion[];
+    type SavedBatch = { suggestions: StorySuggestion[]; recent: string[]; labels: string[]; batch: number };
+    const saved = row.suggestions_json ? JSON.parse(row.suggestions_json) as SavedBatch : null;
+    if (!previous.length && saved) {
+        const suggestions = saved.suggestions;
         const events = [...suggestions.map(suggestionEvent), { type: 'done' }];
         return new Response(events.map(event => JSON.stringify(event) + '\n').join(''), { headers: suggestionHeaders });
     }
@@ -413,8 +415,13 @@ async function suggestReplies(context: RouteContext) {
     const card = character.card.data;
     const history = JSON.parse(row.history_json) as StoryMessage[];
     // Use only the batch belonging to this account, session and committed turn.
-    const prior: string[] = previous.length && row.suggestions_json
-        ? (JSON.parse(row.suggestions_json) as StorySuggestion[]).map(item => item.text) : [];
+    const prior = saved?.recent ?? [];
+    const batch = (saved?.batch ?? -1) + 1;
+    const directions = [
+        '眼前证据、一个具体疑问、保护对方、一项当场决定',
+        '改变谈话条件、核对信息来源、争取盟友、安排下一次接触',
+        '应对眼前风险、给出承诺、让对方提供不同见证、亲自采取补救行动',
+    ][batch % 3];
     const opening = withoutStoryOptions(row.opening_raw ?? history.find(m => m.role === 'assistant')?.content ?? '');
     const playerProfile = storyLore(character.world, history, card).entries.flatMap(entry =>
         [...(entry.content ?? '').matchAll(/【(?=[^】]*(?:主角|玩家))[^】]*】([^【]*)/gu)].map(m => m[1]!.trim().slice(0, 800))
@@ -438,6 +445,19 @@ async function suggestReplies(context: RouteContext) {
     const recent = history.slice(-8).map(m => (m.role === 'user' ? '玩家' : card.name) + '：' + withoutStoryOptions(m.content).slice(0, 800)).join('\n').slice(-2600);
     const normalize = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const seen = new Set<string>(prior.map(normalize));
+    const pairs = (s: string) => new Set(Array.from({length: Math.max(0, s.length - 1)}, (_, i) => s.slice(i,i+2)));
+    const resembles = (a: string, b: string) => {
+        if (a.length < 12 || b.length < 12) return a === b;
+        const x = pairs(a), y = pairs(b);
+        return [...x].filter(k => y.has(k)).length / Math.min(x.size, y.size) >= 0.43;
+    };
+    const fatherIsCounterpart = identity.玩家示例台词.some(line => /(?:你|您|卿)(?:的)?(?:父亲|爹爹)/u.test(line));
+    const actionKey = (label: string) => normalize(label)
+        .replace(/奏折|文件|折子|奏疏|奏章/gu, '文书')
+        .replace(/保管|保存|收存|留存|收好|封存/gu, '保留')
+        .replace(/审阅|翻阅|细读|阅读|查阅/gu, '阅')
+        .replace(/^(?:亲自|轻轻|立即|先|将|把)/u, '');
+    const usedLabels = new Set((saved?.labels ?? []).map(actionKey));
     const cancel = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancel.signal, AbortSignal.timeout(65_000)]);
     const encoder = new TextEncoder();
@@ -457,7 +477,7 @@ async function suggestReplies(context: RouteContext) {
                         : `${configured}\n只给出 ${missing} 条建议。\n${suggestionOutputFormat}`;
                     const excluded = [...prior, ...drafts.map(d => d.text)];
                     const prefix = [request, '以下是玩家身份、开场及最近对话资料。只按玩家任务作答，不代演对话角色。',
-                        JSON.stringify(identity), '避开以下同回合已展示的草稿：' + JSON.stringify(excluded),
+                        JSON.stringify(identity), '已展示的动作（不要重复其目的）：' + JSON.stringify([...usedLabels]),
                         '【近期对话】', recent,
                     ].join('\n');
                     const messages: StoryMessage[] = [
@@ -465,8 +485,11 @@ async function suggestReplies(context: RouteContext) {
                         { role: 'user', content: [
                             address ? `你就是被称为“${address}”的人，自称“${self}”。` : `你是玩家本人，自称“${self}”。`,
                             `对面的人是${card.name}。从开场和已发生的对话接下去，不把未选建议当成事实。`,
-                            excluded.length ? '刚展示过的行动：' + JSON.stringify(excluded) + '。这次换不同的决定、问题或具体行动。' : '',
-                            `现在是你回答${card.name}。请写 ${missing} 行，每行严格使用【两至六字的具体行动标签】正文，整行用反引号包住。正文直接写你的一句话或一个主动动作，用“${self}”起句。不要写说话说明。`,
+                            excluded.length ? '沿用开场事实，换一个新的目标或处理办法；不要模仿前面候选的句式。' : '',
+                            fatherIsCounterpart ? `此处父亲是${card.name}的父亲。对她说“你父亲”，叙述说“${card.name}的父亲”。分清人和他写的物品；被退回的是物品。` : '提及亲属时说清是谁的亲属。',
+                            `本批可从这些方向取材：${directions}。用自然完整的玩家台词或动作。不要先写摘要又复述同一动作。先比较行动要改变什么，仅仅换用同义词不能算新行动。选适合当下剧情的四种不同结果。`,
+                            `现在是你回答${card.name}。写 ${missing} 行，每行是一句可发送的动作或台词。用“${self}”起句，紧接【动词和对象】再写具体细节。如“我【翻开手稿】，指着末页问落款是谁。”括号内只标2至6字的核心动作，标记推动剧情的决定，避免只标抬手等装饰动作。不能写相反方向或替对方行动。不要照抄例句。`,
+
                         ].filter(Boolean).join('\n') },
 
                     ];
@@ -488,17 +511,25 @@ async function suggestReplies(context: RouteContext) {
                             const content = (match?.at(-1) ?? candidate).trim();
                             const clean = content.replace(/^[\s`*]+|[\s`*]+$/gu, '');
                             const tagged = /^(?:【([^【】]{1,16})】|\[([^\[\]]{1,16})\])[:：\s`*]*(.+)$/u.exec(clean);
-                            const draft = tagged?.[3]?.trim() ?? (clean.startsWith(self) ? clean : match?.at(-1)?.trim());
-                            if (!draft) {
-                                rejectedFormat++;
-                                continue;
-                            }
-                            if (draft.length > 220 || seen.has(normalize(draft))) {
+                            const embedded = /^([^【]{0,12})【([^【】]{2,32})】(.*)$/u.exec(clean);
+                            const body = embedded && embedded[1]?.trim() ? embedded[1] + embedded[2] + embedded[3]
+                                : tagged?.[3]?.trim() ?? (clean.startsWith(self) ? clean : match?.at(-1)?.trim());
+                            if (!body) { rejectedFormat++; continue; }
+                            const draft = body.trim();
+                            const proposed = (embedded?.[2] ?? tagged?.[1] ?? tagged?.[2])?.trim();
+                            // The badge uses words from the player's own action. Do not display a second,
+                            // independently invented action (e.g. handing over vs receiving a memorial).
+                            const action = draft.replace(/^(?:朕|寡人|本宫|本王|在下|我)(?:决定|打算)?/u, '').split(/[，。？！、：“”]/u)[0]?.trim();
+                            const label = proposed && draft.includes(proposed) ? proposed
+                                : action && action.length <= 10 ? action : undefined;
+                            if (!label || usedLabels.has(actionKey(label)) || /[【】]/u.test(draft) || (fatherIsCounterpart && /(?:朕的?|我的?|孤的?|本人的?)(?:父亲|爹爹)|(?<!你|您|卿|的)(?:父亲|爹爹)|(?:父亲|爹爹)(?:为何|为什么)?被退回|家父|我爹/u.test(draft))
+                                || draft.length > 220 || [...seen].some(previous => resembles(previous, normalize(draft)))) {
                                 rejectedDraft++;
                                 continue;
                             }
                             seen.add(normalize(draft));
-                            const suggestion = { label: (tagged?.[1] ?? tagged?.[2])?.trim() || `建议 ${drafts.length + 1}`, text: draft };
+                            usedLabels.add(actionKey(label));
+                            const suggestion = { label, text: draft };
                             drafts.push(suggestion);
                             emit(suggestionEvent(suggestion, drafts.length - 1));
                             if (drafts.length >= 4) break;
@@ -528,7 +559,7 @@ async function suggestReplies(context: RouteContext) {
                     WHERE id = ? AND owner = ? AND COALESCE(NULLIF(action_set_id, ''), id) = ?
                     ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision,
                         player_name = excluded.player_name, suggestions_json = excluded.suggestions_json`)
-                    .bind(row.revision, suggestionCacheKey, JSON.stringify(drafts), session, owner, row.revision).run();
+                    .bind(row.revision, suggestionCacheKey, JSON.stringify({ suggestions: drafts, labels: [...(saved?.labels ?? []), ...drafts.map(d => d.label)].slice(-16), recent: [...prior, ...drafts.map(d => d.text)].slice(-16), batch }), session, owner, row.revision).run();
                 emit({ type: 'done' });
             };
             context.execution.waitUntil(generate()

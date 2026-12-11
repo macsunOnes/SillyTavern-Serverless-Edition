@@ -280,7 +280,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     delta('无法解析的说明。\n`【探听动静】我在门边停下，');
     delta('问她刚才听到了什么。`\n');
     expect(await reader.read()).toMatchObject({
-        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '探听动静', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
+        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '在门边停下', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
@@ -305,9 +305,9 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     let tail = '';
     for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
     expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-        { type: 'suggestion', index: 1, label: '照亮门外', text: '我把灯提高，照向门外。' },
-        { type: 'suggestion', index: 2, label: '建议 3', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
-        { type: 'suggestion', index: 3, label: '查看井台', text: '我决定先去井边看看。' },
+        { type: 'suggestion', index: 1, label: '把灯提高', text: '我把灯提高，照向门外。' },
+        { type: 'suggestion', index: 2, label: '请她坐下来谈', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
+        { type: 'suggestion', index: 3, label: '先去井边看看', text: '我决定先去井边看看。' },
         { type: 'done' },
     ]);
     await waitOnExecutionContext(context);
@@ -317,8 +317,8 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     expect(run).toHaveBeenCalledTimes(modelCalls);
     const refreshed = await send('suggestions', { session, player_name: '新竹', previous: ['刷新'] });
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(modelCalls + 1));
-    expect(run.mock.calls.at(-1)?.[1].messages[0].content).toContain('我决定先去井边看看。');
-    delta('`【甲】` 新行动一\n[乙] 新行动二\n**【丙】** 新行动三\n【丁】新行动四\n');
+    expect(run.mock.calls.at(-1)?.[1].messages[0].content).toContain('去井边看看');
+    delta('`【甲】` 新行动一\n[乙] 新行动二\n我【翻开手稿】，问她落款是谁。\n【丁】新行动四\n');
     upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
     upstream.close();
     expect(await refreshed.response.text()).toContain('"done"');
