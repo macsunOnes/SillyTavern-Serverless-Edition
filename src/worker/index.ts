@@ -68,6 +68,10 @@ export default {
         const url = new URL(request.url);
         let origin: string | undefined;
         try {
+            if (env.AITA_ST_WEB_DISABLED === 'true' && url.origin === env.AITA_STORY_ORIGIN &&
+                ['/', '/index', '/index.html'].includes(url.pathname)) {
+                return withSecurityHeaders(new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } }));
+            }
             if (url.pathname.startsWith('/v1/story/')) {
                 const studio = url.origin === env.AITA_WORKBENCH_ORIGIN;
                 const studioRead = request.method === 'GET' && /^\/v1\/story\/portrait\/[^/]+\/[^/]+$/u.test(url.pathname);

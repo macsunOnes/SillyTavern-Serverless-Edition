@@ -1,3 +1,5 @@
+import { createExecutionContext } from 'cloudflare:test';
+import worker from '../../src/worker/index';
 import { describe, expect, it, vi } from 'vitest';
 import { requireStudioIdentity, studioDataPath, studioResponse } from '../../src/worker/security/aita-studio';
 
@@ -78,4 +80,23 @@ describe('aita workbench browser access', () => {
         await expect(requireStudioIdentity(session, { ...env, AITA_ACCOUNTS: { prepare } as unknown as D1Database }))
             .rejects.toMatchObject({ status: 403 });
     });
+});
+
+it('closes only the ST homepage on the story origin', async () => {
+    const storyOrigin = 'https://story.aita.life';
+    const bindings = { ...env, AITA_WORKBENCH_ORIGIN: url, AITA_STORY_ORIGIN: storyOrigin,
+        AITA_ST_WEB_DISABLED: 'true' };
+    const send = (origin: string, path: string, method = 'GET') =>
+        worker.fetch(new Request(origin + path, { method, headers: { host: new URL(origin).host,
+            ...(method === 'POST' && { origin }),
+        } }) as Parameters<typeof worker.fetch>[0],
+            bindings, createExecutionContext());
+    for (const path of ['/', '/index', '/index.html']) {
+        expect((await send(storyOrigin, path)).status).toBe(404);
+        expect((await send(storyOrigin, path, 'HEAD')).status).toBe(404);
+    }
+    expect((await send(storyOrigin, '/v1/story/characters', 'POST')).status).toBe(401);
+    expect((await send(url, '/')).headers.get('location')).toBe('/aita/auth/sign-in');
+    expect((await send(url, '/api/worldinfo/list', 'POST')).status).toBe(401);
+    expect(studioDataPath('/api/worldinfo/list')).toBe(true);
 });
