@@ -405,7 +405,7 @@ async function suggestReplies(context: RouteContext) {
     if (!row) throw new HttpError(404, '没有找到这个故事。');
     type SavedBatch = { suggestions: StorySuggestion[]; recent: string[]; labels: string[]; batch: number };
     const saved = row.suggestions_json ? JSON.parse(row.suggestions_json) as SavedBatch : null;
-    if (!previous.length && saved) {
+    if (body.mode !== 'impersonate' && !previous.length && saved) {
         const suggestions = saved.suggestions;
         const events = [...suggestions.map(suggestionEvent), { type: 'done' }];
         return new Response(events.map(event => JSON.stringify(event) + '\n').join(''), { headers: suggestionHeaders });
@@ -440,6 +440,17 @@ async function suggestReplies(context: RouteContext) {
     const self = identity.玩家示例台词.map(line => line.match(/^(朕|寡人|本宫|本王|在下|我)/u)?.[1]).find(Boolean) ?? '我';
     const address = (card.description ?? '').split(/[。\n]/u)
         .filter(line => line.includes('{{user}}')).map(line => line.match(/称[“「"]([^”」"]{1,8})[”」"]/u)?.[1]).find(Boolean);
+    // Standalone, read-only player draft. Mirrors ST's chat-completion impersonation
+    // instruction without adding character-reply formatting or committing a turn.
+    if (body.mode === 'impersonate') {
+        const role = address ? `在本故事中别人称你为“${address}”。` : '';
+        const draft = (await streamCompletion(context, [
+            { role: 'system', content: `只用玩家的视角写下一条能直接发送的简短中文回复。参考玩家已说过的话和口吻。不要扮演${card.name}、旁白或系统，不描述对方的动作。自称“${self}”。${role}只输出一条自然的台词或行动，不要标签或解释。` },
+            { role: 'user', content: JSON.stringify({身份与开场: identity, 已发生对话: history.slice(-8).map(m => ({说话人: m.role === 'user' ? '玩家' : card.name, 内容: withoutStoryOptions(m.content).slice(-1200)}))}) },
+        ], 400, AbortSignal.any([context.request.signal, AbortSignal.timeout(40_000)]), () => {}, character.preset)).trim();
+        if (!draft || draft.length > 500) throw new HttpError(502, '未生成合适的草稿，请重试。');
+        return json({draft}, {headers:{'Cache-Control':'no-store'}});
+    }
     const [reference] = storyMessages({ ...card, system_prompt: '' }, character.world, history, '', true, playerName);
     const background = reference?.content ?? '';
     const recent = history.slice(-8).map(m => (m.role === 'user' ? '玩家' : card.name) + '：' + withoutStoryOptions(m.content).slice(0, 800)).join('\n').slice(-2600);
