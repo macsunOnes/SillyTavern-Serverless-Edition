@@ -61,11 +61,15 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             if (event.type === 'final') turn = event.turn;
             if (event.type === 'error') failure = event.error;
             if (event.type === 'voice.reset') segments.clear();
-            if (event.type === 'voice.error') segments.delete(event.segment);
-            if (event.type !== 'voice.chunk') return;
-            const chunks = segments.get(event.segment) ?? [];
-            chunks.push(Uint8Array.from(atob(event.audio), byte => byte.charCodeAt(0)));
-            segments.set(event.segment, chunks);
+            if (event.type === 'voice.transcript') {
+                segments.set(event.segment, { blocks: event.blocks, chunks: [], complete: false });
+            }
+            const segment = segments.get(event.segment);
+            if (!segment) return;
+            if (event.type === 'voice.chunk') {
+                segment.chunks.push(Uint8Array.from(atob(event.audio), byte => byte.charCodeAt(0)));
+            }
+            if (event.type === 'voice.end') segment.complete = true;
         }
         let buffered = '';
         for await (const text of response.body.pipeThrough(new TextDecoderStream())) {
@@ -75,9 +79,11 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
         }
         readEvent(buffered);
         if (!turn) throw new Error(failure || '发布版续写没有返回完整内容。');
-        const parts = [...segments.keys()].sort((a, b) => a - b).flatMap(key => segments.get(key));
-        return { turn, content: turn.blocks.map(block => block.text).join('\n'),
-            audio: parts.length ? new Blob(parts, { type: 'audio/mpeg' }) : null };
+        const voiceSegments = [...segments.entries()].sort(([a], [b]) => a - b).map(([, segment]) => ({
+            blocks: segment.blocks,
+            audio: segment.complete && segment.chunks.length ? new Blob(segment.chunks, { type: 'audio/mpeg' }) : null,
+        }));
+        return { turn, content: turn.blocks.map(block => block.text).join('\n'), voiceSegments };
     }
 
     async function toJpeg(dataUrl) {
