@@ -277,6 +277,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     expect(messages[0].content).toContain('进来吧');
     expect(messages[0].content).not.toContain('我先问候。');
     expect(messages[1].content).toContain('你是玩家本人');
+    expect(messages.map((m: { content: string }) => m.content).join('')).not.toMatch(/自称“|用“[^”]+”起句/u);
     delta('无法解析的说明。\n`【探听动静】我在门边停下，');
     delta('问她刚才听到了什么。`\n');
     expect(await reader.read()).toMatchObject({
@@ -284,7 +285,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    const remaining = '1. 【照亮门外】我把灯提高，照向门外。\n- 我请她坐下来谈，想问她赵乾去了哪里。\n【查看井台】我决定先去井边看看。';
+    const remaining = '1. 【门外】师姐，门外是谁？\n- 我请她坐下来谈，想问她赵乾去了哪里。\n【查看井台】我决定先去井边看看。';
     if (retry === 'short' || retry === 'interrupted' || retry === 'short then interrupted') {
         const ending = retry === 'interrupted' ? 'data: {"error":"upstream failure"}\n\n' : 'data: [DONE]\n\n';
         upstream.enqueue(encoder.encode(ending));
@@ -305,7 +306,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     let tail = '';
     for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
     expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-        { type: 'suggestion', index: 1, label: '把灯提高', text: '我把灯提高，照向门外。' },
+        { type: 'suggestion', index: 1, label: '门外', text: '师姐，门外是谁？' },
         { type: 'suggestion', index: 2, label: '请她坐下来谈', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
         { type: 'suggestion', index: 3, label: '先去井边看看', text: '我决定先去井边看看。' },
         { type: 'done' },

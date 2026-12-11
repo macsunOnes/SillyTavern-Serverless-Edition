@@ -359,7 +359,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 23;
+const suggestionPromptVersion = 24;
 const suggestionOutputFormat = '每行写一句玩家能直接发送的话，用【】标出句中玩家正在做的动作，作为标签。说清亲属属于谁。同回合换批时更换行动目的和结果。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
     '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
@@ -487,19 +487,19 @@ async function suggestReplies(context: RouteContext) {
                     const request = settings.prompt === defaultStorySuggestionPrompt ? configured
                         : `${configured}\n只给出 ${missing} 条建议。\n${suggestionOutputFormat}`;
                     const excluded = [...prior, ...drafts.map(d => d.text)];
-                    const prefix = [request, `每条都由玩家本人开口或行动，自称“${self}”。不要扮演${card.name}、旁白或系统，不描述对方的动作、反应或内心。可以直接向对方提问或提出请求，由对方在下一回合回应。每条正文只写一句自然的台词或行动，标签取自同一句，标签之外不加解释。`,
+                    const prefix = [request, `每条都由玩家本人开口或行动。不要扮演${card.name}、旁白或系统，不描述对方的动作、反应或内心。可以直接向对方提问或提出请求，由对方在下一回合回应。每条正文只写一句自然的台词或行动，标签取自同一句，标签之外不加解释。`,
                         JSON.stringify(identity), '已展示的动作（不要重复其目的）：' + JSON.stringify([...usedLabels]),
                         '【近期对话】', recent,
                     ].join('\n');
                     const messages: StoryMessage[] = [
                         { role: 'system', content: prefix + '\n【角色与世界书资料】\n' + background.slice(0, Math.max(0, 7000 - prefix.length)) },
                         { role: 'user', content: [
-                            address ? `你就是被称为“${address}”的人，自称“${self}”。` : `你是玩家本人，自称“${self}”。`,
+                            address ? `你就是被称为“${address}”的人。` : `你是玩家本人。`,
                             `对面的人是${card.name}。从开场和已发生的对话接下去，不把未选建议当成事实。`,
                             excluded.length ? '沿用开场事实，换一个新的目标或处理办法；不要模仿前面候选的句式。' : '',
                             fatherIsCounterpart ? `此处父亲是${card.name}的父亲。对她说“你父亲”，叙述说“${card.name}的父亲”。分清人和他写的物品；被退回的是物品。` : '提及亲属时说清是谁的亲属。',
                             `本批可从这些方向取材：${directions}。用自然完整的玩家台词或动作。不要先写摘要又复述同一动作。先比较行动要改变什么，仅仅换用同义词不能算新行动。选适合当下剧情的四种不同结果。`,
-                            `现在是你回答${card.name}。写 ${missing} 行，每行是一句可发送的动作或台词。用“${self}”起句，紧接【动词和对象】再写具体细节。如“我【翻开手稿】，指着末页问落款是谁。”括号内只标2至6字的核心动作，标记推动剧情的决定，避免只标抬手等装饰动作。不能写相反方向或替对方行动。不要照抄例句。`,
+                            `现在是你回答${card.name}。写 ${missing} 行，每行是一句可发送的动作或台词。像本人在对话里自然接话，可以直接提问、称呼对方、发出邀请或采取行动。句首自由。每行格式为【标签】正文。先构思一句完整正文，再从原句取2至6字的关键短语作标签，正文保留这段原话。不能写相反方向或替对方行动。不要照抄例句。`,
 
                         ].filter(Boolean).join('\n') },
 
@@ -522,8 +522,8 @@ async function suggestReplies(context: RouteContext) {
                             const content = (match?.at(-1) ?? candidate).trim();
                             const clean = content.replace(/^[\s`*]+|[\s`*]+$/gu, '');
                             const tagged = /^(?:【([^【】]{1,16})】|\[([^\[\]]{1,16})\])[:：\s`*]*(.+)$/u.exec(clean);
-                            const embedded = /^([^【]{0,12})【([^【】]{2,32})】(.*)$/u.exec(clean);
-                            const body = embedded && embedded[1]?.trim() ? embedded[1] + embedded[2] + embedded[3]
+                            const embedded = /^([^【]*)【([^【】]{2,32})】(.*)$/u.exec(clean);
+                            const body = embedded && (embedded[1]?.trim() || /^[，。！？：、？]/u.test(embedded[3] || '')) ? embedded.slice(1).join('')
                                 : tagged?.[3]?.trim() ?? (clean.startsWith(self) ? clean : match?.at(-1)?.trim());
                             if (!body) { rejectedFormat++; continue; }
                             const draft = body.trim();
