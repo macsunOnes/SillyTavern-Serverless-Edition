@@ -39,6 +39,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
         };
         return {
             ...char._aita?.draft,
+            ...char._settings,
             card: { ...(char._aita?.draft?.card ?? {}), spec: char.spec, spec_version: char.spec_version, data },
             world,
             provenance: { author: data.creator ?? '', ...char._aita?.draft?.provenance },
@@ -112,6 +113,25 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             const { revision, active_release } = char._aita;
             const release = await request(rolePath(char) + '/publish', { revision, active_release });
             char._aita.active_release = release.release_id;
+            await this.refreshReleases(char);
+        },
+        async refreshReleases(char) {
+            const { active_release, releases } = await request(rolePath(char) + '/draft');
+            Object.assign(char._aita, { active_release, releases });
+        },
+        async restoreCharacter(char, release_id) {
+            await request(rolePath(char) + '/restore', { release_id, active_release: char._aita.active_release });
+            await this.refreshReleases(char);
+        },
+        async previewVoice(voice, name, signal) {
+            const response = await fetch(root + '/voice', {
+                method: 'POST', signal, headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ voice, text: ('你好，我是' + name + '。很高兴见到你。').slice(0, 120) }),
+            });
+            if (!response.ok || response.redirected || !response.headers.get('content-type')?.startsWith('audio/')) {
+                throw new Error('音色试听失败。请检查登录状态和音色 ID。');
+            }
+            return response.blob();
         },
         async saveLorebook(book) {
             const data = { ...book };

@@ -307,13 +307,13 @@ export function registerAitaContentRoutes(router: Router) {
             allowed(context);
             const response = await context.env.ASSETS.fetch(new Request(new URL('/aita-tavernforge.html', context.url)));
             const headers = new Headers(response.headers);
-            headers.set('content-security-policy', "default-src 'self'; script-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+            headers.set('content-security-policy', "default-src 'self'; script-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
             return new Response(response.body, { status: response.status, headers });
         });
     }
     router.on('GET', '/aita/characters/operations', context => {
         allowed(context);
-        return context.env.ASSETS.fetch(new Request(new URL('/aita-characters.html', context.url)));
+        return Response.redirect(new URL('/aita/characters#characters', context.url).href, 308);
     });
     router.on('GET', root, async context => {
         const canPublish = allowed(context);
