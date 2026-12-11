@@ -2,10 +2,10 @@ import { getCapabilityProfile, qwenSamplingFields, qwenSamplingLimits } from './
 import { HttpError, json, readJson, requireString, safeName } from '../http';
 import type { RouteContext, Router } from '../router';
 import { storyCover, type StoryContent } from './story-characters';
-import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion } from './story';
+import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion, transcribeStoryRecording } from './story';
 import { parseStoryPreset } from './story-preset';
-import { storyVoiceSample } from './story-fish';
-import { fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
+import { StorySpeech, storyVoiceSample } from './story-fish';
+import { blocksFor, fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage } from './story-format';
 
 declare global {
@@ -280,20 +280,51 @@ async function previewDraft(context: RouteContext) {
     const result = { ...preview, matched, lore_details: lore.details };
     if (body.run !== true) return json(result);
     if (!input || opening.errors.length) throw new HttpError(422, '请选用有效开场并输入测试内容。');
-    const signal = AbortSignal.any([context.request.signal, AbortSignal.timeout(75_000)]);
-    for (const budget of [768, 1024]) {
-        const instruction = storyReplyInstruction(card, draft, opening.preview?.scene, opening.preview?.status, undefined, false, budget === 1024);
-        const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
-            signal, () => {}, draft.preset);
-        try {
-            const reply = parseTurn(withoutStoryPlayerDialogue(raw, card.name, input), card.name, false, draft,
-                opening.preview?.scene, opening.preview?.status);
-            return json({ ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card) } });
-        } catch (error) {
-            if (budget === 1024) throw error;
+    const cancelled = new AbortController();
+    const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(100_000)]);
+    const voice = body.stream === true && body.voice === true;
+    const generate = async (emit: (event: Record<string, unknown>) => void) => {
+        for (const budget of [768, 1024]) {
+            const retry = budget === 1024;
+            if (retry) emit({ type: 'voice.reset' });
+            const instruction = storyReplyInstruction(card, draft, opening.preview?.scene, opening.preview?.status, undefined, voice, retry);
+            const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
+                signal, text => emit({ type: 'preview', blocks: storyDisplayBlocks(blocksFor(withoutStoryPlayerDialogue(text, card.name, input), card.name, voice), card) }), draft.preset);
+            try {
+                const reply = parseTurn(withoutStoryPlayerDialogue(raw, card.name, input), card.name, voice, draft,
+                    opening.preview?.scene, opening.preview?.status);
+                return { ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card) } };
+            } catch (error) {
+                if (retry) throw error;
+            }
         }
-    }
-    throw new HttpError(502, '未生成剧情回复。');
+        throw new HttpError(502, '未生成剧情回复。');
+    };
+    if (body.stream !== true) return json(await generate(() => {}));
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+            const emit = (event: Record<string, unknown>) => {
+                if (!signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+            };
+            const run = async () => {
+                const { reply, raw_reply } = await generate(emit);
+                emit({ type: 'final', turn: reply, raw_reply });
+                if (!voice || signal.aborted) return;
+                const speech = new StorySpeech(context.env, emit, draft.voice);
+                signal.addEventListener('abort', () => speech.cancel(), { once: true });
+                speech.feed(reply.blocks, true);
+                await speech.finish();
+            };
+            context.execution.waitUntil(run().catch(error => {
+                emit({ type: 'error', error: error instanceof HttpError ? error.message : '试玩生成失败，请重试。' });
+            }).finally(() => {
+                if (!cancelled.signal.aborted && !context.request.signal.aborted) controller.close();
+            }));
+        },
+        cancel() { cancelled.abort(); },
+    });
+    return new Response(stream, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } });
 }
 
 async function readSystemSettings(env: Env) {
@@ -395,6 +426,10 @@ export function registerAitaContentRoutes(router: Router) {
     router.on('GET', root + '/cover/:digest', context => {
         allowed(context);
         return storyCover(context.env, context.params.digest);
+    });
+    router.on('POST', root + '/transcribe', context => {
+        allowed(context);
+        return transcribeStoryRecording(context);
     });
     router.on('POST', root + '/voice', async context => {
         allowed(context);

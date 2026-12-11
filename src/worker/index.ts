@@ -76,7 +76,7 @@ export default {
                 const studio = url.origin === env.AITA_WORKBENCH_ORIGIN;
                 const studioRead = request.method === 'GET' && /^\/v1\/story\/portrait\/[^/]+\/[^/]+$/u.test(url.pathname);
                 const studioPost = request.method === 'POST' &&
-                    ['/v1/story/characters', '/v1/story/start', '/v1/story/say', '/v1/story/suggestions', '/v1/story/transcribe'].includes(url.pathname);
+                    ['/v1/story/characters', '/v1/story/start', '/v1/story/list', '/v1/story/fork', '/v1/story/resume', '/v1/story/say', '/v1/story/suggestions', '/v1/story/transcribe'].includes(url.pathname);
                 let identity;
                 if (studio) {
                     await studioResponse(request, url, env);

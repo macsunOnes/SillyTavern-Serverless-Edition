@@ -14,6 +14,7 @@ import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/s
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
 import { boundStoryPersona, registerStoryRoutes, renderPersonaPrompt } from '../../src/worker/routes/story';
 import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
+import branchSchema from '../../migrations/0009_aita_story_branches.sql?raw';
 import suggestionSchema from '../../migrations/0007_aita_story_suggestions.sql?raw';
 import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
 
@@ -76,7 +77,7 @@ it('uses the stored status only when continuing a story without a valid update',
 });
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema], ['0008_aita_story_st_chat.sql', linkSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema], ['0008_aita_story_st_chat.sql', linkSchema], ['0009_aita_story_branches.sql', branchSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await publishFixture('suqingyi', { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。' },
@@ -480,7 +481,7 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     }
     const stores = env as Env & { TEST_AITA_STORY_DATA: D1Database; TEST_AITA_CONTENT: D1Database };
     await applyD1Migrations(stores.TEST_AITA_STORY_DATA,
-        [schema, storySchema, historySchema, characterSchema, suggestionSchema, linkSchema].map((sql, index) => ({
+        [schema, storySchema, historySchema, characterSchema, suggestionSchema, linkSchema, branchSchema].map((sql, index) => ({
             name: `story-${index}`, queries: sql.split(';').map(query => query.trim()).filter(Boolean),
         })));
     await applyD1Migrations(stores.TEST_AITA_CONTENT, [schema, releaseSchema].map((sql, index) => ({
@@ -537,4 +538,58 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     expect((await send('/v1/story/resume', other.token, { session }, { 'X-Aita-Account-ID': owner.id })).status).toBe(404);
     expect((await send('/api/aita-content/choices', owner.token)).status).toBe(403);
     expect((await send('/aita-characters.html', owner.token)).status).toBe(403);
+});
+
+it('forks Su Qingyi from a committed turn and restores independently continued stories', async () => {
+    const router = new Router();
+    registerStoryRoutes(router, '/v1/story');
+    let n = 0;
+    const run = vi.fn(async () => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: reply.replace('赵乾炼气圆满。', '师弟，这是第 ' + ++n + ' 条续写。') } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    async function call(path: string, payload: object, owner = 'studio-test-owner') {
+        const url = new URL('https://studio.aita.test/v1/story/' + path);
+        const request = new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload) });
+        const task = createExecutionContext();
+        let response: Response;
+        try {
+            response = (await router.dispatch({ url, request, env: { ...env, AI: { run } as unknown as Ai },
+                execution: task, identity: { subject: owner, diagnosticId: owner, expiresAt: 0 } }))!;
+        } catch (error) {
+            if (!(error instanceof HttpError)) throw error;
+            response = json({ error: error.message }, { status: error.status });
+        }
+        const data = await response.text();
+        await waitOnExecutionContext(task);
+        return { status: response.status, data };
+    }
+
+    const original = JSON.parse((await call('start', { character_id: 'suqingyi' })).data);
+    expect((await call('say', { session: original.session, text: '师姐，我先请教赵乾的事。' })).data).toContain('"type":"final"');
+    expect((await call('say', { session: original.session, text: '主线去问执法堂。' })).data).toContain('"type":"final"');
+    expect((await call('fork', { session: original.session, sequence: 1 }, 'other-owner')).status).toBe(404);
+    expect((await call('fork', { session: original.session, sequence: 22 })).status).toBe(404);
+    const created = await call('fork', { session: original.session, sequence: 1 });
+    expect(created.status).toBe(201);
+    const fork = JSON.parse(created.data);
+    expect(fork).toMatchObject({ main_chat: original.session, fork_sequence: 1 });
+    expect(fork.session).not.toBe(original.session);
+    expect((await call('say', { session: fork.session, text: '分支留下请师姐教剑。' })).data).toContain('"type":"final"');
+    expect((await call('say', { session: original.session, text: '主线继续查记录。' })).data).toContain('"type":"final"');
+
+    const list = JSON.parse((await call('list', { character_id: 'suqingyi' })).data);
+    expect(list.sessions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ session: original.session, main_chat: null }),
+        expect.objectContaining({ session: fork.session, main_chat: original.session, fork_sequence: 1 }),
+    ]));
+    const main = JSON.parse((await call('resume', { session: original.session })).data);
+    const restored = JSON.parse((await call('resume', { session: fork.session })).data);
+    expect(main.history.map((item: {choice: string | null}) => item.choice)).toEqual([
+        null, '师姐，我先请教赵乾的事。', '主线去问执法堂。', '主线继续查记录。',
+    ]);
+    expect(restored.history.map((item: {choice: string | null}) => item.choice)).toEqual([
+        null, '师姐，我先请教赵乾的事。', '分支留下请师姐教剑。',
+    ]);
 });

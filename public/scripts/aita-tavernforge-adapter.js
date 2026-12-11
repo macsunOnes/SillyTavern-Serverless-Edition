@@ -78,11 +78,22 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ session, text, voice, player_name: playerName }),
         });
-        if (!response.ok || !response.body) throw new Error('发布版续写失败，请检查登录或重新开始试玩。');
+        return readStoryReply(response, onUpdate);
+    }
+
+    async function readStoryReply(response, onUpdate) {
+        if (!response.ok) {
+            const result = await response.json().catch(() => null);
+            throw new Error(result?.error || '续写失败，请重试。');
+        }
         const segments = new Map();
-        let turn, failure, preview;
+        let turn, sequence, source, failure, preview;
         function readEvent(event) {
-            if (event.type === 'final') turn = event.turn;
+            if (event.type === 'final') {
+                turn = event.turn;
+                sequence = event.sequence;
+                source = event.raw_reply;
+            }
             if (event.type === 'error') failure = event.error;
             if (event.type === 'preview') preview = { blocks: event.blocks };
             if (event.type === 'voice.reset') {
@@ -113,7 +124,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             blocks: segment.blocks,
             audio: segment.complete && segment.chunks.length ? new Blob(segment.chunks, { type: 'audio/mpeg' }) : null,
         }));
-        return { turn, content: turn.blocks.map(block => block.text).join('\n'), voiceSegments };
+        return { turn, sequence, source, content: turn.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n'), voiceSegments };
     }
 
     async function toJpeg(dataUrl) {
@@ -228,12 +239,21 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             return request('/v1/story/start', { character_id: char._id, release_id: char._aita.active_release,
                 opening_id: String(openingId), player_name: playerName });
         },
+        listPublishedStories(char) {
+            return request('/v1/story/list', { character_id: char._id });
+        },
+        forkPublishedStory(session, sequence, playerName) {
+            return request('/v1/story/fork', { session, sequence, player_name: playerName });
+        },
+        resumePublishedStory(char, session) {
+            return request('/v1/story/resume', { character_id: char._id, session });
+        },
         generatePublishedReply,
         publishedSuggestions,
-        async transcribePublishedRecording(session, clip, duration) {
-            const { text } = await request('/v1/story/transcribe', clip, 'POST', {
+        async transcribeRecording(session, clip, duration) {
+            const { text } = await request(session ? '/v1/story/transcribe' : root + '/transcribe', clip, 'POST', {
                 'content-type': 'audio/mp4',
-                'x-story-session': session,
+                ...(session && { 'x-story-session': session }),
                 'x-story-audio-duration': String(duration),
             });
             return text;
@@ -250,18 +270,22 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             if (!opening?.preview) throw new Error(opening?.errors.join('；') || '无法预览当前开场。');
             return opening.preview;
         },
-        async generateReply({ char, branch, openingId }) {
+        async generateReply({ char, branch, openingId, voice, onUpdate }) {
             const messages = await applyPlaytestRegex(char, branch.nodes, 'prompt');
             const nodes = messages.slice(1);
             const input = nodes.at(-1)?.content ?? '';
             const history = nodes.slice(0, -1).slice(-24).map(node => ({
                 role: node.role === 'user' ? 'user' : 'assistant', content: node.content.slice(0, 4000),
             }));
-            const { reply, raw_reply } = await request(root + '/preview', {
-                ...draftPayload(char), opening_id: String(openingId), input, history, run: true,
-                ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
+            const response = await fetch(root + '/preview', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    ...draftPayload(char), opening_id: String(openingId), input, history, run: true, stream: true, voice,
+                    ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
+                }),
             });
-            return { content: reply.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n'), source: raw_reply, turn: reply };
+            return readStoryReply(response, onUpdate);
         },
     };
 };
