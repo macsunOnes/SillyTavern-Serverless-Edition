@@ -852,7 +852,7 @@ async function sendChatMessage(char, text) {
     let replyContent = '';
     try {
         replyContent = branch.publishedSession
-            ? await ApiService.generatePublishedReply(branch.publishedSession, userNode.content)
+            ? await ApiService.generatePublishedReply(branch.publishedSession, userNode.content, state.userName)
             : await ApiService.generateReply({
             char,
             branch,
@@ -1034,6 +1034,74 @@ function bindPlaytestVoice(aside) {
     }
 }
 
+function bindPublishedComposer(aside, char, branch, input) {
+    const panel = aside.querySelector('#published-suggestions-panel');
+    if (!panel) return;
+    const toggle = aside.querySelector('#btn-published-suggestions');
+    const draft = aside.querySelector('#btn-published-draft');
+    const refresh = aside.querySelector('#btn-published-refresh');
+    const rows = aside.querySelector('#published-suggestion-rows');
+    let suggestions = [];
+    const show = open => {
+        panel.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+    };
+    async function load(previous) {
+        refresh.disabled = true;
+        rows.textContent = '正在生成建议…';
+        try {
+            const result = await ApiService.publishedSuggestions(branch.publishedSession, state.userName, previous);
+            if (!panel.isConnected) return;
+            suggestions = result;
+            rows.replaceChildren(...suggestions.map(({ label, text }) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                const tag = document.createElement('strong');
+                tag.textContent = label;
+                button.append(tag, document.createTextNode(text));
+                button.onclick = () => {
+                    if (input.value.trim()) {
+                        showToast('输入框已有草稿，请先发送或清空。');
+                        return;
+                    }
+                    show(false);
+                    void sendChatMessage(char, text);
+                };
+                return button;
+            }));
+        } catch (error) {
+            rows.textContent = error.message;
+        } finally {
+            refresh.disabled = false;
+        }
+    }
+    toggle.onclick = () => {
+        const opening = panel.hidden;
+        show(opening);
+        if (opening && !suggestions.length && !refresh.disabled) void load([]);
+    };
+    refresh.onclick = () => void load(suggestions.map(({ text }) => text));
+    draft.onclick = async () => {
+        if (input.value.trim()) {
+            showToast('输入框已有草稿，请先发送或清空。');
+            return;
+        }
+        show(false);
+        draft.disabled = true;
+        try {
+            const text = await ApiService.publishedPlayerDraft(branch.publishedSession, state.userName);
+            if (input.isConnected && !input.value.trim()) {
+                input.value = text;
+                input.focus();
+            }
+        } catch (error) {
+            if (input.isConnected) showToast(error.message, 'error');
+        } finally {
+            draft.disabled = false;
+        }
+    };
+}
+
 function renderRightSidebar() {
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
@@ -1140,9 +1208,16 @@ function renderRightSidebar() {
             ${appPreview && char._aita?.active_release ? `<div class="story-preview-controls">
               <button id="btn-published-voice" type="button">发布版语音试玩</button>
             </div>` : ''}
+            ${branch.publishedSession ? `<section id="published-suggestions-panel" class="story-suggestions" hidden>
+              <div><strong>回复建议</strong><button id="btn-published-refresh" type="button">换一批</button></div>
+              <div id="published-suggestion-rows" aria-live="polite"></div>
+            </section>` : ''}
             <!-- Phone Input Bar -->
             <div class="p-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-end gap-1.5 shrink-0">
               <textarea id="phone-chat-input" rows="1" placeholder="以「${escapeHtml(state.userName || '你')}」身份发送消息..." class="flex-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs resize-none max-h-24 focus:outline-none focus:ring-1 focus:ring-indigo-500"></textarea>
+              ${branch.publishedSession ? `
+                <button id="btn-published-draft" class="story-composer-action" type="button" aria-label="代我写" title="代我写" ${activeReplies.has(branch.id) ? 'disabled' : ''}><i data-lucide="pencil"></i></button>
+                <button id="btn-published-suggestions" class="story-composer-action" type="button" aria-label="回复建议" title="回复建议" aria-expanded="false" aria-controls="published-suggestions-panel" ${activeReplies.has(branch.id) ? 'disabled' : ''}><i data-lucide="sparkles"></i></button>` : ''}
               <button id="btn-phone-send" type="button" class="p-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shrink-0 transition-colors" title="发送">
                 <i data-lucide="send" class="w-3.5 h-3.5"></i>
               </button>
@@ -1211,6 +1286,7 @@ function renderRightSidebar() {
     // Wire phone chat events
     const inputEl = document.getElementById('phone-chat-input');
     const sendBtn = document.getElementById('btn-phone-send');
+    bindPublishedComposer(aside, char, branch, inputEl);
     const doSend = () => {
         const val = inputEl.value;
         if (!val.trim()) return;

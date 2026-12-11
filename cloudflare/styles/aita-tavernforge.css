@@ -165,3 +165,11 @@
     .story-voice-play[aria-pressed="true"] i { animation: story-voice-wave .65s ease-in-out infinite alternate; }
 }
 @keyframes story-voice-wave { to { transform: scaleY(.35); } }
+.story-composer-action { flex: none; padding: .35rem; color: #deecfc; border-radius: .5rem; }
+.story-composer-action svg { width: 1rem; height: 1rem; }
+.story-composer-action:disabled { opacity: .45; }
+.story-suggestions { flex: 0 1 auto; max-height: 42%; overflow: auto; background: #151e29f5; padding: .5rem .65rem; font-size: .75rem; }
+.story-suggestions > div:first-child { display: flex; justify-content: space-between; gap: .35rem; margin-bottom: .35rem; }
+.story-suggestions > div:first-child button { color: #a4d5d1; }
+#published-suggestion-rows button { display: block; width: 100%; padding: .35rem .2rem; text-align: left; overflow-wrap: anywhere; }
+#published-suggestion-rows strong { margin-right: .4rem; color: #a4d5d1; }
