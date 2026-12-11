@@ -151,6 +151,12 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             if (book._stFileId) await request('/api/worldinfo/delete', { name: book._stFileId });
         },
+        async previewOpening(char, openingId) {
+            const { openings } = await request(root + '/preview', { ...draftPayload(char), opening_id: openingId });
+            const opening = openings[openingId];
+            if (!opening?.preview) throw new Error(opening?.errors.join('；') || '无法预览当前开场。');
+            return opening.preview;
+        },
         async generateReply({ char, branch, openingId }) {
             const messages = await applyPlaytestRegex(char, branch.nodes, 'prompt');
             const nodes = messages.slice(1);
@@ -162,7 +168,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 ...draftPayload(char), opening_id: String(openingId), input, history, run: true,
                 ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
             });
-            return { content: reply.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n'), source: raw_reply };
+            return { content: reply.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n'), source: raw_reply, turn: reply };
         },
     };
 };

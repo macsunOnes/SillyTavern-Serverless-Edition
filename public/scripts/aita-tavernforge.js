@@ -877,6 +877,7 @@ async function sendChatMessage(char, text) {
         role: 'char',
         content: typeof replyContent === 'string' ? replyContent : replyContent.content,
         source: typeof replyContent === 'string' ? undefined : replyContent.source,
+        storyTurn: typeof replyContent === 'string' ? undefined : replyContent.turn,
         triggeredLore: [],
         timestamp: Date.now(),
     };
@@ -914,6 +915,65 @@ function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText = '') 
     }
 }
 
+const openingPreviews = new WeakMap();
+
+function fetchStoryOpening(char, index, content) {
+    let previews = openingPreviews.get(char);
+    if (!previews) {
+        previews = new Map();
+        openingPreviews.set(char, previews);
+    }
+    const signature = JSON.stringify([content, char.data.name, char.data.nickname,
+        char.data.extensions?.regex_scripts, char._aita?.draft?.scenePolicy]);
+    const previous = previews.get(index);
+    if (previous?.signature === signature) return previous.request;
+    const request = ApiService.previewOpening(char, index).catch(error => {
+        if (previews.get(index)?.request === request) previews.delete(index);
+        throw error;
+    });
+    previews.set(index, { signature, request });
+    return request;
+}
+
+function storyPreviewStatus(turn) {
+    if (!turn) return '';
+    const fields = [
+        ['heart', '好感', turn.status?.affinity], ['smile', '心情', turn.status?.mood],
+        ['quote', '心声', turn.status?.thought], ['map-pin', '地点', turn.scene?.[0]],
+    ];
+    return fields.filter(([, , value]) => value !== undefined && value !== '').map(([icon, label, value]) =>
+        `<div><i data-lucide="${icon}" aria-hidden="true"></i><span aria-label="${label}">${escapeHtml(String(value))}</span></div>`).join('');
+}
+
+function storyPreviewBlocks(turn, avatar, characterName) {
+    let html = '';
+    let dialogue;
+    const flush = () => {
+        if (!dialogue) return;
+        html += `<div class="story-preview-line">${avatar}<div class="story-preview-bubble">
+            ${dialogue.speaker !== characterName ? `<small>${escapeHtml(dialogue.speaker)}</small>` : ''}
+            <div>${escapeHtml(dialogue.text)}</div>
+            ${dialogue.actions.map(action => `<em>${escapeHtml(action)}</em>`).join('')}
+        </div></div>`;
+        dialogue = undefined;
+    };
+    for (const block of turn.blocks ?? []) {
+        const text = block.text.trim();
+        if (!text) continue;
+        if (block.speaker) {
+            flush();
+            dialogue = { ...block, actions: [] };
+        } else if (dialogue && /^(?:（[\s\S]*）|\([\s\S]*\))$/u.test(text)) {
+            dialogue.actions.push(text);
+        } else {
+            flush();
+            html += `<p class="story-preview-narration">${escapeHtml(text)}</p>`;
+        }
+    }
+    flush();
+    return html;
+}
+
 function renderRightSidebar() {
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
@@ -935,7 +995,8 @@ function renderRightSidebar() {
 
     const tree = ensureCharChatTree(char);
     const branch = tree.branches[tree.activeBranchId] || Object.values(tree.branches)[0];
-    const allGreetings = [char.data.first_mes, ...(char.data.alternate_greetings || [])].filter(Boolean);
+    const greetings = [char.data.first_mes, ...(char.data.alternate_greetings || [])];
+    const allGreetings = ApiService.isOfficial ? greetings.filter(Boolean) : greetings;
     const gIdx = Math.min(tree.greetingIdx || 0, Math.max(0, allGreetings.length - 1));
 
     // Nodes to display in phone (up to activeNodeId if jumped back, otherwise all)
@@ -946,6 +1007,10 @@ function renderRightSidebar() {
         ? `<img src="${escapeHtml(char._avatar)}" alt="${escapeHtml(char.data.name)}" class="w-8 h-8 rounded-full object-cover border border-white/20 shrink-0" />`
         : `<div class="w-8 h-8 rounded-full bg-indigo-500 text-white flex items-center justify-center text-xs font-bold shrink-0">${escapeHtml((char.data.name || '?').slice(0, 1))}</div>`;
 
+    const appPreview = !ApiService.isOfficial;
+    const opening = visibleNodes[0];
+    const latestStoryTurn = visibleNodes.findLast(node => node.storyTurn)?.storyTurn;
+
     aside.innerHTML = `
         <!-- Left-Edge Width Drag Handle -->
         <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
@@ -954,7 +1019,8 @@ function renderRightSidebar() {
 
         <!-- Top Zone: Full-Width Adaptive Chat Panel -->
         <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden">
-          <div class="w-full h-full flex flex-col overflow-hidden">
+          <div class="w-full h-full flex flex-col overflow-hidden ${appPreview ? 'story-preview' : ''}">
+            ${appPreview && char._avatar ? `<img class="story-preview-cover" src="${escapeHtml(char._avatar)}" alt="" aria-hidden="true">` : ''}
             <!-- Chat Header -->
             <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -979,10 +1045,16 @@ function renderRightSidebar() {
               </div>
             </div>
 
+            ${appPreview ? `<div class="story-preview-status" aria-label="剧情状态">${storyPreviewStatus(latestStoryTurn)}</div>` : ''}
             <!-- Phone Chat Messages -->
             <div id="phone-chat-scroll" class="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-50 dark:bg-slate-950/80 text-xs">
               ${visibleNodes.map(node => {
         const isUser = node.role === 'user';
+        if (appPreview) {
+            if (isUser) return `<div class="story-preview-user">${escapeHtml(node.content)}</div>`;
+            if (node.storyTurn) return storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name);
+            if (node === opening) return '<div data-story-preview-opening class="story-preview-narration">正在加载开场…</div>';
+        }
         return `
                   <div class="flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-1">
                     <div class="max-w-[88%] rounded-2xl px-3 py-2 leading-relaxed shadow-xs ${isUser ? 'bg-indigo-600 text-white rounded-br-sm' : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-sm'}">
@@ -1137,16 +1209,21 @@ function renderRightSidebar() {
         });
     });
 
-    const messageElements = [...aside.querySelectorAll('[data-playtest-message]')];
-    if (!ApiService.isOfficial) void applyPlaytestRegex(char, visibleNodes, 'display').then(messages => {
-        messages.forEach((message, index) => {
-            if (messageElements[index]?.isConnected && message.content !== visibleNodes[index].content) {
-                messageElements[index].innerHTML = playtestMessageHtml(message.content, char, message.role === 'user');
-            }
+    const openingElement = aside.querySelector('[data-story-preview-opening]');
+    if (openingElement && opening) {
+        const scroller = aside.querySelector('#phone-chat-scroll');
+        const status = aside.querySelector('.story-preview-status');
+        void fetchStoryOpening(char, branch.openingId ?? 0, opening.content).then(turn => {
+            if (!openingElement.isConnected) return;
+            openingElement.classList.remove('story-preview-narration');
+            openingElement.innerHTML = storyPreviewBlocks(turn, avatarHtml, char.data.name);
+            if (!latestStoryTurn) status.innerHTML = storyPreviewStatus(turn);
+            window.lucide?.createIcons();
+            scroller.scrollTop = scroller.scrollHeight;
+        }).catch(error => {
+            if (openingElement.isConnected) openingElement.textContent = error.message;
         });
-    }).catch(error => {
-        if (messageElements.some(element => element.isConnected)) showToast(error.message, 'error');
-    });
+    }
 
     // Wire left-edge width drag resizer
     const wResizer = document.getElementById('right-width-resizer');
