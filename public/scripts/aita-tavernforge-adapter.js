@@ -1,0 +1,142 @@
+globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry }) {
+    const root = '/api/aita-content';
+
+    async function request(path, body, method = body === undefined ? 'GET' : 'POST', headers = {}) {
+        const raw = body instanceof Blob;
+        const response = await fetch(path, {
+            method,
+            credentials: 'same-origin',
+            headers: { ...(raw || body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+            ...(body === undefined ? {} : { body: raw ? body : JSON.stringify(body) }),
+        });
+        const result = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
+        if (!response.ok) {
+            const errors = result?.openings?.flatMap(({ errors }, index) => errors.map(error => `开场 ${index + 1}：${error}`));
+            throw new Error(errors?.length ? errors.join('；') : result?.error ?? `工作台请求失败（HTTP ${response.status}）`);
+        }
+        if (response.redirected) throw new Error('请重新登录角色工作台。');
+        return result;
+    }
+
+    const rolePath = char => `${root}/${encodeURIComponent(char._id)}`;
+
+    function draftPayload(char) {
+        const linked = (char._linkedLoreIds ?? []).map(id => state().lorebooks.find(book => book._id === id)).filter(Boolean);
+        if (linked.length > 1) throw new Error('角色可关联一本 ST 世界书。其余内容可放进卡内世界书。');
+        if (linked.some(book => !book._stFileId)) throw new Error('请先保存关联的世界书。');
+        const data = { ...char.data, extensions: { ...char.data.extensions } };
+        if (linked.length) data.extensions.world = linked[0]._stFileId;
+        else if (char._linkedLoreIds) delete data.extensions.world;
+
+        const embedded = data.character_book ?? { entries: [] };
+        const { entries, ...metadata } = embedded;
+        const combined = [...Object.values(entries ?? {}), ...linked.flatMap(book => Object.values(book.entries))];
+        const world = {
+            ...metadata,
+            ...(linked[0] && { name: linked[0].name, scan_depth: linked[0].scanDepth, token_budget: linked[0].tokenBudget,
+                recursive_scanning: linked[0].recursiveScanning }),
+            entries: combined.map((entry, index) => ({ ...toV2DualEntry(entry, index), uid: index })),
+        };
+        return {
+            ...char._aita?.draft,
+            card: { ...(char._aita?.draft?.card ?? {}), spec: char.spec, spec_version: char.spec_version, data },
+            world,
+            provenance: { author: data.creator ?? '', ...char._aita?.draft?.provenance },
+        };
+    }
+
+    async function toJpeg(dataUrl) {
+        const image = new Image();
+        image.src = dataUrl;
+        await image.decode();
+        const scale = Math.min(1, 1440 / Math.max(image.width, image.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+        if (!blob) throw new Error('无法转换角色封面。');
+        return blob;
+    }
+
+    return {
+        canPublish: false,
+        async init() {
+            const [catalog, books] = await Promise.all([
+                request(root), request('/api/worldinfo/list', {}),
+            ]);
+            const [characters, lorebooks] = await Promise.all([
+                Promise.all(catalog.characters.map(async ({ character_id }) => {
+                    const metadata = await request(`${root}/${encodeURIComponent(character_id)}/draft`);
+                    const draft = metadata.draft;
+                    const char = normalizeImportedCharacter(draft.card, draft.cover ? `${root}/cover/${draft.cover}` : '');
+                    char._id = character_id;
+                    char._aita = metadata;
+                    return char;
+                })),
+                Promise.all(books.map(async ({ file_id, name }) => {
+                    const book = normalizeImportedLorebook(await request('/api/worldinfo/get', { name: file_id }), name);
+                    book._id = 'world-' + encodeURIComponent(file_id);
+                    book._stFileId = file_id;
+                    return book;
+                })),
+            ]);
+            for (const character of characters) {
+                const world = lorebooks.find(book => book._stFileId === character.data.extensions?.world);
+                if (world) character._linkedLoreIds = [world._id];
+                else character.data.character_book = structuredClone(character._aita.draft.world);
+            }
+            Object.assign(state(), { characters, lorebooks, selectedCharId: characters[0]?._id ?? null,
+                selectedLoreId: lorebooks[0]?._id ?? null });
+            this.canPublish = catalog.can_publish === true;
+        },
+        async saveCharacter(char) {
+            const payload = draftPayload(char);
+            if (char._originalFile && !payload.source) {
+                payload.source = await request(root + '/source', char._originalFile, 'POST',
+                    { 'x-aita-source-name': encodeURIComponent(char._originalFile.name) });
+            }
+            if (char._avatar?.startsWith('data:image/')) {
+                const { sha256 } = await request(root + '/cover', await toJpeg(char._avatar), 'POST', { 'content-type': 'image/jpeg' });
+                payload.cover = sha256;
+            }
+            const metadata = char._aita ?? { revision: 0, active_release: null };
+            const { revision } = await request(rolePath(char) + '/draft', { ...payload, revision: metadata.revision }, 'PUT');
+            char._aita = { ...metadata, revision, draft: payload };
+            if (payload.cover) char._avatar = `${root}/cover/${payload.cover}`;
+            delete char._originalFile;
+        },
+        async publishCharacter(char) {
+            const { revision, active_release } = char._aita;
+            const release = await request(rolePath(char) + '/publish', { revision, active_release });
+            char._aita.active_release = release.release_id;
+        },
+        async saveLorebook(book) {
+            const data = { ...book };
+            delete data._id;
+            delete data._updatedAt;
+            delete data._stFileId;
+            // ST uses the file identity for edits, even after changing the display name.
+            const name = book._stFileId ?? book._id;
+            await request('/api/worldinfo/edit', { name, data });
+            book._stFileId = name;
+        },
+        async deleteLorebook(book) {
+            if (state().characters.some(char => char._linkedLoreIds?.includes(book._id))) {
+                throw new Error('请先解除角色对这本世界书的关联，再删除。');
+            }
+            if (book._stFileId) await request('/api/worldinfo/delete', { name: book._stFileId });
+        },
+        async generateReply({ char, branch, openingId }) {
+            const nodes = branch.nodes.slice(1);
+            const input = nodes.at(-1)?.content ?? '';
+            const history = nodes.slice(0, -1).slice(-24).map(node => ({
+                role: node.role === 'user' ? 'user' : 'assistant', content: node.content.slice(0, 4000),
+            }));
+            const { reply } = await request(root + '/preview', {
+                ...draftPayload(char), opening_id: String(openingId), input, history, run: true,
+            });
+            return reply.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n');
+        },
+    };
+};

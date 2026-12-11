@@ -115,3 +115,54 @@ it('loads the default Choices prompt and version-checks global edits', async () 
     const reset = await send('/choices',{prompt:'仅更新建议',version:settings.version,temperature:null,top_p:null,top_k:null,repetition_penalty:null,qwenPrompt:''},'PUT');
     expect(await reset.json()).toMatchObject({temperature:null,top_p:null,top_k:null,repetition_penalty:null,qwenPrompt:''});
 });
+
+it('serves TavernForge only to workbench staff and keeps the operations page available', async () => {
+    const assets = { fetch: async (request: Request) => new Response(new URL(request.url).pathname) } as Fetcher;
+    async function page(path: string, bindings: Env) {
+        return worker.fetch(new Request(root + path) as Parameters<typeof worker.fetch>[0],
+            { ...bindings, ASSETS: assets }, createExecutionContext());
+    }
+
+    const forbid = { ...env, AITA_CONTENT_EDITORS: '', AITA_CONTENT_PUBLISHERS: '' };
+    expect((await page('/aita/characters', forbid)).status).toBe(403);
+    expect((await page('/aita-tavernforge.html', forbid)).status).toBe(403);
+    const editorPage = await page('/aita/characters', editor);
+    expect(await editorPage.text()).toBe('/aita-tavernforge.html');
+    expect(editorPage.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(await (await page('/aita/characters/operations', editor)).text()).toBe('/aita-characters.html');
+});
+
+it('includes bounded preview history when evaluating world info', async () => {
+    const response = await send('/preview', {
+        ...draft,
+        input: '接下来呢？',
+        history: [{ role: 'user', content: '刚看到木门。' }],
+    }, 'POST', editor);
+    expect(response.status).toBe(200);
+    expect((await response.json<{ matched: unknown[] }>()).matched).toHaveLength(2);
+    expect((await send('/preview', {
+        ...draft, history: [{ role: 'system', content: 'not chat history' }],
+    }, 'POST', editor)).status).toBe(422);
+});
+
+it('republishes the active snapshot without changing a newer unpublished draft', async () => {
+    const id = '/snapshot';
+    expect((await send(id + '/draft', draft, 'PUT')).status).toBe(200);
+    const first = await (await send(id + '/publish', { revision: 1, active_release: null })).json<{ release_id: string }>();
+    expect((await send(id + '/draft', { ...draft, revision: 1, subtitle: '未发布改动' }, 'PUT')).status).toBe(200);
+    const body = { revision: 2, active_release: first.release_id, republish_active: true };
+    expect((await send(id + '/publish', body, 'POST', editor)).status).toBe(403);
+    const result = await send(id + '/publish', body);
+    expect(result.status).toBe(200);
+    const copied = await result.json<{ release_id: string; revision: number }>();
+    expect(copied.revision).toBe(1);
+    expect(copied.release_id).not.toBe(first.release_id);
+    expect(await storyCatalog(env)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'snapshot', release_id: copied.release_id, subtitle: '' }),
+    ]));
+    const saved = await env.DB.prepare('SELECT revision, content_json FROM aita_character_drafts WHERE character_id = ?')
+        .bind('snapshot').first<{ revision: number; content_json: string }>();
+    expect(saved?.revision).toBe(2);
+    expect(JSON.parse(saved!.content_json).subtitle).toBe('未发布改动');
+    expect((await send(id + '/publish', body)).status).toBe(409);
+});

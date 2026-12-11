@@ -202,7 +202,20 @@ async function publishDraft(context: RouteContext) {
     const row = await draftRow(context.env, id);
     if (body.revision !== row.revision) throw new HttpError(409, '请先保存并核对最新草稿。');
     if (body.active_release !== null && typeof body.active_release !== 'string') throw new HttpError(400, '缺少当前发布版本。');
-    const draft = JSON.parse(row.content_json) as DraftContent;
+    if (body.republish_active !== undefined && typeof body.republish_active !== 'boolean') {
+        throw new HttpError(400, '重新发布选项无效。');
+    }
+    let source = row;
+    if (body.republish_active === true) {
+        if (!body.active_release) throw new HttpError(400, '没有可重新发布的版本。');
+        const active = await context.env.DB.prepare(`SELECT r.draft_revision AS revision, r.content_json
+            FROM aita_character_releases r JOIN aita_character_directory d USING (character_id, release_id)
+            WHERE r.character_id = ? AND r.release_id = ?`)
+            .bind(id, body.active_release).first<DraftRow>();
+        if (!active) throw new HttpError(409, '发布目录已更新，请重新核对。');
+        source = active;
+    }
+    const draft = JSON.parse(source.content_json) as DraftContent;
     const validation = inspectDraft(draft);
     if (validation.openings.some(opening => opening.errors.length)) {
         return json({ error: '请修正开场后再发布。', ...validation }, { status: 422 });
@@ -211,16 +224,16 @@ async function publishDraft(context: RouteContext) {
     const [stored] = await context.env.DB.batch([
         context.env.DB.prepare(`INSERT INTO aita_character_releases
             (character_id, release_id, draft_revision, content_json, published_by, published_at)
-            SELECT character_id, ?, revision, content_json, ?, ? FROM aita_character_drafts
+            SELECT character_id, ?, ?, ?, ?, ? FROM aita_character_drafts
             WHERE character_id = ? AND revision = ?
             AND (SELECT release_id FROM aita_character_directory WHERE character_id = ?) IS ?`)
-            .bind(release, context.identity.diagnosticId, Date.now(), id, row.revision, id, body.active_release),
+            .bind(release, source.revision, source.content_json, context.identity.diagnosticId, Date.now(), id, row.revision, id, body.active_release),
         context.env.DB.prepare(`INSERT INTO aita_character_directory (character_id, release_id)
             SELECT character_id, release_id FROM aita_character_releases WHERE character_id = ? AND release_id = ?
             ON CONFLICT(character_id) DO UPDATE SET release_id = excluded.release_id`).bind(id, release),
     ]);
     if (!stored?.meta.changes) throw new HttpError(409, '草稿或发布目录已更新，请重新核对。');
-    return json({ character_id: id, release_id: release, revision: row.revision });
+    return json({ character_id: id, release_id: release, revision: source.revision });
 }
 
 async function restoreRelease(context: RouteContext) {
@@ -248,6 +261,14 @@ async function previewDraft(context: RouteContext) {
     const opening = preview.openings[openingId];
     if (!opening) throw new HttpError(400, '请选择有效开场。');
     const history: StoryMessage[] = [{ role: 'assistant', content: storyNarrative(opening.raw) || opening.raw }];
+    if (body.history !== undefined) {
+        if (!Array.isArray(body.history) || body.history.length > 24) throw new HttpError(422, '试玩历史最多 24 条。');
+        for (const entry of body.history) {
+            const item = object(entry, '试玩历史');
+            if (item.role !== 'user' && item.role !== 'assistant') throw new HttpError(422, '试玩历史角色无效。');
+            history.push({ role: item.role, content: requireString(item.content, '试玩消息', 4000) });
+        }
+    }
     if (input) history.push({ role: 'user', content: input });
     const lore = storyLore(draft.world, history, card);
     const matched = lore.entries.map(entry => ({ index: draft.world.entries.indexOf(entry),
@@ -281,7 +302,16 @@ async function readSystemSettings(env: Env) {
 
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
-    for (const path of ['/aita/characters', '/aita/characters/', '/aita-characters.html']) {
+    for (const path of ['/aita/characters', '/aita/characters/', '/aita-tavernforge.html']) {
+        router.on('GET', path, async context => {
+            allowed(context);
+            const response = await context.env.ASSETS.fetch(new Request(new URL('/aita-tavernforge.html', context.url)));
+            const headers = new Headers(response.headers);
+            headers.set('content-security-policy', "default-src 'self'; script-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+            return new Response(response.body, { status: response.status, headers });
+        });
+    }
+    for (const path of ['/aita/characters/operations', '/aita-characters.html']) {
         router.on('GET', path, context => {
             allowed(context);
             return context.env.ASSETS.fetch(new Request(new URL('/aita-characters.html', context.url)));
