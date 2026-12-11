@@ -359,7 +359,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 24;
+const suggestionPromptVersion = 27;
 const suggestionOutputFormat = '每行格式为【标签】正文。从完整正文摘取关键短语作为标签。说清亲属属于谁。同回合换批时更换行动目的。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
     '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
@@ -380,6 +380,19 @@ function suggestionEvent(suggestion: StorySuggestion, index: number) {
     return { type: 'suggestion', index, ...suggestion };
 }
 
+// Only an explicitly linked chat in this ST instance may supply a description.
+export async function boundStoryPersona(db: D1Database, session: string, owner: string): Promise<string> {
+    const row = await db.prepare(`SELECT d.value AS description FROM aita_story_st_chat link
+        JOIN liveavatar_story_turns story ON story.id=link.session_id AND story.owner=link.owner
+        JOIN chat_index c ON c.id=link.chat_id AND c.scope='character' AND c.tombstoned_at IS NULL
+        JOIN settings s ON s.section='settings' AND s.key='current'
+        JOIN json_each(s.value_json,'$.power_user.persona_descriptions') AS persona
+          ON persona.key=json_extract(c.metadata_json,'$.persona') AND persona.type='object'
+        JOIN json_each(persona.value) AS d ON d.key='description' AND d.type='text'
+        WHERE link.session_id=? AND link.owner=?`).bind(session, owner).first<{description:string}>();
+    return row?.description ?? '';
+}
+
 async function suggestReplies(context: RouteContext) {
     const body = await readJson(context.request, 8192);
     const session = requireString(body.session, 'session', 36);
@@ -391,7 +404,8 @@ async function suggestReplies(context: RouteContext) {
     const owner = context.identity.diagnosticId;
     const playerName = storyPlayerName(body.player_name);
     const settings = await readStorySuggestionSettings(context.env.STORY_CATALOG ?? context.env.DB);
-    const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, settings.version, playerName ?? '']);
+    const persona = body.mode === 'impersonate' ? '' : await boundStoryPersona(context.env.DB, session, owner);
+    const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, settings.version, playerName ?? '', persona]);
     const row = await context.env.DB.prepare(`SELECT story.history_json, story.scene_json, story.character_id, story.release_id,
             COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json, opening.raw AS opening_raw
         FROM liveavatar_story_turns story
@@ -424,26 +438,26 @@ async function suggestReplies(context: RouteContext) {
         '应对眼前风险、给出承诺、让对方提供不同见证、亲自采取补救行动',
     ][batch % 3];
     const opening = withoutStoryOptions(row.opening_raw ?? history.find(m => m.role === 'assistant')?.content ?? '');
-    const playerProfile = storyLore(character.world, history, card).entries.flatMap(entry =>
-        [...(entry.content ?? '').matchAll(/【(?=[^】]*(?:主角|玩家))[^】]*】([^【]*)/gu)].map(m => m[1]!.trim().slice(0, 800))
-    ).filter(Boolean).slice(0, 2);
-    const identity = {
-        玩家在本故事中的身份: playerProfile,
-        玩家称呼: playerName ?? null, 对话角色: card.name,
-        身份依据: '玩家是开场中对话角色面对的人。示例中的玩家台词属于玩家，对话角色的台词不属于玩家。',
-        玩家示例台词: (card.mes_example ?? '').split(/\r?\n/u)
-            .filter(line => /^\s*\{\{user\}\}\s*[:：]/iu.test(line)).slice(0, 3)
-            .map(line => line.replace(/^\s*\{\{user\}\}\s*[:：]\s*/iu, '').slice(0, 240)),
-        本局所选开场: opening, 当前地点: row.scene_json ? JSON.parse(row.scene_json)[0] : null,
-    };
-    // Bind the speaker from player-authored examples and an explicit form of address.
-    // NPC examples and an account display name do not establish the player's role.
-    const self = identity.玩家示例台词.map(line => line.match(/^(朕|寡人|本宫|本王|在下|我)/u)?.[1]).find(Boolean) ?? '我';
-    const address = (card.description ?? '').split(/[。\n]/u)
-        .filter(line => line.includes('{{user}}')).map(line => line.match(/称[“「"]([^”」"]{1,8})[”」"]/u)?.[1]).find(Boolean);
-    // Standalone, read-only player draft. Mirrors ST's chat-completion impersonation
-    // instruction without adding character-reply formatting or committing a turn.
     if (body.mode === 'impersonate') {
+        const playerProfile = storyLore(character.world, history, card).entries.flatMap(entry =>
+            [...(entry.content ?? '').matchAll(/【(?=[^】]*(?:主角|玩家))[^】]*】([^【]*)/gu)].map(m => m[1]!.trim().slice(0, 800))
+        ).filter(Boolean).slice(0, 2);
+        const identity = {
+            玩家在本故事中的身份: playerProfile,
+            玩家称呼: playerName ?? null, 对话角色: card.name,
+            身份依据: '玩家是开场中对话角色面对的人。示例中的玩家台词属于玩家，对话角色的台词不属于玩家。',
+            玩家示例台词: (card.mes_example ?? '').split(/\r?\n/u)
+                .filter(line => /^\s*\{\{user\}\}\s*[:：]/iu.test(line)).slice(0, 3)
+                .map(line => line.replace(/^\s*\{\{user\}\}\s*[:：]\s*/iu, '').slice(0, 240)),
+            本局所选开场: opening, 当前地点: row.scene_json ? JSON.parse(row.scene_json)[0] : null,
+        };
+        // Bind the speaker from player-authored examples and an explicit form of address.
+        // NPC examples and an account display name do not establish the player's role.
+        const self = identity.玩家示例台词.map(line => line.match(/^(朕|寡人|本宫|本王|在下|我)/u)?.[1]).find(Boolean) ?? '我';
+        const address = (card.description ?? '').split(/[。\n]/u)
+            .filter(line => line.includes('{{user}}')).map(line => line.match(/称[“「"]([^”」"]{1,8})[”」"]/u)?.[1]).find(Boolean);
+        // Standalone, read-only player draft. Mirrors ST's chat-completion impersonation
+        // instruction without adding character-reply formatting or committing a turn.
         const role = address ? `在本故事中别人称你为“${address}”。` : '';
         const draft = (await streamCompletion(context, [
             { role: 'system', content: `只用玩家的视角写下一条能直接发送的简短中文回复。参考玩家已说过的话和口吻。不要扮演${card.name}、旁白或系统，不描述对方的动作。自称“${self}”。${role}只输出一条自然的台词或行动，不要标签或解释。` },
@@ -452,7 +466,7 @@ async function suggestReplies(context: RouteContext) {
         if (!draft || draft.length > 500) throw new HttpError(502, '未生成合适的草稿，请重试。');
         return json({draft}, {headers:{'Cache-Control':'no-store'}});
     }
-    const [reference] = storyMessages({ ...card, system_prompt: '' }, character.world, history, '', true, playerName);
+    const [reference] = storyMessages({ ...card, system_prompt: '', mes_example: '' }, character.world, history, '', true, playerName);
     const background = reference?.content ?? '';
     const recent = history.slice(-8).map(m => (m.role === 'user' ? '玩家' : card.name) + '：' + withoutStoryOptions(m.content).slice(0, 800)).join('\n').slice(-2600);
     const normalize = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -463,7 +477,10 @@ async function suggestReplies(context: RouteContext) {
         const x = pairs(a), y = pairs(b);
         return [...x].filter(k => y.has(k)).length / Math.min(x.size, y.size) >= 0.43;
     };
-    const fatherIsCounterpart = identity.玩家示例台词.some(line => /(?:你|您|卿)(?:的)?(?:父亲|爹爹)/u.test(line));
+    const fatherIsCounterpart = opening.includes('家父');
+    // A vocative in the counterpart's own opening identifies the addressee, not a first-person pronoun.
+    const openingSpeech = opening.split(/\r?\n/u).filter(line => line.trimStart().startsWith(card.name)).join('\n');
+    const playerAddress = openingSpeech.match(/[「“](陛下|殿下|师弟|师妹)(?=[，、。？！您你一若批])/u)?.[1];
     const actionKey = (label: string) => normalize(label)
         .replace(/奏折|文件|折子|奏疏|奏章/gu, '文书')
         .replace(/保管|保存|收存|留存|收好|封存/gu, '保留')
@@ -489,21 +506,25 @@ async function suggestReplies(context: RouteContext) {
                         : `${configured}\n只给出 ${missing} 条建议。\n${suggestionOutputFormat}`;
                     const excluded = [...prior, ...drafts.map(d => d.text)];
                     const prefix = [request, `每条都由玩家本人开口或行动。不要扮演${card.name}、旁白或系统，不描述对方的动作、反应或内心。可以直接向对方提问或提出请求，由对方在下一回合回应。每条正文只写一句自然的台词或行动，标签取自同一句，标签之外不加解释。`,
-                        JSON.stringify(identity), '已展示的动作（不要重复其目的）：' + JSON.stringify([...usedLabels]),
+                        JSON.stringify({user: playerName ?? '你', char: card.name, persona, 开场: opening}), '已展示的动作（不要重复其目的）：' + JSON.stringify([...usedLabels]),
                         '【近期对话】', recent,
                     ].join('\n');
+                    const speaker = playerAddress || playerName || '玩家';
                     const messages: StoryMessage[] = [
-                        { role: 'system', content: prefix + '\n【角色与世界书资料】\n' + background.slice(0, Math.max(0, 7000 - prefix.length)) },
-                        { role: 'user', content: [
-                            address ? `你就是被称为“${address}”的人。` : `你是玩家本人。`,
-                            `对面的人是${card.name}。从开场和已发生的对话接下去，不把未选建议当成事实。`,
-                            excluded.length ? '沿用开场事实，换一个新的目标或处理办法；不要模仿前面候选的句式。' : '',
-                            fatherIsCounterpart ? `此处父亲是${card.name}的父亲。对她说“你父亲”，叙述说“${card.name}的父亲”。分清人和他写的物品；被退回的是物品。` : '提及亲属时说清是谁的亲属。',
-                            `本批可从这些方向取材：${directions}。用自然完整的玩家台词或动作。不要先写摘要又复述同一动作。先比较行动要改变什么，仅仅换用同义词不能算新行动。选适合当下剧情的四种不同结果。`,
-                            `现在是你回答${card.name}。写 ${missing} 行，每行是一句可发送的动作或台词。像本人在对话里自然接话，可以直接提问、称呼对方、发出邀请或采取行动。句首自由。每行格式为【标签】正文。先构思一句完整正文，再从原句取2至6字的关键短语作标签，正文保留这段原话。不能写相反方向或替对方行动。不要照抄例句。`,
-
+                        { role: 'system', content: [
+                            prefix,
+                            `你负责起草【${speaker}】接下来可以发出的消息。对话的另一方是【${card.name}】。最后一条来信由${card.name}发给你。`,
+                            `请写 ${missing} 条互相独立的回信，每行【动作标签】正文。标签摘自正文。不得续写来信。句首自由。`,
+                            fatherIsCounterpart ? `奏报由${card.name}的父亲写成。请区分呈报者和收件人。` : '',
+                            `可尝试的不同目标：${directions}。`,
+                            excluded.length ? '不要重复已展示的目标：' + JSON.stringify(excluded) : '',
                         ].filter(Boolean).join('\n') },
-
+                        { role: 'user', content: [
+                            '以下是对话背景资料。' + background.slice(0, Math.max(0, 6500 - prefix.length)),
+                            `【来信人】${card.name}　【收信人】${speaker}`,
+                            history.filter(m => m.role === 'assistant').at(-1)?.content || opening,
+                            `你是玩家本人。请从收信人${speaker}一方给${card.name}回话。仅输出可选回信。`,
+                        ].join('\n') },
                     ];
                     let cursor = 0;
                     let rejectedFormat = 0;
@@ -525,7 +546,7 @@ async function suggestReplies(context: RouteContext) {
                             const tagged = /^(?:【([^【】]{1,16})】|\[([^\[\]]{1,16})\])[:：\s`*]*(.+)$/u.exec(clean);
                             const embedded = /^([^【]*)【([^【】]{2,32})】(.*)$/u.exec(clean);
                             const body = embedded && (embedded[1]?.trim() || /^[，。！？：、？]/u.test(embedded[3] || '')) ? embedded.slice(1).join('')
-                                : tagged?.[3]?.trim() ?? (clean.startsWith(self) ? clean : match?.at(-1)?.trim());
+                                : tagged?.[3]?.trim() ?? match?.at(-1)?.trim();
                             if (!body) { rejectedFormat++; continue; }
                             const draft = body.trim();
                             const proposed = (embedded?.[2] ?? tagged?.[1] ?? tagged?.[2])?.trim();
@@ -534,7 +555,7 @@ async function suggestReplies(context: RouteContext) {
                             const action = draft.replace(/^(?:朕|寡人|本宫|本王|在下|我)(?:决定|打算)?/u, '').split(/[，。？！、：“”]/u)[0]?.trim();
                             const label = proposed && draft.includes(proposed) ? proposed
                                 : action && action.length <= 10 ? action : undefined;
-                            if (!label || usedLabels.has(actionKey(label)) || /[【】]/u.test(draft) || (fatherIsCounterpart && /(?:朕的?|我的?|孤的?|本人的?)(?:父亲|爹爹)|(?<!你|您|卿|的)(?:父亲|爹爹)|(?:父亲|爹爹)(?:为何|为什么)?被退回|家父|我爹/u.test(draft))
+                            if ((playerAddress && draft.includes(playerAddress)) || !label || usedLabels.has(actionKey(label)) || /[【】]/u.test(draft) || (fatherIsCounterpart && /(?:朕的?|我的?|孤的?|本人的?)(?:父亲|爹爹)|(?<!你|您|卿|的)(?:父亲|爹爹)|(?:父亲|爹爹)(?:为何|为什么)?被退回|家父|我爹/u.test(draft))
                                 || draft.length > 220 || [...seen].some(previous => resembles(previous, normalize(draft)))) {
                                 rejectedDraft++;
                                 continue;

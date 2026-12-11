@@ -11,6 +11,8 @@ import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
+import { boundStoryPersona } from '../../src/worker/routes/story';
+import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
 import suggestionSchema from '../../migrations/0007_aita_story_suggestions.sql?raw';
 import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
 
@@ -73,7 +75,7 @@ it('uses the stored status only when continuing a story without a valid update',
 });
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema], ['0008_aita_story_st_chat.sql', linkSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await publishFixture('suqingyi', { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。' },
@@ -420,4 +422,16 @@ it('keeps fresh product stories scoped to their verified accounts', async () => 
     expect((await call('say', { session: freshStory.session, text: '继续。' }, accountB)).status).toBe(404);
     const fresh = await (await call('start', {}, accountB)).json<{ session: string }>();
     expect((await call('resume', { session: fresh.session }, accountA)).status).toBe(404);
+});
+
+it('reads only the description locked to this story and account', async () => {
+    await env.DB.prepare("INSERT INTO liveavatar_story_turns(id,owner,history_json,options_json,shown_json,expires_at) VALUES('p-session','owner','[]','[]','[]',0)").run();
+    await env.DB.prepare("INSERT INTO chat_index(id,scope,owner_id,name,metadata_json,created_at,updated_at) VALUES('p-chat','character','card','qa',?,0,0)").bind(JSON.stringify({persona:'user.png'})).run();
+    await env.DB.prepare("INSERT OR REPLACE INTO settings(section,key,value_json,etag,created_at,updated_at) VALUES('settings','current',?,'qa',0,0)").bind(JSON.stringify({power_user:{persona_descriptions:{'user.png':{description:'本局描述'}}}})).run();
+    expect(await boundStoryPersona(env.DB,'p-session','owner')).toBe('');
+    await env.DB.prepare("INSERT INTO aita_story_st_chat VALUES('p-session','owner','p-chat')").run();
+    expect(await boundStoryPersona(env.DB,'p-session','owner')).toBe('本局描述');
+    expect(await boundStoryPersona(env.DB,'p-session','other')).toBe('');
+    await env.DB.prepare("UPDATE chat_index SET metadata_json='{}' WHERE id='p-chat'").run();
+    expect(await boundStoryPersona(env.DB,'p-session','owner')).toBe('');
 });
