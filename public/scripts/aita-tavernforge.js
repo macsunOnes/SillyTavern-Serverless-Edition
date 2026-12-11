@@ -884,7 +884,11 @@ async function sendChatMessage(char, text) {
         triggeredLore: [],
         timestamp: Date.now(),
     };
-    if (replyContent.audio) playtestAudio.set(charNode.id, URL.createObjectURL(replyContent.audio));
+    if (replyContent.voiceSegments?.length) {
+        playtestAudio.set(charNode.id, replyContent.voiceSegments.map(segment => ({
+            blocks: segment.blocks, url: segment.audio ? URL.createObjectURL(segment.audio) : null,
+        })));
+    }
     else if (branch.publishedSession) charNode.audioUnavailable = true;
     branch.nodes.push(charNode);
     tree.activeNodeId = charNode.id;
@@ -979,6 +983,57 @@ function storyPreviewBlocks(turn, avatar, characterName) {
     return html;
 }
 
+function renderVoiceSegments(segments, avatar, characterName) {
+    return segments.map(({ blocks, url }) => {
+        const transcript = storyPreviewBlocks({ blocks }, avatar, characterName);
+        if (!url) return transcript + '<p class="story-preview-narration">这段语音未生成</p>';
+        return `<div class="story-voice-segment">
+            <div class="story-preview-line">${avatar}
+                <button type="button" class="story-voice-play" aria-label="播放语音" aria-pressed="false">
+                    <span class="story-voice-waves" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                    <span class="story-voice-duration" aria-label="语音时长">…</span>
+                </button>
+                <button type="button" class="story-voice-transcribe" aria-expanded="false">转文字</button>
+            </div>
+            <audio preload="metadata" src="${url}"></audio>
+            <div class="story-voice-transcript" hidden>${transcript}</div>
+        </div>`;
+    }).join('');
+}
+
+function bindPlaytestVoice(aside) {
+    for (const row of aside.querySelectorAll('.story-voice-segment')) {
+        const audio = row.querySelector('audio');
+        const play = row.querySelector('.story-voice-play');
+        const transcribe = row.querySelector('.story-voice-transcribe');
+        const transcript = row.querySelector('.story-voice-transcript');
+        const duration = row.querySelector('.story-voice-duration');
+        audio.onloadedmetadata = () => {
+            if (Number.isFinite(audio.duration)) duration.textContent = Math.ceil(audio.duration) + '″';
+        };
+        const sync = () => {
+            play.setAttribute('aria-pressed', String(!audio.paused));
+            play.setAttribute('aria-label', audio.paused ? '播放语音' : '暂停语音');
+        };
+        audio.onplay = audio.onpause = audio.onended = sync;
+        play.onclick = () => {
+            if (!audio.paused) {
+                audio.pause();
+                return;
+            }
+            for (const other of aside.querySelectorAll('.story-voice-segment audio')) {
+                if (other !== audio) other.pause();
+            }
+            void audio.play().catch(() => showToast('语音播放失败，请重试。', 'error'));
+        };
+        transcribe.onclick = () => {
+            transcript.hidden = !transcript.hidden;
+            transcribe.setAttribute('aria-expanded', String(!transcript.hidden));
+            transcribe.textContent = transcript.hidden ? '转文字' : '收起文字';
+        };
+    }
+}
+
 function renderRightSidebar() {
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
@@ -1017,6 +1072,7 @@ function renderRightSidebar() {
     const opening = visibleNodes[0];
     const latestStoryTurn = visibleNodes.findLast(node => node.storyTurn)?.storyTurn;
 
+    aside.querySelectorAll('.story-voice-segment audio').forEach(audio => audio.pause());
     aside.innerHTML = `
         <!-- Left-Edge Width Drag Handle -->
         <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
@@ -1059,9 +1115,10 @@ function renderRightSidebar() {
         const isUser = node.role === 'user';
         if (appPreview) {
             if (isUser) return `<div class="story-preview-user">${escapeHtml(node.content)}</div>`;
+            const segments = playtestAudio.get(node.id);
+            if (segments) return renderVoiceSegments(segments, avatarHtml, char.data.name);
             if (node.storyTurn) return storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name) +
-                (playtestAudio.has(node.id) ? `<audio class="story-preview-audio" controls preload="metadata" src="${playtestAudio.get(node.id)}"></audio>`
-                    : node.audioUnavailable ? '<p class="story-preview-narration">本轮语音生成失败</p>' : '');
+                (node.audioUnavailable ? '<p class="story-preview-narration">本轮语音生成失败</p>' : '');
             if (node === opening) return '<div data-story-preview-opening class="story-preview-narration">正在加载开场…</div>';
         }
         return `
@@ -1148,6 +1205,7 @@ function renderRightSidebar() {
 
     // Auto-scroll phone chat to bottom
     const chatScroll = document.getElementById('phone-chat-scroll');
+    bindPlaytestVoice(aside);
     if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
 
     // Wire phone chat events
@@ -1204,6 +1262,14 @@ function renderRightSidebar() {
     if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
 
     document.getElementById('btn-phone-reset-chat').addEventListener('click', () => {
+        for (const branch of Object.values(tree.branches)) {
+            for (const node of branch.nodes) {
+                for (const segment of playtestAudio.get(node.id) ?? []) {
+                    if (segment.url) URL.revokeObjectURL(segment.url);
+                }
+                playtestAudio.delete(node.id);
+            }
+        }
         delete state.chatTrees[char._id];
         ensureCharChatTree(char);
         saveState();
