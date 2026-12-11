@@ -160,5 +160,8 @@ header a { color: var(--accent-ink); }
 .qwen-sampling-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
 .qwen-sampling-field { border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
 #system-prompts .qwen-sampling-field label { margin: 0 0 6px; }
-.qwen-sampling-field input[type="range"] { padding-inline: 0; accent-color: var(--accent); }
+.qwen-sampling-controls { display: grid; grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr); align-items: center; gap: 8px; }
+.qwen-sampling-controls input { width: 100%; }
+.qwen-sampling-controls input[type="number"] { font-variant-numeric: tabular-nums; }
+.qwen-sampling-controls input[type="range"] { padding-inline: 0; accent-color: var(--accent); }
 .qwen-sampling-field .field-note { margin: 4px 0 0; }

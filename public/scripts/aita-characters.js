@@ -585,10 +585,22 @@ $('editor').addEventListener('input', event => {
 const qwenSamplingInputs = Array.from(document.querySelectorAll('[data-qwen-field]'), group => {
     const number = group.querySelector('input[type="number"]');
     const slider = group.querySelector('input[type="range"]');
-    const syncSlider = () => { slider.value = number.value === '' ? slider.defaultValue : number.value; };
-    number.addEventListener('input', syncSlider);
-    slider.addEventListener('input', () => { number.value = slider.value; });
-    return { field: group.dataset.qwenField, number, slider, syncSlider };
+    const reference = group.querySelector('.qwen-sampling-reference');
+    const noteId = number.getAttribute('aria-describedby');
+    const syncControls = () => {
+        const inherited = number.value === '' && !number.validity.badInput;
+        if (!number.validity.badInput) slider.value = inherited ? slider.defaultValue : number.value;
+        reference.hidden = !inherited;
+        number.setAttribute('aria-describedby', inherited ? `${reference.id} ${noteId}` : noteId);
+    };
+    number.placeholder = slider.defaultValue;
+    number.addEventListener('input', syncControls);
+    slider.addEventListener('input', () => {
+        number.value = slider.value;
+        syncControls();
+    });
+    syncControls();
+    return { field: group.dataset.qwenField, number, slider, syncControls };
 });
 
 async function editChoicesSettings(save = false) {
@@ -606,9 +618,9 @@ async function editChoicesSettings(save = false) {
         $('story-model').textContent = choicesSettings.model || '未配置';
         field.value = choicesSettings.prompt;
         $('qwen-prompt').value = choicesSettings.qwenPrompt;
-        for (const { field, number, syncSlider } of qwenSamplingInputs) {
+        for (const { field, number, syncControls } of qwenSamplingInputs) {
             number.value = choicesSettings[field] ?? '';
-            syncSlider();
+            syncControls();
         }
         $('persona-prompt').value = choicesSettings.personaPrompt;
         status.textContent = save ? '已保存' : '';

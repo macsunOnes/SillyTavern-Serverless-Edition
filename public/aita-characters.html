@@ -180,30 +180,42 @@
                 <p>当前剧情模型 <strong id="story-model">读取中…</strong></p>
                 <label>Qwen 系统提示词<textarea id="qwen-prompt" rows="4" maxlength="4000" placeholder="留空时沿用当前请求的系统消息" disabled></textarea></label>
                 <h3>Qwen 模型采样</h3>
-                <p class="field-note">留空沿用当前剧情请求的参数。温度未设时继承角色预设，预设也未设时使用 0.4。滑块初始位置参考 Space。</p>
+                <p class="field-note">留空沿用当前剧情请求的参数。温度未设时继承角色预设，预设也未设时使用 0.4。继承时，灰色数字仅表示 Space 的滑块参考值。</p>
                 <div class="qwen-sampling-grid">
                     <div class="qwen-sampling-field" data-qwen-field="temperature">
                         <label for="qwen-temperature">温度 <code>temperature</code></label>
-                        <input id="qwen-temperature" type="number" min="0" max="2" step="any" placeholder="继承" aria-describedby="qwen-temperature-note" disabled>
-                        <input type="range" min="0" max="2" step="0.01" value="0.8" aria-label="调整温度" aria-describedby="qwen-temperature-note" disabled>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-temperature" type="number" min="0" max="2" step="any" aria-describedby="qwen-temperature-note" disabled>
+                            <input type="range" min="0" max="2" step="0.01" value="0.8" aria-label="调整温度" aria-describedby="qwen-temperature-note" disabled>
+                        </div>
+                        <p id="qwen-temperature-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
                         <p id="qwen-temperature-note" class="field-note">控制输出的随机程度。较低时更稳定。Space 的 0 表示每步选择概率最高的词。</p>
                     </div>
                     <div class="qwen-sampling-field" data-qwen-field="top_p">
                         <label for="qwen-top-p">累计概率 <code>top_p</code></label>
-                        <input id="qwen-top-p" type="number" min="0.01" max="1" step="any" placeholder="继承" aria-describedby="qwen-top-p-note" disabled>
-                        <input type="range" min="0.01" max="1" step="0.01" value="0.9" aria-label="调整累计概率" aria-describedby="qwen-top-p-note" disabled>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-top-p" type="number" min="0.01" max="1" step="any" aria-describedby="qwen-top-p-note" disabled>
+                            <input type="range" min="0.01" max="1" step="0.01" value="0.9" aria-label="调整累计概率" aria-describedby="qwen-top-p-note" disabled>
+                        </div>
+                        <p id="qwen-top-p-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
                         <p id="qwen-top-p-note" class="field-note">按概率从高到低保留候选，直到累计概率达到设定值。值越小，候选越少。</p>
                     </div>
                     <div class="qwen-sampling-field" data-qwen-field="top_k">
                         <label for="qwen-top-k">候选数量 <code>top_k</code></label>
-                        <input id="qwen-top-k" type="number" min="1" max="200" step="1" placeholder="继承" aria-describedby="qwen-top-k-note" disabled>
-                        <input type="range" min="1" max="200" step="1" value="20" aria-label="调整候选数量" aria-describedby="qwen-top-k-note" disabled>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-top-k" type="number" min="1" max="200" step="1" aria-describedby="qwen-top-k-note" disabled>
+                            <input type="range" min="1" max="200" step="1" value="20" aria-label="调整候选数量" aria-describedby="qwen-top-k-note" disabled>
+                        </div>
+                        <p id="qwen-top-k-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
                         <p id="qwen-top-k-note" class="field-note">每一步最多从概率最高的 K 个候选中选取。</p>
                     </div>
                     <div class="qwen-sampling-field" data-qwen-field="repetition_penalty">
                         <label for="qwen-repetition-penalty">重复惩罚 <code>repetition_penalty</code></label>
-                        <input id="qwen-repetition-penalty" type="number" min="1" max="2" step="any" placeholder="继承" aria-describedby="qwen-repetition-penalty-note" disabled>
-                        <input type="range" min="1" max="2" step="0.01" value="1.1" aria-label="调整重复惩罚" aria-describedby="qwen-repetition-penalty-note" disabled>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-repetition-penalty" type="number" min="1" max="2" step="any" aria-describedby="qwen-repetition-penalty-note" disabled>
+                            <input type="range" min="1" max="2" step="0.01" value="1.1" aria-label="调整重复惩罚" aria-describedby="qwen-repetition-penalty-note" disabled>
+                        </div>
+                        <p id="qwen-repetition-penalty-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
                         <p id="qwen-repetition-penalty-note" class="field-note">1 表示无惩罚。值越大，重复用词的概率通常越低。</p>
                     </div>
                 </div>
