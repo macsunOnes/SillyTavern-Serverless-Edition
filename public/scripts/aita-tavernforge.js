@@ -2396,7 +2396,7 @@ function renderCharSettingsTab(body, char) {
         ${ApiService.canPublish ? `<div class="flex items-center gap-2 flex-wrap">
           <label class="text-xs font-medium">发布历史
             <select id="char-release" class="${field}" ${releases.length ? '' : 'disabled'}>
-              ${releases.map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>修订 ${escapeHtml(String(release.draft_revision))} · ${escapeHtml(new Date(release.published_at).toLocaleString())}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚无发布记录</option>'}
+              ${releases.map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>v${escapeHtml(String(release.version))} · ${escapeHtml(new Date(release.published_at).toLocaleString())}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚无发布记录</option>'}
             </select>
           </label>
           <button id="char-restore" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400 disabled:opacity-50" ${releases.length ? '' : 'disabled'}>恢复所选版本</button>
@@ -2640,9 +2640,13 @@ function renderCharSettingsTab(body, char) {
             preview.disabled = false;
         }
     };
-    const restore = body.querySelector('#char-restore');
+    bindReleaseSwitch(body, char, '#char-release', '#char-restore');
+}
+
+function bindReleaseSwitch(body, char, selectSelector, buttonSelector) {
+    const restore = body.querySelector(buttonSelector);
     if (restore) restore.onclick = async () => {
-        const release = body.querySelector('#char-release').value;
+        const release = body.querySelector(selectSelector).value;
         if (!release || release === char._aita.active_release || studioActionRunning || !window.confirm('恢复所选发布版本到 App 角色目录？')) return;
         studioActionRunning = true;
         restore.disabled = true;
@@ -2670,7 +2674,12 @@ function renderCharBasicTab(body, char) {
             </div>
             <div class="space-y-1.5">
               <label for="f-char-version" class="text-xs font-semibold text-slate-700 dark:text-slate-200">版本号 (character_version)</label>
-              <input id="f-char-version" type="text" value="${escapeHtml(d.character_version)}" placeholder="1.0.0" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none" />
+              ${ApiService.isOfficial ? `<input id="f-char-version" type="text" value="${escapeHtml(d.character_version)}" placeholder="1.0.0" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none" />` : `<div class="flex flex-wrap items-center gap-2">
+                <select id="f-char-version" class="min-w-0 flex-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm" ${char._aita?.releases?.length ? '' : 'disabled'}>
+                  ${(char._aita?.releases ?? []).map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>v${escapeHtml(String(release.version))}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚未发布</option>'}
+                </select>
+                ${ApiService.canPublish && char._aita?.releases?.length ? '<button id="f-switch-release" type="button" class="text-xs text-indigo-600 dark:text-indigo-400">切换发布版本</button>' : ''}
+              </div>`}
             </div>
           </div>
 
@@ -2711,7 +2720,8 @@ function renderCharBasicTab(body, char) {
     };
 
     bindField('f-char-name', 'name');
-    bindField('f-char-version', 'character_version');
+    if (ApiService.isOfficial) bindField('f-char-version', 'character_version');
+    else bindReleaseSwitch(body, char, '#f-char-version', '#f-switch-release');
     bindField('f-char-desc', 'description');
     bindField('f-char-pers', 'personality');
     bindField('f-char-scen', 'scenario');

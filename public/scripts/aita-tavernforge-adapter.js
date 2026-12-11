@@ -297,7 +297,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
-                    ...draftPayload(char), opening_id: String(openingId), input, history, run: true, stream: true, voice,
+                    ...draftPayload(char), opening_id: String(openingId), input, history, run: true, stream: true, voice_reply: voice,
                     ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
                 }),
             });
