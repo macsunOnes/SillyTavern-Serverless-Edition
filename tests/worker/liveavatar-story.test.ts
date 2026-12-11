@@ -276,7 +276,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     expect(messages[0].content).toContain('新竹');
     expect(messages[0].content).toContain('进来吧');
     expect(messages[0].content).not.toContain('我先问候。');
-    expect(messages[1].content).toContain('替玩家本人回复');
+    expect(messages[1].content).toContain('你是玩家本人');
     delta('无法解析的说明。\n`【探听动静】我在门边停下，');
     delta('问她刚才听到了什么。`\n');
     expect(await reader.read()).toMatchObject({
@@ -318,7 +318,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     const refreshed = await send('suggestions', { session, player_name: '新竹', previous: ['刷新'] });
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(modelCalls + 1));
     expect(run.mock.calls.at(-1)?.[1].messages[0].content).toContain('我决定先去井边看看。');
-    delta('【甲】新行动一\n【乙】新行动二\n【丙】新行动三\n【丁】新行动四\n');
+    delta('`【甲】` 新行动一\n[乙] 新行动二\n**【丙】** 新行动三\n【丁】新行动四\n');
     upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
     upstream.close();
     expect(await refreshed.response.text()).toContain('"done"');

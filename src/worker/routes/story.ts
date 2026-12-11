@@ -359,7 +359,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 17;
+const suggestionPromptVersion = 19;
 const suggestionOutputFormat = '每行用反引号包住「【简短动作标签】一句可直接发送的建议」。标签以 2 到 6 个字为宜。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
     '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
@@ -428,6 +428,11 @@ async function suggestReplies(context: RouteContext) {
             .map(line => line.replace(/^\s*\{\{user\}\}\s*[:：]\s*/iu, '').slice(0, 240)),
         本局所选开场: opening, 当前地点: row.scene_json ? JSON.parse(row.scene_json)[0] : null,
     };
+    // Bind the speaker from player-authored examples and an explicit form of address.
+    // NPC examples and an account display name do not establish the player's role.
+    const self = identity.玩家示例台词.map(line => line.match(/^(朕|寡人|本宫|本王|在下|我)/u)?.[1]).find(Boolean) ?? '我';
+    const address = (card.description ?? '').split(/[。\n]/u)
+        .filter(line => line.includes('{{user}}')).map(line => line.match(/称[“「"]([^”」"]{1,8})[”」"]/u)?.[1]).find(Boolean);
     const [reference] = storyMessages({ ...card, system_prompt: '' }, character.world, history, '', true, playerName);
     const background = reference?.content ?? '';
     const recent = history.slice(-8).map(m => (m.role === 'user' ? '玩家' : card.name) + '：' + withoutStoryOptions(m.content).slice(0, 800)).join('\n').slice(-2600);
@@ -457,7 +462,13 @@ async function suggestReplies(context: RouteContext) {
                     ].join('\n');
                     const messages: StoryMessage[] = [
                         { role: 'system', content: prefix + '\n【角色与世界书资料】\n' + background.slice(0, Math.max(0, 7000 - prefix.length)) },
-                        { role: 'user', content: `替玩家本人回复${card.name}。玩家在本局的身份：${playerProfile.join(' ').slice(0, 220) || '开场中被对方称呼的人'}。只输出 ${missing} 行第一人称可直接发送的正文和标签。` },
+                        { role: 'user', content: [
+                            address ? `你就是被称为“${address}”的人，自称“${self}”。` : `你是玩家本人，自称“${self}”。`,
+                            `对面的人是${card.name}。从开场和已发生的对话接下去，不把未选建议当成事实。`,
+                            excluded.length ? '刚展示过的行动：' + JSON.stringify(excluded) + '。这次换不同的决定、问题或具体行动。' : '',
+                            `现在是你回答${card.name}。请写 ${missing} 行，每行严格使用【两至六字的具体行动标签】正文，整行用反引号包住。正文直接写你的一句话或一个主动动作，用“${self}”起句。不要写说话说明。`,
+                        ].filter(Boolean).join('\n') },
+
                     ];
                     let cursor = 0;
                     let rejectedFormat = 0;
@@ -475,8 +486,9 @@ async function suggestReplies(context: RouteContext) {
                                 ?? /^[`"](.+)[`"]$/u.exec(candidate)
                                 ?? /^(?:[-*•]\s+|\d{1,2}[.)、．]\s*)(.+)$/u.exec(candidate);
                             const content = (match?.at(-1) ?? candidate).trim();
-                            const tagged = /^【([^【】]{1,16})】\s*(.+)$/u.exec(content);
-                            const draft = tagged?.[2]?.trim() ?? match?.at(-1)?.trim();
+                            const clean = content.replace(/^[\s`*]+|[\s`*]+$/gu, '');
+                            const tagged = /^(?:【([^【】]{1,16})】|\[([^\[\]]{1,16})\])[:：\s`*]*(.+)$/u.exec(clean);
+                            const draft = tagged?.[3]?.trim() ?? (clean.startsWith(self) ? clean : match?.at(-1)?.trim());
                             if (!draft) {
                                 rejectedFormat++;
                                 continue;
@@ -486,7 +498,7 @@ async function suggestReplies(context: RouteContext) {
                                 continue;
                             }
                             seen.add(normalize(draft));
-                            const suggestion = { label: tagged?.[1]?.trim() || `建议 ${drafts.length + 1}`, text: draft };
+                            const suggestion = { label: (tagged?.[1] ?? tagged?.[2])?.trim() || `建议 ${drafts.length + 1}`, text: draft };
                             drafts.push(suggestion);
                             emit(suggestionEvent(suggestion, drafts.length - 1));
                             if (drafts.length >= 4) break;
