@@ -908,7 +908,10 @@ async function sendChatMessage(char, text) {
         renderRightSidebar();
         if (getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
             const input = document.getElementById('phone-chat-input');
-            if (input) input.value = text;
+            if (input) {
+                input.value = text;
+                fitPlaytestComposer(input);
+            }
         }
         showToast(err.message, 'error');
         return;
@@ -1187,6 +1190,7 @@ function bindPublishedComposer(aside, char, branch, input) {
             const text = await ApiService.publishedPlayerDraft(branch.publishedSession, state.userName);
             if (input.isConnected && !input.value.trim()) {
                 input.value = text;
+                fitPlaytestComposer(input);
                 aside.querySelector('#phone-keyboard-mode')?.click();
                 input.focus();
             }
@@ -1196,6 +1200,12 @@ function bindPublishedComposer(aside, char, branch, input) {
             draft.disabled = false;
         }
     };
+}
+
+function fitPlaytestComposer(input) {
+    if (input.hidden || CSS.supports('field-sizing', 'content')) return;
+    input.style.height = 'auto';
+    input.style.height = input.scrollHeight + 'px';
 }
 
 function bindPlaytestInput(aside, branch, input, sendButton) {
@@ -1221,7 +1231,10 @@ function bindPlaytestInput(aside, branch, input, sendButton) {
         }
         playtestInputMode = input.hidden ? 'keyboard' : 'voice';
         showMode();
-        if (!input.hidden) input.focus();
+        if (!input.hidden) {
+            fitPlaytestComposer(input);
+            input.focus();
+        }
     };
     function stop(cancel = false) {
         const capture = recording;
@@ -1266,6 +1279,7 @@ function bindPlaytestInput(aside, branch, input, sendButton) {
                 input.value = [input.value, text].filter(Boolean).join(' ');
                 playtestInputMode = 'keyboard';
                 showMode();
+                fitPlaytestComposer(input);
                 input.focus();
             }
         } catch (error) {
@@ -1612,6 +1626,8 @@ function renderRightSidebar() {
     const sendBtn = document.getElementById('btn-phone-send');
     bindPlaytestInput(aside, branch, inputEl, sendBtn);
     bindPublishedComposer(aside, char, branch, inputEl);
+    fitPlaytestComposer(inputEl);
+    inputEl.addEventListener('input', () => fitPlaytestComposer(inputEl));
     const doSend = () => {
         const val = inputEl.value;
         if (!val.trim()) return;
