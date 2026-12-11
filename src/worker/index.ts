@@ -69,8 +69,19 @@ export default {
         let origin: string | undefined;
         try {
             if (url.pathname.startsWith('/v1/story/')) {
-                const account = await requireAitaStoryAccount(request, env);
-                const identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
+                const studio = url.origin === env.AITA_WORKBENCH_ORIGIN;
+                const studioRead = request.method === 'GET' && /^\/v1\/story\/portrait\/[^/]+\/[^/]+$/u.test(url.pathname);
+                const studioPost = request.method === 'POST' &&
+                    ['/v1/story/characters', '/v1/story/start', '/v1/story/say'].includes(url.pathname);
+                let identity;
+                if (studio) {
+                    await studioResponse(request, url, env);
+                    if (!studioRead && !studioPost) throw new HttpError(404, 'Not found');
+                    identity = await requireStudioIdentity(request, env);
+                } else {
+                    const account = await requireAitaStoryAccount(request, env);
+                    identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
+                }
                 const storyEnv = {
                     ...env,
                     DB: env.AITA_STORY_DATA ?? env.DB,

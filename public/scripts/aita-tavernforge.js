@@ -819,6 +819,7 @@ function getCombinedLorebookForChar(char) {
 }
 
 const activeReplies = new Set();
+const playtestAudio = new Map();
 
 async function sendChatMessage(char, text) {
     const tree = ensureCharChatTree(char);
@@ -850,7 +851,9 @@ async function sendChatMessage(char, text) {
     // Run Worldbook Trigger Engine on recent messages
     let replyContent = '';
     try {
-        replyContent = await ApiService.generateReply({
+        replyContent = branch.publishedSession
+            ? await ApiService.generatePublishedReply(branch.publishedSession, userNode.content)
+            : await ApiService.generateReply({
             char,
             branch,
             openingId: branch.openingId ?? 0,
@@ -881,6 +884,8 @@ async function sendChatMessage(char, text) {
         triggeredLore: [],
         timestamp: Date.now(),
     };
+    if (replyContent.audio) playtestAudio.set(charNode.id, URL.createObjectURL(replyContent.audio));
+    else if (branch.publishedSession) charNode.audioUnavailable = true;
     branch.nodes.push(charNode);
     tree.activeNodeId = charNode.id;
     saveState();
@@ -1008,6 +1013,7 @@ function renderRightSidebar() {
         : `<div class="w-8 h-8 rounded-full bg-indigo-500 text-white flex items-center justify-center text-xs font-bold shrink-0">${escapeHtml((char.data.name || '?').slice(0, 1))}</div>`;
 
     const appPreview = !ApiService.isOfficial;
+    const previewBackground = char._aita?.preview_background_path;
     const opening = visibleNodes[0];
     const latestStoryTurn = visibleNodes.findLast(node => node.storyTurn)?.storyTurn;
 
@@ -1018,9 +1024,9 @@ function renderRightSidebar() {
         </div>
 
         <!-- Top Zone: Full-Width Adaptive Chat Panel -->
-        <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden">
+        <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden ${appPreview ? 'story-preview-viewport' : ''}">
           <div class="w-full h-full flex flex-col overflow-hidden ${appPreview ? 'story-preview' : ''}">
-            ${appPreview && char._avatar ? `<img class="story-preview-cover" src="${escapeHtml(char._avatar)}" alt="" aria-hidden="true">` : ''}
+            ${appPreview && previewBackground ? `<img class="story-preview-cover" src="${escapeHtml(previewBackground)}" alt="" aria-hidden="true">` : ''}
             <!-- Chat Header -->
             <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -1031,7 +1037,7 @@ function renderRightSidebar() {
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0">
-                ${allGreetings.length > 1 ? `
+                ${allGreetings.length > 1 && !branch.publishedSession ? `
                   <button id="btn-phone-swipe-prev" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-left" class="w-3.5 h-3.5"></i></button>
                   <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">${gIdx + 1}/${allGreetings.length}</span>
                   <button id="btn-phone-swipe-next" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
@@ -1048,11 +1054,14 @@ function renderRightSidebar() {
             ${appPreview ? `<div class="story-preview-status" aria-label="剧情状态">${storyPreviewStatus(latestStoryTurn)}</div>` : ''}
             <!-- Phone Chat Messages -->
             <div id="phone-chat-scroll" class="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-50 dark:bg-slate-950/80 text-xs">
+              <div class="${appPreview ? 'story-preview-messages' : 'space-y-3'}">
               ${visibleNodes.map(node => {
         const isUser = node.role === 'user';
         if (appPreview) {
             if (isUser) return `<div class="story-preview-user">${escapeHtml(node.content)}</div>`;
-            if (node.storyTurn) return storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name);
+            if (node.storyTurn) return storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name) +
+                (playtestAudio.has(node.id) ? `<audio class="story-preview-audio" controls preload="metadata" src="${playtestAudio.get(node.id)}"></audio>`
+                    : node.audioUnavailable ? '<p class="story-preview-narration">本轮语音生成失败</p>' : '');
             if (node === opening) return '<div data-story-preview-opening class="story-preview-narration">正在加载开场…</div>';
         }
         return `
@@ -1068,8 +1077,12 @@ function renderRightSidebar() {
                   </div>
                 `;
     }).join('')}
+              </div>
             </div>
 
+            ${appPreview && char._aita?.active_release ? `<div class="story-preview-controls">
+              <button id="btn-published-voice" type="button">发布版语音试玩</button>
+            </div>` : ''}
             <!-- Phone Input Bar -->
             <div class="p-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-end gap-1.5 shrink-0">
               <textarea id="phone-chat-input" rows="1" placeholder="以「${escapeHtml(state.userName || '你')}」身份发送消息..." class="flex-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs resize-none max-h-24 focus:outline-none focus:ring-1 focus:ring-indigo-500"></textarea>
@@ -1153,6 +1166,28 @@ function renderRightSidebar() {
             doSend();
         }
     });
+
+    const publishedVoice = aside.querySelector('#btn-published-voice');
+    if (publishedVoice) publishedVoice.onclick = async () => {
+        publishedVoice.disabled = true;
+        try {
+            const opened = await ApiService.startPublishedStory(char, branch.openingId ?? 0, state.userName);
+            const id = uidGen('branch');
+            const openingNode = { id: uidGen('node'), turn: 1, role: 'char',
+                content: opened.turn.blocks.map(block => block.text).join('\n'), storyTurn: opened.turn,
+                triggeredLore: [], timestamp: Date.now() };
+            tree.branches[id] = { id, name: '发布版语音', openingId: branch.openingId ?? 0,
+                publishedSession: opened.session, nodes: [openingNode] };
+            tree.activeBranchId = id;
+            tree.activeNodeId = openingNode.id;
+            saveState();
+            renderRightSidebar();
+        } catch (error) {
+            showToast(error.message, 'error');
+        } finally {
+            publishedVoice.disabled = false;
+        }
+    };
 
     const prevSwipe = document.getElementById('btn-phone-swipe-prev');
     const nextSwipe = document.getElementById('btn-phone-swipe-next');

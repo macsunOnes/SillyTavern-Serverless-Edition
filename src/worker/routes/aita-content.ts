@@ -406,11 +406,17 @@ export function registerAitaContentRoutes(router: Router) {
         allowed(context);
         const id = characterId(context);
         const [row, active, releases] = await Promise.all([
-            draftRow(context.env, id), activeRelease(context.env, id),
+            draftRow(context.env, id),
+            context.env.DB.prepare(`SELECT r.release_id, json_extract(r.content_json, '$.cover') AS cover
+                FROM aita_character_directory d JOIN aita_character_releases r USING (character_id, release_id)
+                WHERE d.character_id = ?`).bind(id).first<{ release_id: string; cover: string | null }>(),
             context.env.DB.prepare(`SELECT release_id, draft_revision, published_at FROM aita_character_releases
                 WHERE character_id = ? ORDER BY published_at DESC`).bind(id).all(),
         ]);
-        return json({ revision: row.revision, draft: JSON.parse(row.content_json), active_release: active, releases: releases.results });
+        const draft = JSON.parse(row.content_json) as DraftContent;
+        const cover = active ? active.cover : draft.cover;
+        return json({ revision: row.revision, draft, active_release: active?.release_id ?? null, releases: releases.results,
+            ...(cover && { preview_background_path: root + '/cover/' + cover }) });
     });
     router.on('PUT', root + '/:id/draft', saveDraft);
     router.on('POST', root + '/:id/publish', publishDraft);
