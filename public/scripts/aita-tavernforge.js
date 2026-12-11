@@ -37,6 +37,7 @@ window.addEventListener('beforeunload', event => {
 
 function saveState() {
     try { localStorage.setItem('aita-studio-theme', state.theme); } catch { /* Optional preference. */ }
+    if (!ApiService.isOfficial && state.mode === 'characters') scheduleCharacterSave(getSelectedCharacter());
 }
 
 const apiFactory = location.pathname === '/tavernforge_sillytavern.html' ? createSillyTavernApiAdapter : createAitaTavernForgeAdapter;
@@ -1799,6 +1800,83 @@ function renderAll() {
     if (window.lucide) lucide.createIcons();
 }
 
+const characterSaveTimers = new Map();
+const characterSaves = new Map();
+
+function setCharacterSaveStatus(char, message) {
+    if (getSelectedCharacter()?._id !== char._id) return;
+    const status = document.getElementById('studio-draft-status');
+    if (status) status.textContent = message;
+}
+
+function scheduleCharacterSave(char) {
+    if (!char || !char.data.name.trim() || savedRecords.get(char._id) === recordFingerprint(char)) return;
+    clearTimeout(characterSaveTimers.get(char._id));
+    characterSaveTimers.set(char._id, setTimeout(() => {
+        characterSaveTimers.delete(char._id);
+        void flushCharacterSave(char).catch(error => setCharacterSaveStatus(char, error.message));
+    }, 550));
+    setCharacterSaveStatus(char, '待保存');
+}
+
+async function flushCharacterSave(char) {
+    clearTimeout(characterSaveTimers.get(char._id));
+    characterSaveTimers.delete(char._id);
+    await characterSaves.get(char._id);
+    if (characterSaves.has(char._id)) return flushCharacterSave(char);
+    const fingerprint = recordFingerprint(char);
+    if (savedRecords.get(char._id) === fingerprint) return;
+    const operation = (async () => {
+        setCharacterSaveStatus(char, '保存中…');
+        await ApiService.saveCharacter(char);
+        savedRecords.set(char._id, fingerprint);
+        setCharacterSaveStatus(char, '草稿已保存');
+    })();
+    characterSaves.set(char._id, operation);
+    try { await operation; }
+    finally { characterSaves.delete(char._id); }
+}
+
+function bindHeaderName(heading, char) {
+    let editing = false;
+    function edit() {
+        if (editing) return;
+        editing = true;
+        const input = document.createElement('input');
+        input.value = char.data.name;
+        input.className = 'w-48 max-w-full rounded border px-2 py-1 text-sm';
+        input.setAttribute('aria-label', '角色名称');
+        let cancel = false;
+        heading.hidden = true;
+        heading.after(input);
+        input.onkeydown = event => {
+            if (event.key !== 'Escape' && event.key !== 'Enter') return;
+            event.preventDefault();
+            cancel = event.key === 'Escape';
+            input.blur();
+        };
+        input.onblur = () => {
+            const name = input.value.trim();
+            if (!cancel && name && name !== char.data.name) {
+                char.data.name = name;
+                heading.textContent = name;
+                renderSidebar();
+                renderRightSidebar();
+                scheduleCharacterSave(char);
+            }
+            input.remove();
+            heading.hidden = false;
+            editing = false;
+        };
+        input.focus();
+        input.select();
+    }
+    heading.ondblclick = edit;
+    heading.onkeydown = event => {
+        if (event.key === 'Enter') edit();
+    };
+}
+
 let studioActionRunning = false;
 async function runStudioAction(publish) {
     if (studioActionRunning) return;
@@ -1817,8 +1895,10 @@ async function runStudioAction(publish) {
     try {
         if (mode === 'characters' && char) {
             if (savedRecords.get(char._id) !== recordFingerprint(char)) {
-                await ApiService.saveCharacter(char);
-                markSaved(char);
+                if (ApiService.isOfficial) {
+                    await ApiService.saveCharacter(char);
+                    markSaved(char);
+                } else await flushCharacterSave(char);
             }
             if (publish) await ApiService.publishCharacter(char);
         } else if (mode === 'lorebooks' && lore && !publish) {
@@ -2114,7 +2194,7 @@ function renderCharacterEditor(container, char) {
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <h2 id="char-header-name" class="text-lg sm:text-xl font-bold truncate">${escapeHtml(d.name || '未命名角色')}</h2>
+                  <h2 id="char-header-name" class="text-lg sm:text-xl font-bold truncate" ${ApiService.isOfficial ? '' : 'tabindex="0" title="双击编辑角色名称"'}>${escapeHtml(d.name || '未命名角色')}</h2>
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20">V2 Spec</span>
                 </div>
                 <div class="flex items-center gap-3 mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -2126,7 +2206,13 @@ function renderCharacterEditor(container, char) {
             </div>
 
             <div class="flex items-center gap-1.5 flex-wrap">
-              <button id="studio-save" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" ${studioActionRunning ? 'disabled' : ''}>保存角色</button>
+              ${ApiService.isOfficial ? `<button id="studio-save" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" ${studioActionRunning ? 'disabled' : ''}>保存角色</button>` : `
+                <span id="studio-draft-status" class="text-xs text-slate-500" aria-live="polite"></span>
+                <select id="f-char-version" aria-label="发布版本" class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs" ${char._aita?.releases?.length ? '' : 'disabled'}>
+                  ${(char._aita?.releases ?? []).map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>v${escapeHtml(String(release.version))}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚未发布</option>'}
+                </select>
+                ${ApiService.canPublish && char._aita?.releases?.length ? '<button id="f-switch-release" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400">切换发布版本</button>' : ''}
+              `}
               ${ApiService.canPublish ? `<button id="studio-publish" type="button" class="px-2 py-1.5 text-xs bg-indigo-600 text-white rounded-lg disabled:opacity-50" ${studioActionRunning ? 'disabled' : ''}>发布角色</button>` : ''}
               <button id="btn-open-lore-drawer" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 transition-colors" title="随时对照当前角色的世界书条目">
                 <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
@@ -2163,7 +2249,14 @@ function renderCharacterEditor(container, char) {
       `;
 
     const body = document.getElementById('char-tab-body');
-    document.querySelector('#studio-save').onclick = () => runStudioAction(false);
+    const save = container.querySelector('#studio-save');
+    if (save) save.onclick = () => runStudioAction(false);
+    if (!ApiService.isOfficial) {
+        bindHeaderName(container.querySelector('#char-header-name'), char);
+        bindReleaseSwitch(container, char, '#f-char-version', '#f-switch-release');
+        body.addEventListener('input', () => scheduleCharacterSave(char));
+        body.addEventListener('change', () => scheduleCharacterSave(char));
+    }
     const publish = document.querySelector('#studio-publish');
     if (publish) publish.onclick = () => runStudioAction(true);
     if (state.charTab === 'settings' && !ApiService.isOfficial) renderCharSettingsTab(body, char);
@@ -2667,21 +2760,16 @@ function renderCharBasicTab(body, char) {
     const d = char.data;
     body.innerHTML = `
         <div class="w-full space-y-5">
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          ${ApiService.isOfficial ? `<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div class="sm:col-span-2 space-y-1.5">
               <label for="f-char-name" class="text-xs font-semibold text-slate-700 dark:text-slate-200">角色名称 (name)</label>
               <input id="f-char-name" type="text" value="${escapeHtml(d.name)}" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none" />
             </div>
             <div class="space-y-1.5">
               <label for="f-char-version" class="text-xs font-semibold text-slate-700 dark:text-slate-200">版本号 (character_version)</label>
-              ${ApiService.isOfficial ? `<input id="f-char-version" type="text" value="${escapeHtml(d.character_version)}" placeholder="1.0.0" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none" />` : `<div class="flex flex-wrap items-center gap-2">
-                <select id="f-char-version" class="min-w-0 flex-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm" ${char._aita?.releases?.length ? '' : 'disabled'}>
-                  ${(char._aita?.releases ?? []).map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>v${escapeHtml(String(release.version))}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚未发布</option>'}
-                </select>
-                ${ApiService.canPublish && char._aita?.releases?.length ? '<button id="f-switch-release" type="button" class="text-xs text-indigo-600 dark:text-indigo-400">切换发布版本</button>' : ''}
-              </div>`}
+              <input id="f-char-version" type="text" value="${escapeHtml(d.character_version)}" placeholder="1.0.0" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none" />
             </div>
-          </div>
+          </div>` : ''}
 
           <!-- Tags -->
           <div class="space-y-2">
@@ -2719,9 +2807,10 @@ function renderCharBasicTab(body, char) {
         });
     };
 
-    bindField('f-char-name', 'name');
-    if (ApiService.isOfficial) bindField('f-char-version', 'character_version');
-    else bindReleaseSwitch(body, char, '#f-char-version', '#f-switch-release');
+    if (ApiService.isOfficial) {
+        bindField('f-char-name', 'name');
+        bindField('f-char-version', 'character_version');
+    }
     bindField('f-char-desc', 'description');
     bindField('f-char-pers', 'personality');
     bindField('f-char-scen', 'scenario');
