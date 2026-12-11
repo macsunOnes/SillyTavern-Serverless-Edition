@@ -465,6 +465,26 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
         ]);
         return { id, token };
     }
+    const stores = env as Env & { TEST_AITA_STORY_DATA: D1Database; TEST_AITA_CONTENT: D1Database };
+    await applyD1Migrations(stores.TEST_AITA_STORY_DATA,
+        [schema, storySchema, historySchema, characterSchema, suggestionSchema, linkSchema].map((sql, index) => ({
+            name: `story-${index}`, queries: sql.split(';').map(query => query.trim()).filter(Boolean),
+        })));
+    await applyD1Migrations(stores.TEST_AITA_CONTENT, [schema, releaseSchema].map((sql, index) => ({
+        name: `content-${index}`, queries: sql.split(';').map(query => query.trim()).filter(Boolean),
+    })));
+    const published = await env.DB.prepare(`SELECT r.* FROM aita_character_releases r
+        JOIN aita_character_directory d USING (character_id, release_id) WHERE r.character_id = 'suqingyi'`)
+        .first<{ character_id: string; release_id: string; draft_revision: number; content_json: string; published_by: string; published_at: number }>();
+    expect(published).toBeTruthy();
+    await stores.TEST_AITA_CONTENT.batch([
+        stores.TEST_AITA_CONTENT.prepare(`INSERT INTO aita_character_releases
+            (character_id, release_id, draft_revision, content_json, published_by, published_at) VALUES (?, ?, ?, ?, ?, ?)`)
+            .bind(published!.character_id, published!.release_id, published!.draft_revision, published!.content_json, published!.published_by, published!.published_at),
+        stores.TEST_AITA_CONTENT.prepare('INSERT INTO aita_character_directory VALUES (?, ?)').bind(published!.character_id, published!.release_id),
+        stores.TEST_AITA_CONTENT.prepare(`INSERT INTO ai_capability_profiles
+            (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', '@cf/qwen/shared-test', 1, '{}', 0)`),
+    ]);
     const now = Math.floor(Date.now() / 1000);
     const owner = await createAccount('https://accounts.google.com', now + 60);
     const other = await createAccount('https://accounts.google.com', now + 60);
@@ -473,6 +493,8 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     const origin = 'https://story.aita.life';
     const bindings = {
         ...env, AITA_ACCOUNTS: env.DB, AITA_STORY_ORIGIN: origin,
+        AITA_STORY_DATA: stores.TEST_AITA_STORY_DATA,
+        AITA_CONTENT: stores.TEST_AITA_CONTENT,
         AITA_CONTENT_PUBLISHERS: 'administrator-only',
     };
     function send(path: string, token?: string, body?: object, extra?: Record<string, string>, host = origin) {
@@ -491,10 +513,13 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     expect((await send('/v1/story/characters', owner.token, {}, undefined, 'https://sillytavern.test')).status).toBe(404);
     const catalog = await send('/v1/story/characters', owner.token, {});
     expect(catalog.status).toBe(200);
-    expect(await catalog.json()).toMatchObject({ characters: expect.arrayContaining([expect.objectContaining({ id: 'suqingyi' })]) });
+    expect(await catalog.json()).toMatchObject({ characters: [expect.objectContaining({ id: 'suqingyi', release_id: published!.release_id })] });
     const start = await send('/v1/story/start', owner.token, { character_id: 'suqingyi' });
     expect(start.status).toBe(200);
     const { session } = await start.json<{ session: string }>();
+    expect(await stores.TEST_AITA_STORY_DATA.prepare('SELECT owner FROM liveavatar_story_turns WHERE id = ?').bind(session).first())
+        .toMatchObject({ owner: `aita:${owner.id}` });
+    expect(await env.DB.prepare('SELECT owner FROM liveavatar_story_turns WHERE id = ?').bind(session).first()).toBeNull();
     expect((await send('/v1/story/resume', owner.token, { session })).status).toBe(200);
     expect((await send('/v1/story/resume', other.token, { session }, { 'X-Aita-Account-ID': owner.id })).status).toBe(404);
     expect((await send('/api/aita-content/choices', owner.token)).status).toBe(403);

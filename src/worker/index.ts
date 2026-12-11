@@ -51,6 +51,11 @@ function errorResponse(error: unknown): Response {
     return json({ error: 'Internal server error' }, { status: 500 });
 }
 
+function aitaManagementPath(path: string): boolean {
+    return path === '/api/aita-content' || path.startsWith('/api/aita-content/') ||
+        path === '/aita/characters' || path === '/aita/characters/' || path === '/aita-characters.html';
+}
+
 function mayFallBackToAssets(request: Request): boolean {
     if (request.method !== 'GET' && request.method !== 'HEAD') return false;
     return !new URL(request.url).pathname.startsWith('/api/');
@@ -64,13 +69,22 @@ export default {
             if (url.pathname.startsWith('/v1/story/')) {
                 const account = await requireAitaStoryAccount(request, env);
                 const identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
-                const response = await accountStories.dispatch({ request, env, execution, url, identity });
+                const storyEnv = {
+                    ...env,
+                    DB: env.AITA_STORY_DATA ?? env.DB,
+                    ...(env.AITA_CONTENT ? { STORY_CATALOG: env.AITA_CONTENT } : {}),
+                    BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET,
+                };
+                const response = await accountStories.dispatch({ request, env: storyEnv, execution, url, identity });
                 return withSecurityHeaders(response ?? json({ error: 'Not found' }, { status: 404 }));
             }
             if (request.method === 'OPTIONS') return optionsResponse(request, env);
             origin = validateRequestBoundary(request, env);
             const identity = await requireAccess(request, env);
-            const response = await router.dispatch({ request, env, execution, url, identity });
+            const routeEnv = aitaManagementPath(url.pathname)
+                ? { ...env, DB: env.AITA_CONTENT ?? env.DB, BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET }
+                : env;
+            const response = await router.dispatch({ request, env: routeEnv, execution, url, identity });
             if (response) return withSecurityHeaders(response, origin);
             if (mayFallBackToAssets(request)) return withSecurityHeaders(await env.ASSETS.fetch(request));
             return withSecurityHeaders(json({ error: 'Not found' }, { status: 404 }), origin);

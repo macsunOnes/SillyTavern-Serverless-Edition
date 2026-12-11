@@ -12,3 +12,7 @@
 4. 验收后仅调整用户剧情路径的 Cloudflare Access 策略。工作台和其他路径保留原有保护。切换后回归无会话时返回 401、正常会话可用、管理权限仍有效。故障时恢复原路径策略和客户端入口。
 
 目前 Cloudflare 只查到 `liveavatar-accounts-staging`。项目生产配置里的账号库 ID 仍是占位值。正式账号库来源尚未核实，线上域名、访问策略和数据绑定均保持原状。
+
+## 现有数据绑定
+
+当前 App 联测入口读取账号剧情库 `aita-story-clean-qa`，工作台发布目录及封面在 `aita-character-phase1-qa`。已有 `story.aita.life` Worker 的旧 ST 库没有这些发布目录，原有故事也使用旧身份。可在同一个 Worker 分别配置 `AITA_STORY_DATA`、`AITA_CONTENT` 和 `AITA_CONTENT_MEDIA`，沿用现有库和封面存储。工作台和 App 均从 `AITA_CONTENT` 读取模型配置。核验后再配置正式绑定，现有 ST 数据仍由原有路由使用。

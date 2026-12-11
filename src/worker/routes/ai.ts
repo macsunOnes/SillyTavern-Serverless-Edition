@@ -112,9 +112,9 @@ function embeddingProfile(env: Env): CapabilityProfile {
     };
 }
 
-export async function getCapabilityProfile(env: Env, name: AICapability): Promise<CapabilityProfile> {
+export async function getCapabilityProfile(env: Env, name: AICapability, db = env.DB): Promise<CapabilityProfile> {
     if (name === 'embedding') return embeddingProfile(env);
-    const row = await env.DB.prepare(`
+    const row = await db.prepare(`
         SELECT capability, model_id, enabled, declarations_json, updated_at
         FROM ai_capability_profiles WHERE capability = ?
     `).bind(name).first<CapabilityRow>();
@@ -289,11 +289,11 @@ export function applyStoryQwenSettings(payload: JsonObject, settings: QwenSettin
 }
 
 export async function invokeCapability(
-    context: Pick<RouteContext, 'env' | 'request'> & { shortDialogue?: boolean; storyQwenSettings?: (() => Promise<QwenSettings>) | undefined },
+    context: Pick<RouteContext, 'env' | 'request'> & { shortDialogue?: boolean; modelDatabase?: D1Database | undefined; storyQwenSettings?: (() => Promise<QwenSettings>) | undefined },
     name: AICapability,
     payload: JsonObject,
 ): Promise<Response> {
-    const profile = await getCapabilityProfile(context.env, name);
+    const profile = await getCapabilityProfile(context.env, name, context.modelDatabase);
     if (!profile.enabled || !profile.modelId) return notConfigured(name);
     const outbound = applyModelDefaults(profile.modelId, validatedPayload(name, payload));
     if (name === 'chat' && context.storyQwenSettings && (profile.modelId.startsWith('@cf/qwen/') || profile.modelId === liveAvatarQwenModel)) {

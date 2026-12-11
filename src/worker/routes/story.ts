@@ -199,6 +199,7 @@ export async function streamCompletion(
     context: RouteContext, messages: StoryMessage[], budget: number, signal: AbortSignal, onText: (text: string) => void, preset?: StoryPreset, qwen?: QwenSettings | false,
 ): Promise<string> {
     const response = await invokeCapability({ env: context.env, request: new Request(context.url, { signal }), shortDialogue: true,
+        modelDatabase: context.env.AITA_CONTENT,
         storyQwenSettings: qwen === false ? undefined : async () => qwen ?? readStorySuggestionSettings(context.env.STORY_CATALOG ?? context.env.DB) }, 'chat',
         { messages, ...storySampling(preset, budget), stream: true });
     if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
