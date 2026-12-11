@@ -1,7 +1,3 @@
-import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
-import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
-import { ARGUMENT_TYPE, SlashCommandArgument } from '../../../slash-commands/SlashCommandArgument.js';
-
 const MODULE_NAME = 'sillytavern_choices';
 const EXTENSION_NAME = 'SillyTavern - Choices!';
 const STORAGE_KEY = 'st_choices';
@@ -356,16 +352,6 @@ function renderSettings() {
 }
 
 // ---------------------------------------------------------------------------
-// Slash command
-// ---------------------------------------------------------------------------
-
-SlashCommandParser.addCommandObject(SlashCommand.fromProps({
-    name: 'cyoa',
-    callback: () => { generateSuggestions(); return ''; },
-    helpString: 'Manually trigger CYOA story suggestions.',
-}));
-
-// ---------------------------------------------------------------------------
 // Initialization
 // ---------------------------------------------------------------------------
 
@@ -375,7 +361,12 @@ $(document).ready(async function () {
     loadSettings();
     renderSettings();
 
-    const { eventSource, eventTypes } = SillyTavern.getContext();
+    const { eventSource, eventTypes, SlashCommandParser, SlashCommand } = SillyTavern.getContext();
+    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        name: 'cyoa',
+        callback: () => { generateSuggestions(); return ''; },
+        helpString: 'Manually trigger CYOA story suggestions.',
+    }));
 
     // CHAT_CHANGED: restore persisted choices. Fires before DOM is ready, so we poll.
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
