@@ -72,19 +72,23 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
         throw new Error('回复建议接收中断，请重试。');
     }
 
-    async function generatePublishedReply(session, text, playerName) {
+    async function generatePublishedReply(session, text, playerName, voice, onUpdate) {
         const response = await fetch('/v1/story/say', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ session, text, voice: true, player_name: playerName }),
+            body: JSON.stringify({ session, text, voice, player_name: playerName }),
         });
         if (!response.ok || !response.body) throw new Error('发布版续写失败，请检查登录或重新开始试玩。');
         const segments = new Map();
-        let turn, failure;
+        let turn, failure, preview;
         function readEvent(event) {
             if (event.type === 'final') turn = event.turn;
             if (event.type === 'error') failure = event.error;
-            if (event.type === 'voice.reset') segments.clear();
+            if (event.type === 'preview') preview = { blocks: event.blocks };
+            if (event.type === 'voice.reset') {
+                segments.clear();
+                onUpdate?.({ reset: true });
+            }
             if (event.type === 'voice.transcript') {
                 segments.set(event.segment, { blocks: event.blocks, chunks: [], complete: false });
             }
@@ -93,9 +97,17 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             if (event.type === 'voice.chunk') {
                 segment.chunks.push(Uint8Array.from(atob(event.audio), byte => byte.charCodeAt(0)));
             }
-            if (event.type === 'voice.end') segment.complete = true;
+            if (event.type === 'voice.error') segment.complete = false;
+            if (event.type === 'voice.end') {
+                segment.complete = true;
+                onUpdate?.({ segment: event.segment, blocks: segment.blocks,
+                    audio: segment.chunks.length ? new Blob(segment.chunks, { type: 'audio/mpeg' }) : null });
+            }
         }
-        for await (const event of readStoryEvents(response)) readEvent(event);
+        for await (const event of readStoryEvents(response)) {
+            readEvent(event);
+            if (event.type === 'preview') onUpdate?.({ preview });
+        }
         if (!turn) throw new Error(failure || '发布版续写没有返回完整内容。');
         const voiceSegments = [...segments.entries()].sort(([a], [b]) => a - b).map(([, segment]) => ({
             blocks: segment.blocks,
@@ -218,6 +230,14 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
         },
         generatePublishedReply,
         publishedSuggestions,
+        async transcribePublishedRecording(session, clip, duration) {
+            const { text } = await request('/v1/story/transcribe', clip, 'POST', {
+                'content-type': 'audio/mp4',
+                'x-story-session': session,
+                'x-story-audio-duration': String(duration),
+            });
+            return text;
+        },
         async publishedPlayerDraft(session, playerName) {
             const { draft } = await request('/v1/story/suggestions', {
                 session, player_name: playerName, mode: 'impersonate',

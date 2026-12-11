@@ -114,6 +114,7 @@
     background: transparent;
     padding: .45rem .85rem .75rem;
     font-size: .875rem;
+    mask-image: linear-gradient(to bottom, transparent, #000 min(2rem, 16%));
 }
 .story-preview-messages { margin-top: auto; flex: none; min-width: 0; }
 .story-preview-line { display: flex; align-items: flex-start; gap: .5rem; margin: .55rem 0; }
@@ -171,5 +172,55 @@
 .story-suggestions { flex: 0 1 auto; max-height: 42%; overflow: auto; background: #151e29f5; padding: .5rem .65rem; font-size: .75rem; }
 .story-suggestions > div:first-child { display: flex; justify-content: space-between; gap: .35rem; margin-bottom: .35rem; }
 .story-suggestions > div:first-child button { color: #a4d5d1; }
-#published-suggestion-rows button { display: block; width: 100%; padding: .35rem .2rem; text-align: left; overflow-wrap: anywhere; }
-#published-suggestion-rows strong { margin-right: .4rem; color: #a4d5d1; }
+#published-suggestion-rows button {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    width: 100%;
+    min-height: 2rem;
+    padding: 5px 8px 5px 4px;
+    text-align: left;
+}
+.story-suggestion-tag {
+    flex: 0 0 54px;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    padding: 3px 4px;
+    border-radius: 6px;
+    color: var(--story-tag-tint);
+    background: color-mix(in srgb, var(--story-tag-tint) 14%, transparent);
+    font-size: .65rem;
+    font-weight: 600;
+    line-height: 1.2;
+    text-align: center;
+}
+#published-suggestion-rows button:nth-child(4n + 1) { --story-tag-tint: #9ad8c9; }
+#published-suggestion-rows button:nth-child(4n + 2) { --story-tag-tint: rgb(66% 79% 100%); }
+#published-suggestion-rows button:nth-child(4n + 3) { --story-tag-tint: rgb(96% 77% 56%); }
+#published-suggestion-rows button:nth-child(4n + 4) { --story-tag-tint: rgb(86% 74% 98%); }
+.story-suggestion-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: .875rem;
+    font-weight: 500;
+    line-height: 1.4;
+}
+.story-input-mode { align-self: center; border: 1px solid #dbeafe44; border-radius: 50%; }
+.story-hold-to-talk {
+    flex: 1;
+    min-width: 0;
+    min-height: 2rem;
+    color: #f2f6fc;
+    border-radius: 1rem;
+    background: #253142;
+    font-size: .85rem;
+    font-weight: 600;
+    touch-action: none;
+    user-select: none;
+}
+.story-preview [hidden] { display: none; }
+.story-preview .story-voice-reply-toggle[aria-pressed="true"] { color: #9ad8c9; }
