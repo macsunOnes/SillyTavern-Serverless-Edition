@@ -9,6 +9,7 @@ import { serveAitaStory } from '../../src/worker/aita-story';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
+import suggestionSchema from '../../migrations/0007_aita_story_suggestions.sql?raw';
 import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
 
 const opening = '<场景>小院|夜|静</场景>\n苏清漪：「{{user}}，进来吧。」\n<状态>30|平静|来得正好</状态>\n<选项>进屋|留在门口|向她问好</选项>';
@@ -70,7 +71,7 @@ it('uses the stored status only when continuing a story without a valid update',
 });
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await publishFixture('suqingyi', { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。' },
@@ -292,6 +293,10 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
         { type: 'done' },
     ]);
     await waitOnExecutionContext(context);
+    const modelCalls = run.mock.calls.length;
+    const { response: remembered } = await send('suggestions', { session, player_name: '新竹' });
+    expect(await remembered.text()).toContain(tail);
+    expect(run).toHaveBeenCalledTimes(modelCalls);
     const { response: restored } = await send('resume', { session });
     expect(await restored.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
 });

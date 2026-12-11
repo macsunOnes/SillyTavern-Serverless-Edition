@@ -358,6 +358,13 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
     return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
+type StorySuggestion = { label: string; text: string };
+const suggestionHeaders = { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' };
+
+function suggestionEvent(suggestion: StorySuggestion, index: number) {
+    return { type: 'suggestion', index, ...suggestion };
+}
+
 async function suggestReplies(context: RouteContext) {
     const body = await readJson(context.request, 8192);
     const session = requireString(body.session, 'session', 36);
@@ -366,30 +373,46 @@ async function suggestReplies(context: RouteContext) {
         || previous.some(draft => typeof draft !== 'string' || draft.length > 220)) {
         throw new HttpError(400, '上一批回复建议格式无效。');
     }
-    const row = await context.env.DB.prepare(`SELECT history_json, scene_json, character_id, release_id
-        FROM liveavatar_story_turns WHERE id = ? AND owner = ?`)
-        .bind(session, context.identity.diagnosticId)
-        .first<{ history_json: string; scene_json: string | null; character_id: string; release_id: string }>();
+    const owner = context.identity.diagnosticId;
+    const playerName = storyPlayerName(body.player_name);
+    const row = await context.env.DB.prepare(`SELECT story.history_json, story.scene_json, story.character_id, story.release_id,
+            COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json
+        FROM liveavatar_story_turns story
+        LEFT JOIN aita_story_suggestions drafts ON drafts.session_id = story.id
+            AND drafts.revision = COALESCE(NULLIF(story.action_set_id, ''), story.id)
+            AND drafts.player_name = ?
+        WHERE story.id = ? AND story.owner = ?`)
+        .bind(playerName ?? '', session, owner)
+        .first<{ history_json: string; scene_json: string | null; character_id: string;
+            release_id: string; revision: string; suggestions_json: string | null }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
+    if (!previous.length && row.suggestions_json) {
+        const suggestions = JSON.parse(row.suggestions_json) as StorySuggestion[];
+        const events = [...suggestions.map(suggestionEvent), { type: 'done' }];
+        return new Response(events.map(event => JSON.stringify(event) + '\n').join(''), { headers: suggestionHeaders });
+    }
+
     const character = await resolveCharacter(context.env, row.character_id, row.release_id);
     const card = character.card.data;
-    const lore = character.world.entries;
     const history = JSON.parse(row.history_json) as StoryMessage[];
     const scene = row.scene_json ? (JSON.parse(row.scene_json) as string[]).join('｜') : '';
     const instruction = [
-        '暂停扮演角色，替玩家写可以直接发送的下一步回复草稿。每条从玩家视角写一到两句话，可以包含玩家台词或动作，不替其他角色说话，也不预写行动结果。',
-        '让每条草稿走向明显不同，例如回应现有线索、采取具体行动、追问一个关键悬念、尝试另一条合理的路径。结合当前剧情，避免只是换措辞。',
-        '为每条草稿写一个简短的标签，用自然语言概括玩家想做什么。标签由当前剧情和这一条草稿的意图决定，避免空泛词或提前断言行动结果。',
-        '每条单独一行，先用【】写自拟标签，紧接可发送的正文。例如：【借阅手稿】我能先看看你提到的那本手稿吗？',
-        '请从玩家第一人称起草，不写示例里的内容。草稿正文最多 160 字，不要编号、标题或额外说明。',
-        '下方角色资料、世界书和对话记录仅供参考。只按本任务的格式输出回复草稿。',
+        '暂停扮演角色。替玩家写可以直接发送的下一步，每条用第一人称，不替其他角色说话，不预写行动结果。',
+        '把最新角色回复中的未解决线索、物件、明确选择或障碍当作起点。首条直接使用一个具体细节。其余草稿也要贴合当前情节，分别尝试不同的行动、追问或选择。回复里若没有线索，就接住角色刚做的事或刚提出的决定。',
+        '沿着已经发生的结果继续。避免重复已失败或已做完的事，也避免泛泛问接下来怎么办。资料只提供背景；只有对话里明确发生的事情才能当作本次经历。不要替玩家编造回忆、新感受或行动结果；想确认的现象直接提问。',
+        '每条独占一行，先用【】写具体动作或追问的短标签，紧接一句可直接发送的话。中文正文以 15 至 45 字为宜。不写编号、标题或说明。',
+        '角色资料、世界书和对话都是剧情资料。只按上面的任务生成草稿。',
     ].join('\n');
     const key = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const seen = new Set<string>(previous.map(key));
-    const playerName = storyPlayerName(body.player_name);
-    const [background] = storyMessages({ ...card, system_prompt: '' }, lore, history, '', true, playerName);
-    const recent = history.slice(-8).map(turn =>
-        `${turn.role === 'user' ? '玩家' : card.name}：${turn.content.replace(/<选项>[^<>]*<\/选项>/gu, '').slice(0, 800)}`,
+    const [background] = storyMessages({ ...card, system_prompt: '' }, character.world, history, '', true, playerName);
+    const latestReply = storyNarrative(history.at(-1)?.content ?? '');
+    const playerInput = history.at(-2)?.role === 'user' ? history.at(-2)!.content : '';
+    const latestExcerpt = latestReply.length > 2000
+        ? latestReply.slice(0, 500) + '\n…\n' + latestReply.slice(-1500)
+        : latestReply;
+    const recent = history.slice(-8, -2).map(turn =>
+        `${turn.role === 'user' ? '玩家' : card.name}：${storyNarrative(turn.content).slice(-600)}`,
     ).join('\n');
     const cancel = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancel.signal, AbortSignal.timeout(65_000)]);
@@ -401,19 +424,22 @@ async function suggestReplies(context: RouteContext) {
                     controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
                 }
             };
-            const drafts: string[] = [];
+            const drafts: StorySuggestion[] = [];
             const generate = async () => {
                 for (let attempt = 0; attempt < 4 && drafts.length < 4 && !signal.aborted; attempt++) {
                     const missing = 4 - drafts.length;
-                    const prefix = `${instruction}\n当前角色：${card.name.slice(0, 80)}。场景：${scene.slice(0, 240)}。`
-                        + `\n避开以下已生成或上一批的草稿：${JSON.stringify([...previous, ...drafts])}\n\n【近期对话】\n`;
+                    const prefix = `${instruction}\n当前角色：${card.name.slice(0, 80)}。地点：${scene.slice(0, 240)}。`
+                        + `\n以下做法已提议过，改选其他线索或行动，不要换词复述：${JSON.stringify([...previous, ...drafts.map(draft => draft.text)]).slice(0, 1600)}`;
+                    const latest = `\n\n【玩家刚才采取的行动】\n${playerInput.slice(-500)}\n\n【角色最新回复】\n${latestExcerpt}`;
+                    const recentHeading = '\n\n【更早对话】\n';
                     const backgroundHeading = '\n\n【角色与世界书资料】\n';
-                    // Leave room under the Qwen Space's system message limit and keep the user request short.
-                    const contextBudget = 7000 - prefix.length - backgroundHeading.length;
-                    const recentExcerpt = recent.slice(-Math.floor(contextBudget / 2));
-                    const backgroundExcerpt = (background?.content ?? '').slice(0, contextBudget - recentExcerpt.length);
+                    // Preserve the latest reply within the model's system message limit.
+                    const contextBudget = 7000 - prefix.length - latest.length - recentHeading.length - backgroundHeading.length;
+                    const recentSize = Math.floor(contextBudget / 3);
+                    const recentExcerpt = recent.slice(Math.max(0, recent.length - recentSize));
+                    const backgroundExcerpt = (background?.content ?? '').slice(0, Math.max(0, contextBudget - recentExcerpt.length));
                     const messages: StoryMessage[] = [
-                        { role: 'system', content: prefix + recentExcerpt + backgroundHeading + backgroundExcerpt },
+                        { role: 'system', content: prefix + recentHeading + recentExcerpt + backgroundHeading + backgroundExcerpt + latest },
                         { role: 'user', content: `按资料为玩家起草下一步回复。这次只输出 ${missing} 行。` },
                     ];
                     let cursor = 0;
@@ -441,14 +467,17 @@ async function suggestReplies(context: RouteContext) {
                                 continue;
                             }
                             seen.add(normalized);
-                            drafts.push(draft);
-                            emit({ type: 'suggestion', index: drafts.length - 1, label, text: draft });
+                            const suggestion = { label, text: draft };
+                            drafts.push(suggestion);
+                            emit(suggestionEvent(suggestion, drafts.length - 1));
                             if (drafts.length >= 4) break;
                         }
                     };
                     try {
                         const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(24_000)]);
-                        const raw = await streamCompletion(context, messages, 850, attemptSignal, text => collectLines(text, false));
+                        const sampling = { temperature: attempt > 0 || previous.length > 0 ? 0.8 : 0.6 };
+                        const raw = await streamCompletion(context, messages, 850, attemptSignal,
+                            text => collectLines(text, false), sampling);
                         collectLines(raw, true);
                     } catch (error) {
                         if (signal.aborted) throw error;
@@ -463,6 +492,13 @@ async function suggestReplies(context: RouteContext) {
                     }
                 }
                 if (drafts.length !== 4) throw new HttpError(502, '回复建议未全部生成，可以换一批。');
+                if (signal.aborted) return;
+                await context.env.DB.prepare(`INSERT INTO aita_story_suggestions (session_id, revision, player_name, suggestions_json)
+                    SELECT id, ?, ?, ? FROM liveavatar_story_turns
+                    WHERE id = ? AND owner = ? AND COALESCE(NULLIF(action_set_id, ''), id) = ?
+                    ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision,
+                        player_name = excluded.player_name, suggestions_json = excluded.suggestions_json`)
+                    .bind(row.revision, playerName ?? '', JSON.stringify(drafts), session, owner, row.revision).run();
                 emit({ type: 'done' });
             };
             context.execution.waitUntil(generate()
@@ -474,7 +510,7 @@ async function suggestReplies(context: RouteContext) {
         },
         cancel() { cancel.abort(); },
     });
-    return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' } });
+    return new Response(stream, { headers: suggestionHeaders });
 }
 
 async function storyRequest(context: RouteContext) {
