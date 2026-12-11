@@ -1,0 +1,46 @@
+import { describe, expect, it, vi } from 'vitest';
+import { requireStudioIdentity, studioDataPath, studioResponse } from '../../src/worker/security/aita-studio';
+
+const url = 'https://studio.aita.life';
+const env = {
+    AITA_WORKBENCH_ADMIN_EMAIL: 'admin@example.test',
+    AITA_ACCOUNT_ORIGIN: 'https://accounts.example.test',
+} as Env;
+
+function request(path: string, init?: RequestInit) {
+    const headers = new Headers(init?.headers);
+    headers.set('host', 'studio.aita.life');
+    return new Request(url + path, { ...init, headers });
+}
+
+describe('aita workbench browser access', () => {
+    it('routes the workbench to aita Google login and keeps a verifier in an HttpOnly cookie', async () => {
+        const page = request('/aita/characters');
+        expect((await studioResponse(page, new URL(page.url), env))?.headers.get('location')).toBe('/aita/auth/sign-in');
+        const start = request('/aita/auth/start');
+        const response = (await studioResponse(start, new URL(start.url), env))!;
+        const target = new URL(response.headers.get('location')!);
+        expect(target.origin).toBe(env.AITA_ACCOUNT_ORIGIN);
+        expect(target.searchParams.get('provider')).toBe('google');
+        expect(target.searchParams.get('code_challenge_method')).toBe('S256');
+        expect(response.headers.get('set-cookie')).toMatch(/__Host-aita-studio-login=.*HttpOnly/);
+    });
+
+    it('rejects callbacks without their own browser state and rejects cross-origin writes', async () => {
+        const callback = request('/aita/auth/callback?state=unbound');
+        await expect(studioResponse(callback, new URL(callback.url), env)).rejects.toMatchObject({ status: 401 });
+        const edit = request('/api/worldinfo/edit', { method: 'POST', headers: { origin: 'https://story.aita.life' } });
+        await expect(studioResponse(edit, new URL(edit.url), env)).rejects.toMatchObject({ status: 403 });
+        expect(studioDataPath('/api/settings/get')).toBe(false);
+        expect(studioDataPath('/api/worldinfo/edit')).toBe(true);
+    });
+
+    it('requires a verified administrator identity even for a registered aita session', async () => {
+        const prepare = vi.fn()
+            .mockReturnValueOnce({ bind: () => ({ first: async () => ({ id: 'registered', issuer: 'https://accounts.google.com' }) }) })
+            .mockReturnValueOnce({ bind: () => ({ first: async () => null }) });
+        const session = request('/api/aita-content', { headers: { cookie: '__Host-aita-studio-session=' + 'a'.repeat(43) } });
+        await expect(requireStudioIdentity(session, { ...env, AITA_ACCOUNTS: { prepare } as unknown as D1Database }))
+            .rejects.toMatchObject({ status: 403 });
+    });
+});

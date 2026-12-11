@@ -1,6 +1,7 @@
 import { HttpError, json, withSecurityHeaders } from './http';
 import { Router } from './router';
 import { requireAitaStoryAccount } from './security/aita-account';
+import { studioResponse, requireStudioIdentity, studioDataPath } from './security/aita-studio';
 import { requireAccess } from './security/access';
 import { optionsResponse, validateRequestBoundary } from './security/request';
 import { registerCharacterRoutes } from './routes/characters';
@@ -77,6 +78,17 @@ export default {
                     BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET,
                 };
                 const response = await accountStories.dispatch({ request, env: storyEnv, execution, url, identity });
+                return withSecurityHeaders(response ?? json({ error: 'Not found' }, { status: 404 }));
+            }
+            if (env.AITA_WORKBENCH_ORIGIN && url.origin === env.AITA_WORKBENCH_ORIGIN) {
+                const entry = await studioResponse(request, url, env);
+                if (entry) return withSecurityHeaders(entry);
+                const identity = await requireStudioIdentity(request, env);
+                if (!studioDataPath(url.pathname)) throw new HttpError(404, 'Not found');
+                const routeEnv = aitaManagementPath(url.pathname)
+                    ? { ...env, DB: env.AITA_CONTENT ?? env.DB, BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET }
+                    : env;
+                const response = await router.dispatch({ request, env: routeEnv, execution, url, identity });
                 return withSecurityHeaders(response ?? json({ error: 'Not found' }, { status: 404 }));
             }
             if (request.method === 'OPTIONS') return optionsResponse(request, env);

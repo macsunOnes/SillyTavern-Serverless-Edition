@@ -21,6 +21,10 @@ export async function requireAitaStoryAccount(request: Request, env: Env): Promi
         throw new HttpError(403, 'Request origin is not allowed');
     }
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/u.exec(request.headers.get('authorization') ?? '')?.[1];
+    return requireAitaAccountToken(token, env);
+}
+
+export async function requireAitaAccountToken(token: string | undefined, env: Env): Promise<string> {
     if (!token) throw new HttpError(401, 'Sign in to aita');
     if (!env.AITA_ACCOUNTS) throw new HttpError(503, 'Aita account service is not configured');
 
