@@ -119,9 +119,13 @@ it('loads the default Choices prompt and version-checks global edits', async () 
     expect((await send('/choices', { prompt: '旧版本写入', version: null }, 'PUT')).status).toBe(409);
     expect(await (await read()).json()).toEqual(saved);
     const custom = '当前玩家 {{user}}，聊天设定 {{persona}}，角色 {{char}}';
-    const result = await send('/choices', { prompt: saved.prompt, personaPrompt: custom, version: saved.version }, 'PUT');
+    const result = await send('/choices', { prompt: saved.prompt, personaPrompt: custom, temperature:0, qwenPrompt:"保持剧情连贯", version: saved.version }, 'PUT');
     expect(result.status).toBe(200);
     const updated = await result.json<{version:string}>();
     const legacy = await send('/choices', {prompt:'仅更新建议',version:updated.version},'PUT');
-    expect(await legacy.json()).toMatchObject({prompt:'仅更新建议',personaPrompt:custom});
+    const settings = await legacy.json<{version:string}>();
+    expect(settings).toMatchObject({prompt:'仅更新建议',personaPrompt:custom,temperature:0,qwenPrompt:'保持剧情连贯'});
+    expect((await send('/choices',{prompt:'仅更新建议',version:settings.version,temperature:3},'PUT')).ok).toBe(false);
+    const reset = await send('/choices',{prompt:'仅更新建议',version:settings.version,temperature:null,qwenPrompt:''},'PUT');
+    expect(await reset.json()).toMatchObject({temperature:null,qwenPrompt:''});
 });

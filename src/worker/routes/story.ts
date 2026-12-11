@@ -1,6 +1,6 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
-import { invokeCapability } from './ai';
+import { invokeCapability, type QwenSettings } from './ai';
 import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
@@ -196,9 +196,10 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
 }
 
 export async function streamCompletion(
-    context: RouteContext, messages: StoryMessage[], budget: number, signal: AbortSignal, onText: (text: string) => void, preset?: StoryPreset,
+    context: RouteContext, messages: StoryMessage[], budget: number, signal: AbortSignal, onText: (text: string) => void, preset?: StoryPreset, qwen?: QwenSettings | false,
 ): Promise<string> {
-    const response = await invokeCapability({ env: context.env, request: new Request(context.url, { signal }), shortDialogue: true }, 'chat',
+    const response = await invokeCapability({ env: context.env, request: new Request(context.url, { signal }), shortDialogue: true,
+        storyQwenSettings: qwen === false ? undefined : async () => qwen ?? readStorySuggestionSettings(context.env.STORY_CATALOG ?? context.env.DB) }, 'chat',
         { messages, ...storySampling(preset, budget), stream: true });
     if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
         throw new HttpError(502, '云端聊天模型暂时不可用。');
@@ -379,7 +380,7 @@ export async function readStorySuggestionSettings(db: D1Database) {
         .first<{ value_json: string; etag: string }>();
     const stored = row ? JSON.parse(row.value_json) : null;
     const prompt = typeof stored === 'string' ? stored : stored?.prompt;
-    return { prompt: prompt || defaultStorySuggestionPrompt, personaPrompt: stored?.personaPrompt || defaultPersonaPrompt, version: row?.etag ?? null };
+    return { prompt: prompt || defaultStorySuggestionPrompt, personaPrompt: stored?.personaPrompt || defaultPersonaPrompt, qwenPrompt: String(stored?.qwenPrompt ?? ''), temperature: typeof stored?.temperature === 'number' ? stored.temperature : null, version: row?.etag ?? null };
 }
 const suggestionHeaders = { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' };
 
@@ -469,7 +470,7 @@ async function suggestReplies(context: RouteContext) {
         const draft = (await streamCompletion(context, [
             { role: 'system', content: `只用玩家的视角写下一条能直接发送的简短中文回复。参考玩家已说过的话和口吻。不要扮演${card.name}、旁白或系统，不描述对方的动作。自称“${self}”。${role}只输出一条自然的台词或行动，不要标签或解释。` },
             { role: 'user', content: JSON.stringify({身份与开场: identity, 已发生对话: history.slice(-8).map(m => ({说话人: m.role === 'user' ? '玩家' : card.name, 内容: withoutStoryOptions(m.content).slice(-1200)}))}) },
-        ], 400, AbortSignal.any([context.request.signal, AbortSignal.timeout(40_000)]), () => {}, character.preset)).trim();
+        ], 400, AbortSignal.any([context.request.signal, AbortSignal.timeout(40_000)]), () => {}, character.preset, false)).trim();
         if (!draft || draft.length > 500) throw new HttpError(502, '未生成合适的草稿，请重试。');
         return json({draft}, {headers:{'Cache-Control':'no-store'}});
     }
@@ -573,7 +574,7 @@ async function suggestReplies(context: RouteContext) {
                     try {
                         const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(24_000)]);
                         const raw = await streamCompletion(context, messages, 500, attemptSignal,
-                            text => collectLines(text, false), character.preset);
+                            text => collectLines(text, false), character.preset, settings);
                         collectLines(raw, true);
                     } catch (error) {
                         if (signal.aborted) throw error;

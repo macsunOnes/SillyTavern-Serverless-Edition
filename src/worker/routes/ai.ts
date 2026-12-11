@@ -267,14 +267,29 @@ function qwenTextMessage(message: JsonObject): JsonObject {
     return { ...message, content: text };
 }
 
+export type QwenSettings = {qwenPrompt: string; temperature: number | null};
+export function applyStoryQwenSettings(payload: JsonObject, settings: QwenSettings) {
+    if (settings.temperature !== null) payload.temperature = settings.temperature;
+    if (!settings.qwenPrompt) return;
+    const messages = payload.messages as JsonObject[];
+    const first = messages[0];
+    // Keep a single leading system message for both Qwen transports.
+    payload.messages = first?.role === 'system'
+        ? [{ ...first, content: settings.qwenPrompt + '\n\n' + first.content }, ...messages.slice(1)]
+        : [{ role: 'system', content: settings.qwenPrompt }, ...messages];
+}
+
 export async function invokeCapability(
-    context: Pick<RouteContext, 'env' | 'request'> & { shortDialogue?: boolean },
+    context: Pick<RouteContext, 'env' | 'request'> & { shortDialogue?: boolean; storyQwenSettings?: (() => Promise<QwenSettings>) | undefined },
     name: AICapability,
     payload: JsonObject,
 ): Promise<Response> {
     const profile = await getCapabilityProfile(context.env, name);
     if (!profile.enabled || !profile.modelId) return notConfigured(name);
     const outbound = applyModelDefaults(profile.modelId, validatedPayload(name, payload));
+    if (name === 'chat' && context.storyQwenSettings && (profile.modelId.startsWith('@cf/qwen/') || profile.modelId === liveAvatarQwenModel)) {
+        applyStoryQwenSettings(outbound, await context.storyQwenSettings());
+    }
     if (context.shortDialogue && profile.modelId === '@cf/qwen/qwen3.8-27b') {
         outbound.reasoning_effort = 'low';
         outbound.chat_template_kwargs = { enable_thinking: false };

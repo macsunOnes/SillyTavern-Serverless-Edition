@@ -584,21 +584,25 @@ $('editor').addEventListener('input', event => {
 });
 async function editChoicesSettings(save = false) {
     const field = $('suggestion-prompt');
+    const temp = $('qwen-temperature');
+    if (save && !temp.reportValidity()) return;
     const button = $('save-suggestion-prompt');
     const status = $('suggestion-prompt-status');
-    $('persona-prompt').disabled = field.disabled = button.disabled = true;
+    $('qwen-prompt').disabled = $('qwen-temperature').disabled = $('persona-prompt').disabled = field.disabled = button.disabled = true;
     status.textContent = save ? '保存中…' : '读取中…';
     try {
         choicesSettings = save
-            ? await api('/choices', { prompt: field.value, personaPrompt: $('persona-prompt').value, version: choicesSettings.version }, 'PUT')
+            ? await api('/choices', { prompt: field.value, personaPrompt: $('persona-prompt').value, qwenPrompt: $('qwen-prompt').value, temperature: temp.value === '' ? null : temp.valueAsNumber, version: choicesSettings.version }, 'PUT')
             : await api('/choices');
         field.value = choicesSettings.prompt;
+        $('qwen-prompt').value = choicesSettings.qwenPrompt;
+        temp.value = choicesSettings.temperature ?? '';
         $('persona-prompt').value = choicesSettings.personaPrompt;
         status.textContent = save ? '已保存' : '';
     } catch (error) {
         status.textContent = error.message;
     } finally {
-        $('persona-prompt').disabled = field.disabled = button.disabled = !choicesSettings;
+        $('qwen-prompt').disabled = $('qwen-temperature').disabled = $('persona-prompt').disabled = field.disabled = button.disabled = !choicesSettings;
     }
 }
 $('save-suggestion-prompt').onclick = () => void editChoicesSettings(true);

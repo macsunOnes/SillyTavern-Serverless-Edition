@@ -176,7 +176,10 @@
     </main>
             <section id="system-prompts" aria-label="系统提示词" hidden>
                 <h2>系统提示词</h2>
-                <p>当前预发布环境的所有角色共用这两份模板。保存后，下次生成回复建议时生效。</p>
+                <p>以下设置供当前预发布环境的所有角色使用。保存后，下次生成时生效。</p>
+                <label>Qwen 系统提示词<textarea id="qwen-prompt" rows="4" maxlength="4000" placeholder="留空时沿用当前请求的系统消息" disabled></textarea></label>
+                <label>Qwen 模型温度<input id="qwen-temperature" type="number" min="0" max="2" step="any" placeholder="继承角色预设，未设置时为 0.4" disabled></label>
+                <p class="field-note">仅影响使用 Qwen 的剧情回复、网页真实续写和行动建议。填写的提示词会加在原系统消息之前。温度越低，输出通常越稳定。「代我写」保持原设置。</p>
                 <label>玩家 Persona 提示词<textarea id="persona-prompt" rows="4" maxlength="4000" disabled></textarea></label>
                 <p class="field-note">{{user}} 为玩家名字，{{char}} 为对话角色，{{persona}} 读取当前聊天绑定的描述。未设置时留空。</p>
                 <label>行动建议提示词<textarea id="suggestion-prompt" rows="8" maxlength="4000"
