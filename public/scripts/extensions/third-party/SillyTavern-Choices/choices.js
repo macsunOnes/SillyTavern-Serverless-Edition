@@ -355,16 +355,18 @@ function renderSettings() {
 // Initialization
 // ---------------------------------------------------------------------------
 
-$(document).ready(async function () {
+export function activate() {
     console.log(`[${EXTENSION_NAME}] Initializing...`);
 
     loadSettings();
-    renderSettings();
 
     const { eventSource, eventTypes, SlashCommandParser, SlashCommand } = SillyTavern.getContext();
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name: 'cyoa',
-        callback: () => { generateSuggestions(); return ''; },
+        callback: async () => {
+            await generateSuggestions();
+            return '';
+        },
         helpString: 'Manually trigger CYOA story suggestions.',
     }));
 
@@ -409,5 +411,6 @@ $(document).ready(async function () {
         await clearChoicesForMessage(messageIndex);
     });
 
+    renderSettings();
     console.log(`[${EXTENSION_NAME}] ✅ Initialized`);
-});
+}
