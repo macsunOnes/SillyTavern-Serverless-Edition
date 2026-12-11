@@ -267,12 +267,15 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
     const messages = run.mock.calls[0]?.[1].messages;
-    expect(messages).toHaveLength(2);
+    expect(messages).toHaveLength(3);
     expect(messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('小院') });
     expect(messages[0].content).toContain(JSON.stringify('新竹'));
     expect(messages[0].content.length).toBeLessThanOrEqual(7000);
-    expect(messages[1]).toEqual({ role: 'user', content: '按资料为玩家起草下一步回复。这次只输出 4 行。' });
-    delta('【打招呼】我先问候！\n【探');
+    expect(messages[1]).toMatchObject({ role: 'assistant', content: expect.any(String) });
+    expect(messages[2]).toMatchObject({ role: 'user', content: expect.stringContaining('这次只输出 4 行') });
+    expect(messages[2].content).toContain('改换眼前计划');
+    expect(messages[2].content).not.toContain('我先问候。');
+    delta('【1】无效标签。\n【打招呼】我先问候！\n【探');
     delta('听动静】我在门边停下，');
     delta('问她刚才听到了什么。\n');
     expect(await reader.read()).toMatchObject({
