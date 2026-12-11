@@ -302,7 +302,7 @@ async function readSystemSettings(env: Env) {
 
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
-    for (const path of ['/aita/characters', '/aita/characters/', '/aita-tavernforge.html']) {
+    for (const path of ['/aita/characters', '/aita/characters/', '/aita-tavernforge.html', '/aita-characters.html']) {
         router.on('GET', path, async context => {
             allowed(context);
             const response = await context.env.ASSETS.fetch(new Request(new URL('/aita-tavernforge.html', context.url)));
@@ -311,12 +311,10 @@ export function registerAitaContentRoutes(router: Router) {
             return new Response(response.body, { status: response.status, headers });
         });
     }
-    for (const path of ['/aita/characters/operations', '/aita-characters.html']) {
-        router.on('GET', path, context => {
-            allowed(context);
-            return context.env.ASSETS.fetch(new Request(new URL('/aita-characters.html', context.url)));
-        });
-    }
+    router.on('GET', '/aita/characters/operations', context => {
+        allowed(context);
+        return context.env.ASSETS.fetch(new Request(new URL('/aita-characters.html', context.url)));
+    });
     router.on('GET', root, async context => {
         const canPublish = allowed(context);
         const rows = await context.env.DB.prepare(`SELECT d.character_id, d.revision, a.release_id AS active_release,

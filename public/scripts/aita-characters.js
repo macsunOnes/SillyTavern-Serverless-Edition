@@ -51,7 +51,6 @@ let selectedOpening = 0;
 let selectedEntry = 0;
 let selectedRule = 0;
 let selectedPrompt = 0;
-let choicesSettings;
 
 const list = input => input.split('\n').map(value => value.trim()).filter(Boolean);
 const pretty = value => value === undefined ? '' : JSON.stringify(value, null, 2);
@@ -577,69 +576,10 @@ function worldEntries(world) {
         .map(([id, entry]) => ({ ...entry, uid: entry.uid ?? (/^\d+$/.test(id) ? Number(id) : id) })) };
 }
 
-$('editor').addEventListener('input', event => {
-    if (event.target.id === 'suggestion-prompt') return;
+$('editor').addEventListener('input', () => {
     unsaved = true;
     updateSummary();
 });
-const qwenSamplingInputs = Array.from(document.querySelectorAll('[data-qwen-field]'), group => {
-    const number = group.querySelector('input[type="number"]');
-    const slider = group.querySelector('input[type="range"]');
-    const reference = group.querySelector('.qwen-sampling-reference');
-    const noteId = number.getAttribute('aria-describedby');
-    const syncControls = () => {
-        const inherited = number.value === '' && !number.validity.badInput;
-        if (!number.validity.badInput) slider.value = inherited ? slider.defaultValue : number.value;
-        reference.hidden = !inherited;
-        number.setAttribute('aria-describedby', inherited ? `${reference.id} ${noteId}` : noteId);
-    };
-    number.placeholder = slider.defaultValue;
-    number.addEventListener('input', syncControls);
-    slider.addEventListener('input', () => {
-        number.value = slider.value;
-        syncControls();
-    });
-    syncControls();
-    return { field: group.dataset.qwenField, number, slider, syncControls };
-});
-
-async function editChoicesSettings(save = false) {
-    const field = $('suggestion-prompt');
-    if (save && !qwenSamplingInputs.every(({ number }) => number.reportValidity())) return;
-    const button = $('save-suggestion-prompt');
-    const status = $('suggestion-prompt-status');
-    const controls = [field, button, $('persona-prompt'), $('qwen-prompt'), ...qwenSamplingInputs.flatMap(({ number, slider }) => [number, slider])];
-    controls.forEach(control => { control.disabled = true; });
-    status.textContent = save ? '保存中…' : '读取中…';
-    try {
-        choicesSettings = save
-            ? await api('/choices', { prompt: field.value, personaPrompt: $('persona-prompt').value, qwenPrompt: $('qwen-prompt').value, ...Object.fromEntries(qwenSamplingInputs.map(({ field, number }) => [field, number.value === '' ? null : number.valueAsNumber])), version: choicesSettings.version }, 'PUT')
-            : await api('/choices');
-        $('story-model').textContent = choicesSettings.model || '未配置';
-        field.value = choicesSettings.prompt;
-        $('qwen-prompt').value = choicesSettings.qwenPrompt;
-        for (const { field, number, syncControls } of qwenSamplingInputs) {
-            number.value = choicesSettings[field] ?? '';
-            syncControls();
-        }
-        $('persona-prompt').value = choicesSettings.personaPrompt;
-        status.textContent = save ? '已保存' : '';
-    } catch (error) {
-        if (!choicesSettings) $('story-model').textContent = '读取失败';
-        status.textContent = error.message;
-    } finally {
-        controls.forEach(control => { control.disabled = !choicesSettings; });
-    }
-}
-$('save-suggestion-prompt').onclick = () => void editChoicesSettings(true);
-function showWorkspace() {
-    const system = location.hash === '#system-prompts';
-    $('system-prompts').hidden = !system;
-    $('characters').hidden = system;
-    if (system && !choicesSettings && !$('suggestion-prompt-status').textContent.startsWith('读取中')) void editChoicesSettings();
-}
-window.addEventListener('hashchange', showWorkspace);
-showWorkspace();
 const sectionButtons = [...document.querySelectorAll('[data-panel]')];
 for (const button of sectionButtons) {
     button.addEventListener('click', () => {

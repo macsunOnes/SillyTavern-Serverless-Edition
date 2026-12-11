@@ -1,6 +1,6 @@
 # TavernForge 角色工作台
 
-正式发布候选使用 `story.aita.life/aita/characters` 作为角色编辑首页。通过「发布与配置」可进入高级操作页，管理音色、正则、预设、系统提示词、采样参数和发布版本。现有角色目录、App API、管理员权限及数据库绑定继续沿用。
+正式角色工作台使用 `story.aita.life/aita/characters` 作为角色编辑首页。顶栏「系统提示词」在当前页面打开，集中管理模型、采样、Persona 和行动建议。通过「高级配置」管理音色、正则、预设和发布版本。现有角色目录、App API、管理员权限及数据库绑定继续沿用。
 
 | 工作台操作 | 服务端 |
 | --- | --- |
@@ -13,7 +13,7 @@
 
 ## 独立部署到 SillyTavern Express
 
-将 `public/aita-tavernforge.html` 复制为 SillyTavern 的 `public/tavernforge_sillytavern.html`。复制同名 CSS、`aita-tavernforge.js` 和 `vendor/aita-tavernforge/` 到对应静态目录。将 `integrations/sillytavern/tavernforge-st-adapter.js` 复制到 SillyTavern 的 `public/scripts/`，并将复制后 HTML 中的 `/scripts/aita-tavernforge-adapter.js` 改为 `/scripts/tavernforge-st-adapter.js`。从已登录的同源 ST 页面打开文件。
+将 `public/aita-tavernforge.html` 复制为 SillyTavern 的 `public/tavernforge_sillytavern.html`。复制同名 CSS、`aita-tavernforge.js`、`aita-tavernforge-settings.js` 和 `vendor/aita-tavernforge/` 到对应静态目录。将 `integrations/sillytavern/tavernforge-st-adapter.js` 复制到 SillyTavern 的 `public/scripts/`，并将复制后 HTML 中的 `/scripts/aita-tavernforge-adapter.js` 改为 `/scripts/tavernforge-st-adapter.js`。从已登录的同源 ST 页面打开文件。
 
 该适配器通过 `GET /csrf-token` 和同源会话调用原生角色卡、World Info 和 Chat Completion 接口。模型读取 ST 当前的 Chat Completion 配置。App 角色发布需要使用 aita 工作台。独立 ST 模式的对话分支同样只保留在当前页面内存中。
 

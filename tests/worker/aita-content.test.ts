@@ -129,6 +129,7 @@ it('serves TavernForge only to workbench staff and keeps the operations page ava
     const editorPage = await page('/aita/characters', editor);
     expect(await editorPage.text()).toBe('/aita-tavernforge.html');
     expect(editorPage.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(await (await page('/aita-characters.html', editor)).text()).toBe('/aita-tavernforge.html');
     expect(await (await page('/aita/characters/operations', editor)).text()).toBe('/aita-characters.html');
 });
 

@@ -61,6 +61,8 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
 
     return {
         canPublish: false,
+        readSystemSettings() { return request(root + '/choices'); },
+        saveSystemSettings(settings) { return request(root + '/choices', settings, 'PUT'); },
         async init() {
             const [catalog, books] = await Promise.all([
                 request(root), request('/api/worldinfo/list', {}),

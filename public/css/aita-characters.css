@@ -153,15 +153,3 @@ button[aria-pressed="true"] { background: var(--selected); border-color: #e1c4b6
 }
 
 header a { color: var(--accent-ink); }
-#system-prompts { max-width: 860px; margin: 14px auto; padding: 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-#system-prompts label { display: block; margin-top: 14px; }
-#system-prompts .row-actions { margin-top: 12px; }
-
-.qwen-sampling-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
-.qwen-sampling-field { border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
-#system-prompts .qwen-sampling-field label { margin: 0 0 6px; }
-.qwen-sampling-controls { display: grid; grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr); align-items: center; gap: 8px; }
-.qwen-sampling-controls input { width: 100%; }
-.qwen-sampling-controls input[type="number"] { font-variant-numeric: tabular-nums; }
-.qwen-sampling-controls input[type="range"] { padding-inline: 0; accent-color: var(--accent); }
-.qwen-sampling-field .field-note { margin: 4px 0 0; }
