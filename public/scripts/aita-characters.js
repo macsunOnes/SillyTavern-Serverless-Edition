@@ -51,6 +51,7 @@ let selectedOpening = 0;
 let selectedEntry = 0;
 let selectedRule = 0;
 let selectedPrompt = 0;
+let choicesSettings;
 
 const list = input => input.split('\n').map(value => value.trim()).filter(Boolean);
 const pretty = value => value === undefined ? '' : JSON.stringify(value, null, 2);
@@ -576,11 +577,37 @@ function worldEntries(world) {
         .map(([id, entry]) => ({ ...entry, uid: entry.uid ?? (/^\d+$/.test(id) ? Number(id) : id) })) };
 }
 
-$('editor').addEventListener('input', () => { unsaved = true; updateSummary(); });
+$('editor').addEventListener('input', event => {
+    if (event.target.id === 'suggestion-prompt') return;
+    unsaved = true;
+    updateSummary();
+});
+async function editChoicesSettings(save = false) {
+    const field = $('suggestion-prompt');
+    const button = $('save-suggestion-prompt');
+    const status = $('suggestion-prompt-status');
+    field.disabled = button.disabled = true;
+    status.textContent = save ? '保存中…' : '读取中…';
+    try {
+        choicesSettings = save
+            ? await api('/choices', { prompt: field.value, version: choicesSettings.version }, 'PUT')
+            : await api('/choices');
+        field.value = choicesSettings.prompt;
+        status.textContent = save ? '已保存' : '';
+    } catch (error) {
+        status.textContent = error.message;
+    } finally {
+        field.disabled = button.disabled = !choicesSettings;
+    }
+}
+$('save-suggestion-prompt').onclick = () => void editChoicesSettings(true);
 const sectionButtons = [...document.querySelectorAll('[data-panel]')];
 for (const button of sectionButtons) {
     button.addEventListener('click', () => {
         $('editor-fields').scrollTop = 0;
+        if (button.dataset.panel === 'choices-panel' && !choicesSettings && !$('suggestion-prompt-status').textContent.startsWith('读取中')) {
+            void editChoicesSettings();
+        }
         for (const item of sectionButtons) {
             const selected = item === button;
             item.setAttribute('aria-pressed', String(selected));

@@ -26,6 +26,7 @@
                 <button type="button" data-panel="world-panel" aria-pressed="false">世界书 <span id="world-count"></span></button>
                 <button type="button" data-panel="regex-panel" aria-pressed="false">正则规则 <span id="regex-count"></span></button>
                 <button type="button" data-panel="preset-panel" aria-pressed="false">对话预设</button>
+                <button type="button" data-panel="choices-panel" aria-pressed="false">行动建议</button>
             </div>
             <div id="editor-fields">
             <section id="profile-panel" class="editor-panel">
@@ -123,6 +124,15 @@
                     <button id="add-regex" type="button">新增规则</button>
                 </div>
                 <div id="rules" class="record-workspace"></div>
+            </section>
+            <section id="choices-panel" class="editor-panel" hidden>
+                <label>行动建议提示词<textarea id="suggestion-prompt" rows="8" maxlength="4000"
+                    aria-describedby="suggestion-prompt-note" disabled></textarea></label>
+                <p class="field-note" id="suggestion-prompt-note">供当前环境的所有角色使用。保存后，Choices 下一次生成时生效。{{suggestionNumber}} 表示本次建议条数。</p>
+                <div class="row-actions">
+                    <button id="save-suggestion-prompt" type="button" disabled>保存全局提示词</button>
+                    <span id="suggestion-prompt-status" class="field-note" role="status"></span>
+                </div>
             </section>
             <section id="preset-panel" class="editor-panel" hidden>
                 <label>导入 ST 对话预设 JSON<input id="preset-file" type="file" accept=".json"></label>

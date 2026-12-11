@@ -1,7 +1,7 @@
 import { HttpError, json, readJson, requireString, safeName } from '../http';
 import type { RouteContext, Router } from '../router';
 import { storyCover, type StoryContent } from './story-characters';
-import { storyReplyInstruction, streamCompletion } from './story';
+import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion } from './story';
 import { parseStoryPreset } from './story-preset';
 import { storyVoiceSample } from './story-fish';
 import { fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
@@ -283,6 +283,27 @@ export function registerAitaContentRoutes(router: Router) {
             FROM aita_character_drafts d LEFT JOIN aita_character_directory a USING (character_id)
             ORDER BY d.character_id`).all();
         return json({ characters: rows.results, can_publish: canPublish });
+    });
+    router.on('GET', root + '/choices', async context => {
+        allowed(context);
+        return json(await readStorySuggestionSettings(context.env.DB));
+    });
+    router.on('PUT', root + '/choices', async context => {
+        allowed(context, true);
+        const { prompt, version } = await readJson(context.request, 32_000);
+        if (typeof prompt !== 'string' || prompt.length > 4000 || (version !== null && typeof version !== 'string')) {
+            throw new HttpError(422, '行动建议提示词最多 4000 字，请核对配置版本。');
+        }
+        const now = Date.now();
+        const result = await context.env.DB.prepare(`INSERT INTO settings (section, key, value_json, etag, created_at, updated_at)
+            SELECT 'aita', 'choices_prompt', ?, ?, ?, ? WHERE ? IS NULL OR EXISTS (
+                SELECT 1 FROM settings WHERE section = 'aita' AND key = 'choices_prompt'
+            )
+            ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json,
+                etag = excluded.etag, updated_at = excluded.updated_at WHERE settings.etag = ?`)
+            .bind(JSON.stringify(prompt.trim()), crypto.randomUUID(), now, now, version, version).run();
+        if (!result.meta.changes) throw new HttpError(409, '全局提示词已被更新，请刷新后核对。');
+        return json(await readStorySuggestionSettings(context.env.DB));
     });
     router.on('POST', root + '/source', async context => {
         allowed(context);

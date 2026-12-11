@@ -105,3 +105,16 @@ it('holds cover and preset in the published snapshot without exposing draft conf
         .bind(published.release_id).first<{ content_json: string }>();
     expect(JSON.parse(persisted!.content_json).preset).toEqual({ name: '短回复', max_tokens: 400, temperature: 0.2 });
 });
+
+it('loads the default Choices prompt and version-checks global edits', async () => {
+    const endpoint = root + '/api/aita-content/choices';
+    const read = () => worker.fetch(new Request(endpoint) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    const initial = await (await read()).json<{ prompt: string; version: string | null }>();
+    expect(initial.prompt).toContain('{{suggestionNumber}}');
+    expect(initial.version).toBeNull();
+    expect((await send('/choices', { prompt: '测试全局候选', version: null }, 'PUT', editor)).status).toBe(403);
+    const saved = await (await send('/choices', { prompt: '测试全局候选', version: null }, 'PUT')).json<{ prompt: string; version: string }>();
+    expect(saved.prompt).toBe('测试全局候选');
+    expect((await send('/choices', { prompt: '旧版本写入', version: null }, 'PUT')).status).toBe(409);
+    expect(await (await read()).json()).toEqual(saved);
+});

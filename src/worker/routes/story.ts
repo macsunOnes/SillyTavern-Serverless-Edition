@@ -359,7 +359,20 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 12;
+const suggestionPromptVersion = 13;
+const suggestionOutputFormat = '每行用反引号包住「【简短动作标签】一句可直接发送的建议」。标签以 2 到 6 个字为宜。不要编号或解释。';
+const defaultStorySuggestionPrompt = [
+    '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句话。',
+    '变化语气和方向。有的缓和紧张，有的提高紧张感，有的出人意料，有的推进眼前情节。',
+    suggestionOutputFormat,
+].join('\n');
+
+export async function readStorySuggestionSettings(db: D1Database) {
+    const row = await db.prepare("SELECT value_json, etag FROM settings WHERE section = 'aita' AND key = 'choices_prompt'")
+        .first<{ value_json: string; etag: string }>();
+    const prompt = row ? JSON.parse(row.value_json) as string : '';
+    return { prompt: prompt || defaultStorySuggestionPrompt, version: row?.etag ?? null };
+}
 const suggestionHeaders = { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' };
 
 function suggestionEvent(suggestion: StorySuggestion, index: number) {
@@ -376,7 +389,8 @@ async function suggestReplies(context: RouteContext) {
     }
     const owner = context.identity.diagnosticId;
     const playerName = storyPlayerName(body.player_name);
-    const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, playerName ?? '']);
+    const settings = await readStorySuggestionSettings(context.env.STORY_CATALOG ?? context.env.DB);
+    const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, settings.version, playerName ?? '']);
     const row = await context.env.DB.prepare(`SELECT story.history_json, story.scene_json, story.character_id, story.release_id,
             COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json
         FROM liveavatar_story_turns story
@@ -412,11 +426,9 @@ async function suggestReplies(context: RouteContext) {
             const generate = async () => {
                 for (let attempt = 0; attempt < 4 && drafts.length < 4 && !signal.aborted; attempt++) {
                     const missing = 4 - drafts.length;
-                    const request = [
-                        `暂停角色扮演。只给出 ${missing} 条剧情建议，每条从玩家的视角写一句话。`,
-                        '变化语气和方向。有的缓和紧张，有的提高紧张感，有的出人意料，有的推进眼前情节。',
-                        '每行用反引号包住「【简短动作标签】一句可直接发送的建议」。标签以 2 到 6 个字为宜。不要编号或解释。',
-                    ].join('\n');
+                    const configured = settings.prompt.replaceAll('{{suggestionNumber}}', String(missing));
+                    const request = settings.prompt === defaultStorySuggestionPrompt ? configured
+                        : `${configured}\n只给出 ${missing} 条建议。\n${suggestionOutputFormat}`;
                     const messages = storyMessages(card, character.world, history, request, true, playerName, character.preset);
                     let cursor = 0;
                     let rejectedFormat = 0;

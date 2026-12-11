@@ -241,7 +241,7 @@ it('keeps stories per character, and restores inherited scenes without action se
         .not.toEqual(expect.arrayContaining([expect.objectContaining({ session })]));
 });
 
-it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams drafts without replacing actions (%s)', async (retry) => {
+it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global prompt'])('streams drafts without replacing actions (%s)', async (retry) => {
     let upstream!: ReadableStreamDefaultController<Uint8Array>;
     const encoder = new TextEncoder();
     const run = vi.fn().mockImplementation(() => Promise.resolve(new Response(
@@ -262,6 +262,10 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     const { response: started } = await send('start', {});
     const opening = await started.json<{ session: string; turn: { actions: unknown } }>();
     const { session } = opening;
+    if (retry === 'global prompt') {
+        await env.DB.prepare("INSERT INTO settings (section, key, value_json, etag, created_at, updated_at) VALUES ('aita', 'choices_prompt', ?, 'test', 0, 0)")
+            .bind(JSON.stringify('从玩家视角起草 {{suggestionNumber}} 条新线索。')).run();
+    }
     const { response, context } = await send('suggestions', { session, player_name: '新竹', previous: ['我先问候。'] });
     expect(response.headers.get('content-type')).toContain('application/x-ndjson');
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -270,7 +274,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     expect(messages.map((message: { role: string }) => message.role)).toEqual(['system', 'user', 'assistant', 'user']);
     expect(messages[0].content).toContain(JSON.stringify({ player_name: '新竹' }));
     expect(messages[2].content).toContain('进来吧');
-    expect(messages[3].content).toContain('只给出 4 条剧情建议');
+    expect(messages[3].content).toContain(retry === 'global prompt' ? '起草 4 条新线索' : '只给出 4 条剧情建议');
     expect(messages[3].content).not.toContain('我先问候。');
     delta('无法解析的说明。\n`【探听动静】我在门边停下，');
     delta('问她刚才听到了什么。`\n');
@@ -280,7 +284,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
     const remaining = '1. 【照亮门外】我把灯提高，照向门外。\n- 我请她坐下来谈，想问她赵乾去了哪里。\n【查看井台】我决定先去井边看看。';
-    if (retry !== 'complete') {
+    if (retry === 'short' || retry === 'interrupted' || retry === 'short then interrupted') {
         const ending = retry === 'interrupted' ? 'data: {"error":"upstream failure"}\n\n' : 'data: [DONE]\n\n';
         upstream.enqueue(encoder.encode(ending));
         upstream.close();
