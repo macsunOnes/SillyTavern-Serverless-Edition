@@ -265,8 +265,9 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     const opening = await started.json<{ session: string; turn: { actions: unknown } }>();
     const { session } = opening;
     if (retry === 'global prompt') {
+        await env.DB.prepare("UPDATE ai_capability_profiles SET model_id = '@cf/qwen/qwen3.8-27b' WHERE capability = 'chat'").run();
         await env.DB.prepare("INSERT INTO settings (section, key, value_json, etag, created_at, updated_at) VALUES ('aita', 'choices_prompt', ?, 'test', 0, 0)")
-            .bind(JSON.stringify('从玩家视角起草 {{suggestionNumber}} 条新线索。')).run();
+            .bind(JSON.stringify({ prompt: '从玩家视角起草 {{suggestionNumber}} 条新线索。', temperature: 0, top_p: 0.75, top_k: 17, repetition_penalty: 1.2 })).run();
     }
     const { response, context } = await send('suggestions', { session, player_name: '新竹', previous: ['我先问候。'] });
     expect(response.headers.get('content-type')).toContain('application/x-ndjson');
@@ -274,6 +275,9 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
     const messages = run.mock.calls[0]?.[1].messages;
     expect(messages.map((m: { role: string }) => m.role)).toEqual(['system', 'user']);
+    if (retry === 'global prompt') {
+        expect(run.mock.calls[0]?.[1]).toMatchObject({ temperature: 0, top_p: 0.75, top_k: 17, repetition_penalty: 1.2 });
+    }
     expect(messages[0].content).toContain(retry === 'global prompt' ? '起草 4 条新线索' : '只给出 4 条剧情建议');
     expect(messages[0].content).toContain('新竹');
     expect(messages[0].content).toContain('进来吧');

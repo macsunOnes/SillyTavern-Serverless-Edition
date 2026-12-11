@@ -582,27 +582,39 @@ $('editor').addEventListener('input', event => {
     unsaved = true;
     updateSummary();
 });
+const qwenSamplingInputs = Array.from(document.querySelectorAll('[data-qwen-field]'), group => {
+    const number = group.querySelector('input[type="number"]');
+    const slider = group.querySelector('input[type="range"]');
+    const syncSlider = () => { slider.value = number.value === '' ? slider.defaultValue : number.value; };
+    number.addEventListener('input', syncSlider);
+    slider.addEventListener('input', () => { number.value = slider.value; });
+    return { field: group.dataset.qwenField, number, slider, syncSlider };
+});
+
 async function editChoicesSettings(save = false) {
     const field = $('suggestion-prompt');
-    const temp = $('qwen-temperature');
-    if (save && !temp.reportValidity()) return;
+    if (save && !qwenSamplingInputs.every(({ number }) => number.reportValidity())) return;
     const button = $('save-suggestion-prompt');
     const status = $('suggestion-prompt-status');
-    $('qwen-prompt').disabled = $('qwen-temperature').disabled = $('persona-prompt').disabled = field.disabled = button.disabled = true;
+    const controls = [field, button, $('persona-prompt'), $('qwen-prompt'), ...qwenSamplingInputs.flatMap(({ number, slider }) => [number, slider])];
+    controls.forEach(control => { control.disabled = true; });
     status.textContent = save ? '保存中…' : '读取中…';
     try {
         choicesSettings = save
-            ? await api('/choices', { prompt: field.value, personaPrompt: $('persona-prompt').value, qwenPrompt: $('qwen-prompt').value, temperature: temp.value === '' ? null : temp.valueAsNumber, version: choicesSettings.version }, 'PUT')
+            ? await api('/choices', { prompt: field.value, personaPrompt: $('persona-prompt').value, qwenPrompt: $('qwen-prompt').value, ...Object.fromEntries(qwenSamplingInputs.map(({ field, number }) => [field, number.value === '' ? null : number.valueAsNumber])), version: choicesSettings.version }, 'PUT')
             : await api('/choices');
         field.value = choicesSettings.prompt;
         $('qwen-prompt').value = choicesSettings.qwenPrompt;
-        temp.value = choicesSettings.temperature ?? '';
+        for (const { field, number, syncSlider } of qwenSamplingInputs) {
+            number.value = choicesSettings[field] ?? '';
+            syncSlider();
+        }
         $('persona-prompt').value = choicesSettings.personaPrompt;
         status.textContent = save ? '已保存' : '';
     } catch (error) {
         status.textContent = error.message;
     } finally {
-        $('qwen-prompt').disabled = $('qwen-temperature').disabled = $('persona-prompt').disabled = field.disabled = button.disabled = !choicesSettings;
+        controls.forEach(control => { control.disabled = !choicesSettings; });
     }
 }
 $('save-suggestion-prompt').onclick = () => void editChoicesSettings(true);

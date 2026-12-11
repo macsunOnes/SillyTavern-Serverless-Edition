@@ -267,9 +267,18 @@ function qwenTextMessage(message: JsonObject): JsonObject {
     return { ...message, content: text };
 }
 
-export type QwenSettings = {qwenPrompt: string; temperature: number | null};
+export const qwenSamplingLimits = {
+    temperature: { min: 0, max: 2 },
+    top_p: { min: 0.01, max: 1 },
+    top_k: { min: 1, max: 200, integer: true },
+    repetition_penalty: { min: 1, max: 2 },
+} as const;
+export const qwenSamplingFields = Object.keys(qwenSamplingLimits) as (keyof typeof qwenSamplingLimits)[];
+export type QwenSettings = { qwenPrompt: string } & Record<keyof typeof qwenSamplingLimits, number | null>;
 export function applyStoryQwenSettings(payload: JsonObject, settings: QwenSettings) {
-    if (settings.temperature !== null) payload.temperature = settings.temperature;
+    for (const field of qwenSamplingFields) {
+        if (settings[field] != null) payload[field] = settings[field];
+    }
     if (!settings.qwenPrompt) return;
     const messages = payload.messages as JsonObject[];
     const first = messages[0];

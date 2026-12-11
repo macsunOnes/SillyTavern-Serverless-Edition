@@ -1,6 +1,6 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
-import { invokeCapability, type QwenSettings } from './ai';
+import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
 import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
@@ -380,7 +380,20 @@ export async function readStorySuggestionSettings(db: D1Database) {
         .first<{ value_json: string; etag: string }>();
     const stored = row ? JSON.parse(row.value_json) : null;
     const prompt = typeof stored === 'string' ? stored : stored?.prompt;
-    return { prompt: prompt || defaultStorySuggestionPrompt, personaPrompt: stored?.personaPrompt || defaultPersonaPrompt, qwenPrompt: String(stored?.qwenPrompt ?? ''), temperature: typeof stored?.temperature === 'number' ? stored.temperature : null, version: row?.etag ?? null };
+    const settings: QwenSettings & { prompt: string; personaPrompt: string; version: string | null } = {
+        prompt: prompt || defaultStorySuggestionPrompt,
+        personaPrompt: stored?.personaPrompt || defaultPersonaPrompt,
+        qwenPrompt: String(stored?.qwenPrompt ?? ''),
+        temperature: null,
+        top_p: null,
+        top_k: null,
+        repetition_penalty: null,
+        version: row?.etag ?? null,
+    };
+    for (const field of qwenSamplingFields) {
+        if (typeof stored?.[field] === 'number') settings[field] = stored[field];
+    }
+    return settings;
 }
 const suggestionHeaders = { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' };
 
