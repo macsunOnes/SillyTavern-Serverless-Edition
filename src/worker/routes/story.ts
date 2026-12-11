@@ -360,10 +360,11 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 
 type StorySuggestion = { label: string; text: string };
 const suggestionPromptVersion = 24;
-const suggestionOutputFormat = '每行写一句玩家能直接发送的话，用【】标出句中玩家正在做的动作，作为标签。说清亲属属于谁。同回合换批时更换行动目的和结果。不要编号或解释。';
+const suggestionOutputFormat = '每行格式为【标签】正文。从完整正文摘取关键短语作为标签。说清亲属属于谁。同回合换批时更换行动目的。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
     '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
     '根据开场中对玩家的称呼、双方的处境和最近已发生的事，保持玩家身份。只写玩家这一侧，不代写对方的反应或决定。每条给出不同的实质推进方向，例如作出决定、取得线索、改变关系或采取下一步行动。避免原地等待、仅换措辞或重演已发生的事。',
+    '句首自由，可以直接提问、称呼对方、发出邀请或采取行动，自然需要时也可以自称。不要扮演对话角色、旁白或系统，不描述对方的动作或内心。',
     suggestionOutputFormat,
 ].join('\n');
 
