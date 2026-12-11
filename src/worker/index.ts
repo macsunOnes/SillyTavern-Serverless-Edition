@@ -68,6 +68,10 @@ export default {
         const url = new URL(request.url);
         let origin: string | undefined;
         try {
+            if (env.AITA_ST_WEB_DISABLED === 'true' && url.origin === env.AITA_STORY_ORIGIN &&
+                ['/', '/index', '/index.html'].includes(url.pathname)) {
+                return withSecurityHeaders(new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } }));
+            }
             if (url.pathname.startsWith('/v1/story/')) {
                 const account = await requireAitaStoryAccount(request, env);
                 const identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };

@@ -21,6 +21,8 @@
     "not_found_handling": "none",
     "run_worker_first": [
       "/",
+      "/index",
+      "/index.html",
       "/api/*",
       "/aita/auth/*",
       "/version",
@@ -118,6 +120,7 @@
     "TEST_BYPASS_ACCESS": "false",
     "APP_ORIGIN_ALIAS": "https://story.aita.life",
     "AITA_STORY_ORIGIN": "https://story.aita.life",
+    "AITA_ST_WEB_DISABLED": "true",
     "AITA_WORKBENCH_ORIGIN": "https://studio.aita.life",
     "AITA_WORKBENCH_ADMIN_EMAIL": "macsetsun@gmail.com",
     "AITA_ACCOUNT_ORIGIN": "https://api-staging.aita.life"

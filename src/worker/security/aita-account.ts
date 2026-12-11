@@ -7,6 +7,7 @@ declare global {
         AITA_CONTENT?: D1Database;
         AITA_CONTENT_MEDIA?: R2Bucket;
         AITA_STORY_ORIGIN?: string;
+        AITA_ST_WEB_DISABLED?: string;
     }
 }
 
