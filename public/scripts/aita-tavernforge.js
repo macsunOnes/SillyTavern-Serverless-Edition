@@ -13,7 +13,7 @@ const initialState = {
     charTab: 'basic', loreTab: 'entries', searchQuery: '', activeTagFilter: '',
     loreFilter: 'all', sidebarView: 'grouped', charBookSubTab: 'entries',
     selectedCharBookEntryUid: 0, mergeLinkedOnExport: true, loreScopeToChar: false,
-    tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 600,
+    tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 380,
     rightSplitPercent: 62, userName: '你', chatTrees: {}, simulatorInput: '',
     characters: [], lorebooks: [],
 };
@@ -922,7 +922,7 @@ function renderRightSidebar() {
         return;
     }
     aside.classList.remove('hidden');
-    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 600)));
+    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 380)));
     aside.style.width = (window.innerWidth < 640 ? '100vw' : targetW + 'px');
     const topPct = Math.max(30, Math.min(80, Number(state.rightSplitPercent || 62)));
 
