@@ -267,37 +267,32 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
     const messages = run.mock.calls[0]?.[1].messages;
-    expect(messages).toHaveLength(3);
-    expect(messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('小院') });
-    expect(messages[0].content).toContain(JSON.stringify('新竹'));
-    expect(messages[0].content.length).toBeLessThanOrEqual(7000);
-    expect(messages[1]).toMatchObject({ role: 'assistant', content: expect.any(String) });
-    expect(messages[2]).toMatchObject({ role: 'user', content: expect.stringContaining('这次只输出 4 行') });
-    expect(messages[2].content).toContain('改换眼前计划');
-    expect(messages[2].content).not.toContain('我先问候。');
-    expect(messages[2].content).toContain('其他人物即使出现在资料、旧回合、回忆或台词里');
-    delta('【1】无效标签。\n【当面问话】我转身对赵乾说：“木桶是你踢翻的吗？”\n【打招呼】我先问候！\n【探');
-    delta('听动静】我在门边停下，');
-    delta('问她刚才听到了什么。\n');
+    expect(messages.map((message: { role: string }) => message.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(messages[0].content).toContain(JSON.stringify({ player_name: '新竹' }));
+    expect(messages[2].content).toContain('进来吧');
+    expect(messages[3].content).toContain('只给出 4 条剧情建议');
+    expect(messages[3].content).not.toContain('我先问候。');
+    delta('无法解析的说明。\n`我在门边停下，');
+    delta('问她刚才听到了什么。`\n');
     expect(await reader.read()).toMatchObject({
-        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '探听动静', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
+        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    const remaining = '1. 【照亮门外】我把灯提高，照向门外。\n- [坐下谈谈]：我请她坐下来谈，想问她赵乾去了哪里。\n**【查看井台】** 我决定先去井边看看。';
+    const remaining = '1. 我把灯提高，照向门外。\n- 我请她坐下来谈，想问她赵乾去了哪里。\n<suggestion_4>我决定先去井边看看。</suggestion_4>';
     if (retry !== 'complete') {
         const ending = retry === 'interrupted' ? 'data: {"error":"upstream failure"}\n\n' : 'data: [DONE]\n\n';
         upstream.enqueue(encoder.encode(ending));
         upstream.close();
         await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
-        expect(run.mock.calls[1]?.[1].messages.at(-1).content).toContain('这次只输出 3 行');
+        expect(run.mock.calls[1]?.[1].messages.at(-1).content).toContain('只给出 3 条剧情建议');
     }
     if (retry === 'short then interrupted') {
         delta('非标准输出，不加入本批。\n');
         upstream.enqueue(encoder.encode('data: {"error":"upstream failure"}\n\n'));
         upstream.close();
         await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
-        expect(run.mock.calls[2]?.[1].messages.at(-1).content).toContain('这次只输出 3 行');
+        expect(run.mock.calls[2]?.[1].messages.at(-1).content).toContain('只给出 3 条剧情建议');
     }
     delta(remaining);
     upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
@@ -305,9 +300,9 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     let tail = '';
     for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
     expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-        { type: 'suggestion', index: 1, label: '照亮门外', text: '我把灯提高，照向门外。' },
-        { type: 'suggestion', index: 2, label: '坐下谈谈', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
-        { type: 'suggestion', index: 3, label: '查看井台', text: '我决定先去井边看看。' },
+        { type: 'suggestion', index: 1, label: '', text: '我把灯提高，照向门外。' },
+        { type: 'suggestion', index: 2, label: '', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
+        { type: 'suggestion', index: 3, label: '', text: '我决定先去井边看看。' },
         { type: 'done' },
     ]);
     await waitOnExecutionContext(context);
