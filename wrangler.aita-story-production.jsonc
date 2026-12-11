@@ -41,6 +41,12 @@
       "/aita-characters.html"
     ]
   },
+  "services": [
+    {
+      "binding": "AITA_ACCOUNT_SERVICE",
+      "service": "liveavatar-accounts-staging"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

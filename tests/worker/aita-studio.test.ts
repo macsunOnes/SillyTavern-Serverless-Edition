@@ -35,6 +35,22 @@ describe('aita workbench browser access', () => {
         expect(studioDataPath('/api/worldinfo/edit')).toBe(true);
     });
 
+    it('exchanges an OAuth code through the account service binding and handles rejected codes', async () => {
+        const state = 'aita-web-' + 'a'.repeat(43);
+        const verifier = 'b'.repeat(43);
+        const code = 'c'.repeat(43);
+        const callback = request(`/aita/auth/callback?state=${state}&code=${code}`, {
+            headers: { cookie: `__Host-aita-studio-login=${state}.${verifier}` },
+        });
+        const exchange = vi.fn(async (_sent: Request) => new Response(null, { status: 401 }));
+        const settings = { ...env, AITA_ACCOUNT_SERVICE: { fetch: exchange } as unknown as Fetcher };
+        await expect(studioResponse(callback, new URL(callback.url), settings)).rejects.toMatchObject({ status: 401 });
+        expect(exchange).toHaveBeenCalledOnce();
+        const sent = exchange.mock.calls[0]![0];
+        expect(new URL(sent.url).pathname).toBe('/v1/auth/exchange');
+        expect(await sent.json()).toEqual({ code, code_verifier: verifier });
+    });
+
     it('requires a verified administrator identity even for a registered aita session', async () => {
         const prepare = vi.fn()
             .mockReturnValueOnce({ bind: () => ({ first: async () => ({ id: 'registered', issuer: 'https://accounts.google.com' }) }) })
