@@ -112,7 +112,7 @@
     "AITA_STORY_ORIGIN": "https://story.aita.life",
     "AITA_WORKBENCH_ORIGIN": "https://studio.aita.life",
     "AITA_WORKBENCH_ADMIN_EMAIL": "macsetsun@gmail.com",
-    "AITA_ACCOUNT_ORIGIN": "https://liveavatar-accounts-staging.macsetsun.workers.dev"
+    "AITA_ACCOUNT_ORIGIN": "https://api-staging.aita.life"
   },
   "observability": {
     "enabled": true,
