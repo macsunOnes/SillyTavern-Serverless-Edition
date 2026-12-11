@@ -901,6 +901,7 @@ async function sendChatMessage(char, text) {
                 branch.nodes.slice(-4).map(node => node.content).join('\n')).activated : [],
         });
     } catch (err) {
+        activeReplies.delete(branch.id);
         branch.nodes.pop();
         if (tree.activeBranchId === branch.id) tree.activeNodeId = branch.nodes.at(-1)?.id;
         renderRightSidebar();
@@ -911,7 +912,6 @@ async function sendChatMessage(char, text) {
         showToast(err.message, 'error');
         return;
     } finally {
-        activeReplies.delete(branch.id);
         const pending = document.querySelector('[data-streaming-branch]');
         if (pending?.dataset.streamingBranch === branch.id) {
             for (const row of pending.children) {
@@ -941,6 +941,11 @@ async function sendChatMessage(char, text) {
     else if (voiceReply) charNode.audioUnavailable = true;
     branch.nodes.push(charNode);
     if (tree.activeBranchId === branch.id) tree.activeNodeId = charNode.id;
+    if (!ApiService.isOfficial && !branch.publishedSession) {
+        try { await ApiService.saveDraftStory(char, branch); }
+        catch (error) { showToast('草稿故事未保存：' + error.message, 'error'); }
+    }
+    activeReplies.delete(branch.id);
     saveState();
     renderRightSidebar();
     if (playingSegment && getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
@@ -960,7 +965,7 @@ async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText 
     const idx = srcBranch.nodes.findIndex(n => n.id === nodeId);
     if (idx === -1 || activeReplies.has(sourceBranchId)) return;
 
-    let fork;
+    let fork, draftFork;
     if (srcBranch.publishedSession) {
         const sequence = srcBranch.nodes[idx].storySequence;
         if (!Number.isSafeInteger(sequence)) {
@@ -973,14 +978,23 @@ async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText 
             showToast(error.message, 'error');
             return;
         }
+    } else if (!ApiService.isOfficial) {
+        try {
+            await ApiService.saveDraftStory(char, srcBranch);
+            draftFork = await ApiService.forkDraftStory(char, srcBranch, nodeId);
+        } catch (error) {
+            showToast(error.message, 'error');
+            return;
+        }
     }
     const branchCount = Object.keys(tree.branches).length;
     const newBranchId = uidGen('branch');
     const slicedNodes = srcBranch.nodes.slice(0, idx + 1).map(n => ({ ...n }));
     tree.branches[newBranchId] = {
         id: newBranchId,
-        name: fork?.title ?? `分支 ${branchCount}（从第 ${idx + 1} 条消息）`,
+        name: fork?.title ?? draftFork?.name ?? `分支 ${branchCount}（从第 ${idx + 1} 条消息）`,
         ...(fork && { publishedSession: fork.session, main_chat: fork.main_chat }),
+        ...(draftFork && { draftStoryId: draftFork.id, draftRevision: draftFork.revision, main_chat: draftFork.main_chat }),
         parentBranchId: sourceBranchId,
         forkFromNodeId: nodeId,
         openingId: srcBranch.openingId,
@@ -1293,6 +1307,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
     const menu = aside.querySelector('#phone-story-menu');
     if (!menu) return;
     const create = aside.querySelector('#phone-new-story');
+    const createDraft = aside.querySelector('#phone-new-draft-story');
     const list = aside.querySelector('#phone-story-list');
     const feedback = aside.querySelector('#phone-story-feedback');
     function select(target) {
@@ -1332,11 +1347,25 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         if (!menu.open) return;
         list.replaceChildren();
         feedback.textContent = '';
-        for (const local of Object.values(tree.branches).filter(item => !item.publishedSession)) {
+        for (const local of Object.values(tree.branches).filter(item => !item.publishedSession && !item.draftRevision)) {
             addOption(local.name, local.id === branch.id, () => select(local));
         }
-        if (!char._aita?.active_release) return;
         try {
+            const { stories } = await ApiService.listDraftStories(char);
+            if (!menu.isConnected || !menu.open) return;
+            for (const story of stories) {
+                const local = Object.values(tree.branches).find(item => item.draftStoryId === story.id);
+                addOption('草稿 · ' + story.name, local?.id === branch.id, async () => {
+                    if (local?.draftRevision === story.revision) return select(local);
+                    const opened = await ApiService.readDraftStory(char, story.id);
+                    const id = local?.id ?? uidGen('branch');
+                    const restored = { id, name: opened.name, openingId: opened.opening_id, nodes: opened.nodes,
+                        draftStoryId: opened.id, draftRevision: opened.revision, main_chat: opened.main_chat };
+                    tree.branches[id] = restored;
+                    select(restored);
+                });
+            }
+            if (!char._aita?.active_release) return;
             const { sessions } = await ApiService.listPublishedStories(char);
             if (!menu.isConnected || !menu.open) return;
             for (const { session, title, updatedAt } of sessions) {
@@ -1353,6 +1382,23 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
             feedback.textContent = error.message;
         }
     };
+    async function newDraftStory() {
+        const id = uidGen('branch');
+        const first = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][openingId] ?? '';
+        const created = { id, name: '新草稿故事', openingId, nodes: [
+            { id: uidGen('node'), turn: 1, role: 'char', content: first },
+        ] };
+        await ApiService.saveDraftStory(char, created);
+        tree.branches[id] = created;
+        select(created);
+    }
+
+    if (createDraft) createDraft.onclick = async () => {
+        createDraft.disabled = true;
+        try { await newDraftStory(); }
+        catch (error) { feedback.textContent = error.message; }
+        finally { createDraft.disabled = false; }
+    };
     create.onclick = async () => {
         create.disabled = true;
         try {
@@ -1360,13 +1406,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
                 const opened = await ApiService.startPublishedStory(char, openingId, state.userName);
                 select(fromHistory(opened.session, '新故事', [{ turn: opened.turn }]));
             } else {
-                const id = uidGen('branch');
-                const first = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][openingId] ?? '';
-                const created = { id, name: '新故事', openingId, nodes: [
-                    { id: uidGen('node'), turn: 1, role: 'char', content: first },
-                ] };
-                tree.branches[id] = created;
-                select(created);
+                await newDraftStory();
             }
         } catch (error) {
             feedback.textContent = error.message;
@@ -1448,6 +1488,7 @@ function renderRightSidebar() {
                   <summary>故事</summary>
                   <div class="story-menu-panel">
                     <button id="phone-new-story" type="button">新建故事</button>
+                    ${char._aita?.active_release ? '<button id="phone-new-draft-story" type="button">新建草稿故事</button>' : ''}
                     <div id="phone-story-list" aria-label="故事列表"></div>
                     <div id="phone-story-feedback" aria-live="polite"></div>
                   </div>
