@@ -46,6 +46,40 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
         };
     }
 
+    async function generatePublishedReply(session, text) {
+        const response = await fetch('/v1/story/say', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ session, text, voice: true }),
+        });
+        if (!response.ok || !response.body) throw new Error('发布版续写失败，请检查登录或重新开始试玩。');
+        const segments = new Map();
+        let turn, failure;
+        function readEvent(line) {
+            if (!line.trim()) return;
+            const event = JSON.parse(line);
+            if (event.type === 'final') turn = event.turn;
+            if (event.type === 'error') failure = event.error;
+            if (event.type === 'voice.reset') segments.clear();
+            if (event.type === 'voice.error') segments.delete(event.segment);
+            if (event.type !== 'voice.chunk') return;
+            const chunks = segments.get(event.segment) ?? [];
+            chunks.push(Uint8Array.from(atob(event.audio), byte => byte.charCodeAt(0)));
+            segments.set(event.segment, chunks);
+        }
+        let buffered = '';
+        for await (const text of response.body.pipeThrough(new TextDecoderStream())) {
+            const lines = (buffered + text).split('\n');
+            buffered = lines.pop();
+            lines.forEach(readEvent);
+        }
+        readEvent(buffered);
+        if (!turn) throw new Error(failure || '发布版续写没有返回完整内容。');
+        const parts = [...segments.keys()].sort((a, b) => a - b).flatMap(key => segments.get(key));
+        return { turn, content: turn.blocks.map(block => block.text).join('\n'),
+            audio: parts.length ? new Blob(parts, { type: 'audio/mpeg' }) : null };
+    }
+
     async function toJpeg(dataUrl) {
         const image = new Image();
         image.src = dataUrl;
@@ -108,6 +142,9 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             const { revision } = await request(rolePath(char) + '/draft', { ...payload, revision: metadata.revision }, 'PUT');
             char._aita = { ...metadata, revision, draft: payload };
             if (payload.cover) char._avatar = `${root}/cover/${payload.cover}`;
+            if (!metadata.active_release && payload.cover) {
+                char._aita.preview_background_path = `${root}/cover/${payload.cover}`;
+            }
             delete char._originalFile;
         },
         async publishCharacter(char) {
@@ -117,8 +154,8 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             await this.refreshReleases(char);
         },
         async refreshReleases(char) {
-            const { active_release, releases } = await request(rolePath(char) + '/draft');
-            Object.assign(char._aita, { active_release, releases });
+            const { active_release, releases, preview_background_path } = await request(rolePath(char) + '/draft');
+            Object.assign(char._aita, { active_release, releases, preview_background_path });
         },
         async restoreCharacter(char, release_id) {
             await request(rolePath(char) + '/restore', { release_id, active_release: char._aita.active_release });
@@ -151,6 +188,11 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             if (book._stFileId) await request('/api/worldinfo/delete', { name: book._stFileId });
         },
+        startPublishedStory(char, openingId, playerName) {
+            return request('/v1/story/start', { character_id: char._id, release_id: char._aita.active_release,
+                opening_id: String(openingId), player_name: playerName });
+        },
+        generatePublishedReply,
         async previewOpening(char, openingId) {
             const { openings } = await request(root + '/preview', { ...draftPayload(char), opening_id: openingId });
             const opening = openings[openingId];

@@ -47,7 +47,18 @@
 #system-prompts .qwen-sampling-controls input[type="number"] { @apply mt-0 tabular-nums; }
 .qwen-sampling-controls input[type="range"] { @apply w-full accent-indigo-600; }
 
+.story-preview-viewport {
+    container-type: size;
+    align-items: center;
+    justify-content: center;
+    background: #101722;
+}
 .story-preview {
+    /* iPhone 17 Pro logical screen dimensions. */
+    width: min(100cqw, calc(100cqh * 402 / 874));
+    height: auto;
+    aspect-ratio: 402 / 874;
+    flex: none;
     position: relative;
     isolation: isolate;
     color: #f2f6fc;
@@ -83,7 +94,7 @@
 }
 .story-preview-status {
     flex: none;
-    min-height: clamp(72px, 17vh, 216px);
+    min-height: 31%;
     display: flex;
     flex-direction: column;
     justify-content: end;
@@ -95,11 +106,16 @@
 .story-preview-status div { display: flex; align-items: baseline; gap: .45rem; }
 .story-preview-status svg { align-self: center; width: .92rem; height: .92rem; flex-shrink: 0; }
 .story-preview #phone-chat-scroll {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
     color: inherit;
     background: transparent;
     padding: .45rem .85rem .75rem;
     font-size: .875rem;
 }
+.story-preview-messages { margin-top: auto; flex: none; min-width: 0; }
 .story-preview-line { display: flex; align-items: flex-start; gap: .5rem; margin: .55rem 0; }
 .story-preview-line > :first-child { width: 1.5rem; height: 1.5rem; }
 .story-preview-bubble, .story-preview-user {
@@ -109,11 +125,20 @@
     overflow-wrap: anywhere;
 }
 .story-preview-bubble > div, .story-preview-bubble em, .story-preview-user { white-space: pre-wrap; }
-.story-preview-bubble { max-width: calc(100% - 2rem); background: #32495be8; }
+.story-preview-bubble { min-width: 0; max-width: calc(100% - 2rem); background: #32495be8; }
 .story-preview-user { margin: .5rem 0 .5rem auto; width: fit-content; max-width: 85%; background: #305681; }
 .story-preview-bubble em, .story-preview-bubble small { display: block; color: #c6d1df; font-size: .78rem; }
 .story-preview-bubble em { margin-top: .3rem; }
 .story-preview-narration { margin: .42rem 0 .42rem 2rem; color: #ced7e3; font-size: .8rem; line-height: 1.45; }
 .story-preview > div:last-child { background: #131d2acc; border-color: #dbeafe26; }
-.story-preview #phone-chat-input { color: #f2f6fc; background: #253142; border-radius: 1rem; }
+.story-preview #phone-chat-input { min-width: 0; color: #f2f6fc; background: #253142; border-radius: 1rem; }
 .story-preview #btn-phone-send { background: #35577a; border-radius: 50%; }
+.story-preview-controls {
+    flex: none;
+    padding: .25rem .75rem;
+    font-size: .75rem;
+    color: #c8def5;
+    background: #131d2acc;
+}
+.story-preview-controls button:disabled { opacity: .6; }
+.story-preview-audio { display: block; width: 100%; max-width: 100%; height: 2rem; }
