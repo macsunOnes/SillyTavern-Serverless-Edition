@@ -1125,9 +1125,10 @@ function bindPlaytestVoice(scope, aside = scope) {
     }
 }
 
-function bindPublishedComposer(aside, char, branch, input) {
+function bindStoryAssistance(aside, char, branch, input, visibleNodes) {
     const panel = aside.querySelector('#published-suggestions-panel');
     if (!panel) return;
+    const current = branch.publishedSession ? branch : { ...branch, nodes: visibleNodes };
     const toggle = aside.querySelector('#btn-published-suggestions');
     const draft = aside.querySelector('#btn-published-draft');
     const refresh = aside.querySelector('#btn-published-refresh');
@@ -1141,7 +1142,7 @@ function bindPublishedComposer(aside, char, branch, input) {
         refresh.disabled = true;
         rows.textContent = '正在生成建议…';
         try {
-            const result = await ApiService.publishedSuggestions(branch.publishedSession, state.userName, previous);
+            const result = await ApiService.storySuggestions(char, current, state.userName, previous);
             if (!panel.isConnected) return;
             suggestions = result;
             rows.replaceChildren(...suggestions.map(({ label, text }) => {
@@ -1187,7 +1188,7 @@ function bindPublishedComposer(aside, char, branch, input) {
         show(false);
         draft.disabled = true;
         try {
-            const text = await ApiService.publishedPlayerDraft(branch.publishedSession, state.userName);
+            const text = await ApiService.storyPlayerDraft(char, current, state.userName);
             if (input.isConnected && !input.value.trim()) {
                 input.value = text;
                 fitPlaytestComposer(input);
@@ -1544,7 +1545,7 @@ function renderRightSidebar() {
               </div>
             </div>
 
-            ${branch.publishedSession ? `<section id="published-suggestions-panel" class="story-suggestions" hidden>
+            ${appPreview ? `<section id="published-suggestions-panel" class="story-suggestions" hidden>
               <div><strong>回复建议</strong><button id="btn-published-refresh" type="button">换一批</button></div>
               <div id="published-suggestion-rows" aria-live="polite"></div>
             </section>` : ''}
@@ -1553,7 +1554,7 @@ function renderRightSidebar() {
               ${appPreview ? `<button type="button" id="phone-keyboard-mode" class="story-composer-action story-input-mode" aria-label="切换到语音输入"></button>
                 <button type="button" id="phone-hold-to-talk" class="story-hold-to-talk" hidden>按住说话</button>` : ''}
               <textarea id="phone-chat-input" rows="1" placeholder="以「${escapeHtml(state.userName || '你')}」身份发送消息..." class="flex-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs resize-none max-h-24 focus:outline-none focus:ring-1 focus:ring-indigo-500"></textarea>
-              ${branch.publishedSession ? `
+              ${appPreview ? `
                 <button id="btn-published-draft" class="story-composer-action" type="button" aria-label="代我写" title="代我写" ${activeReplies.has(branch.id) ? 'disabled' : ''}><i data-lucide="pencil"></i></button>
                 <button id="btn-published-suggestions" class="story-composer-action" type="button" aria-label="回复建议" title="回复建议" aria-expanded="false" aria-controls="published-suggestions-panel" ${activeReplies.has(branch.id) ? 'disabled' : ''}><i data-lucide="sparkles"></i></button>` : ''}
               <button id="btn-phone-send" type="button" class="p-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shrink-0 transition-colors" title="发送">
@@ -1625,7 +1626,7 @@ function renderRightSidebar() {
     const inputEl = document.getElementById('phone-chat-input');
     const sendBtn = document.getElementById('btn-phone-send');
     bindPlaytestInput(aside, branch, inputEl, sendBtn);
-    bindPublishedComposer(aside, char, branch, inputEl);
+    bindStoryAssistance(aside, char, branch, inputEl, visibleNodes);
     fitPlaytestComposer(inputEl);
     inputEl.addEventListener('input', () => fitPlaytestComposer(inputEl));
     const doSend = () => {

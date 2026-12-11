@@ -2,7 +2,7 @@ import { getCapabilityProfile, qwenSamplingFields, qwenSamplingLimits } from './
 import { HttpError, json, readJson, requireString, safeName } from '../http';
 import type { RouteContext, Router } from '../router';
 import { storyCover, type StoryContent } from './story-characters';
-import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion, transcribeStoryRecording } from './story';
+import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion, suggestDraftReplies, transcribeStoryRecording } from './story';
 import { parseStoryPreset } from './story-preset';
 import { StorySpeech, storyVoiceSample } from './story-fish';
 import { blocksFor, fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
@@ -362,6 +362,12 @@ async function previewDraft(context: RouteContext) {
             if (item.role !== 'user' && item.role !== 'assistant') throw new HttpError(422, '试玩历史角色无效。');
             history.push({ role: item.role, content: requireString(item.content, '试玩消息', 4000) });
         }
+    }
+    if (body.mode === 'suggestions' || body.mode === 'impersonate') {
+        if (opening.errors.length) throw new HttpError(422, '请选择有效的试玩开场。');
+        const lastScene = history.slice(1).reverse().filter(message => message.role === 'assistant')
+            .map(message => fields(message.content, '场景')).find(value => value?.length === 3);
+        return suggestDraftReplies(context, draft, history, promptOpening, lastScene ?? opening.preview?.scene, body);
     }
     if (input) history.push({ role: 'user', content: input });
     const lore = storyLore(draft.world, history, card);

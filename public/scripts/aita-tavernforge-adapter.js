@@ -57,11 +57,11 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
         if (buffered.trim()) yield JSON.parse(buffered);
     }
 
-    async function publishedSuggestions(session, playerName, previous) {
-        const response = await fetch('/v1/story/suggestions', {
+    async function storySuggestions(path, payload) {
+        const response = await fetch(path, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ session, player_name: playerName, previous }),
+            body: JSON.stringify(payload),
         });
         const suggestions = [];
         for await (const event of readStoryEvents(response)) {
@@ -70,6 +70,20 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             if (event.type === 'done') return suggestions;
         }
         throw new Error('回复建议接收中断，请重试。');
+    }
+
+    function assistancePayload(char, branch, playerName, extras) {
+        if (branch.publishedSession) return {
+            path: '/v1/story/suggestions', payload: { session: branch.publishedSession, player_name: playerName, ...extras },
+        };
+        const [opening, ...nodes] = branch.nodes;
+        return {
+            path: root + '/preview',
+            payload: { ...draftPayload(char), opening_id: branch.openingId ?? 0, prompt_opening: opening?.content,
+                player_name: playerName, history: nodes.slice(-24).map(node => ({
+                    role: node.role === 'user' ? 'user' : 'assistant', content: (node.source ?? node.content).slice(0, 4000),
+                })), ...extras },
+        };
     }
 
     async function generatePublishedReply(session, text, playerName, voice, onUpdate) {
@@ -265,7 +279,10 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             return request('/v1/story/resume', { character_id: char._id, session });
         },
         generatePublishedReply,
-        publishedSuggestions,
+        storySuggestions(char, branch, playerName, previous) {
+            const { path, payload } = assistancePayload(char, branch, playerName, { mode: 'suggestions', previous });
+            return storySuggestions(path, payload);
+        },
         async transcribeRecording(session, clip, duration) {
             const { text } = await request(session ? '/v1/story/transcribe' : root + '/transcribe', clip, 'POST', {
                 'content-type': 'audio/mp4',
@@ -274,10 +291,9 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             });
             return text;
         },
-        async publishedPlayerDraft(session, playerName) {
-            const { draft } = await request('/v1/story/suggestions', {
-                session, player_name: playerName, mode: 'impersonate',
-            });
+        async storyPlayerDraft(char, branch, playerName) {
+            const { path, payload } = assistancePayload(char, branch, playerName, { mode: 'impersonate' });
+            const { draft } = await request(path, payload);
             return draft;
         },
         async previewOpening(char, openingId) {
