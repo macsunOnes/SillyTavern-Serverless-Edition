@@ -1,4 +1,4 @@
-globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry }) {
+globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry, applyPlaytestRegex }) {
     const root = '/api/aita-content';
 
     async function request(path, body, method = body === undefined ? 'GET' : 'POST', headers = {}) {
@@ -123,6 +123,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             await request(rolePath(char) + '/restore', { release_id, active_release: char._aita.active_release });
             await this.refreshReleases(char);
         },
+        validatePreset(preset) { return request(root + '/presets/validate', preset); },
         async previewVoice(voice, name, signal) {
             const response = await fetch(root + '/voice', {
                 method: 'POST', signal, headers: { 'content-type': 'application/json' },
@@ -150,15 +151,17 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             if (book._stFileId) await request('/api/worldinfo/delete', { name: book._stFileId });
         },
         async generateReply({ char, branch, openingId }) {
-            const nodes = branch.nodes.slice(1);
+            const messages = await applyPlaytestRegex(char, branch.nodes, 'prompt');
+            const nodes = messages.slice(1);
             const input = nodes.at(-1)?.content ?? '';
             const history = nodes.slice(0, -1).slice(-24).map(node => ({
                 role: node.role === 'user' ? 'user' : 'assistant', content: node.content.slice(0, 4000),
             }));
-            const { reply } = await request(root + '/preview', {
+            const { reply, raw_reply } = await request(root + '/preview', {
                 ...draftPayload(char), opening_id: String(openingId), input, history, run: true,
+                ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
             });
-            return reply.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n');
+            return { content: reply.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n'), source: raw_reply };
         },
     };
 };

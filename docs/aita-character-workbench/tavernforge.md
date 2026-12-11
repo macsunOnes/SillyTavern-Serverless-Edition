@@ -11,6 +11,14 @@
 
 独立书的修改保存后，再保存和发布关联角色，App 才会读到新角色版本。试玩对话分支仅保留在当前页面内存中。角色标题栏的「保存角色」与「发布角色」仅作用于当前角色。独立世界书通过自己的「保存世界书」按钮提交。浏览器只保存主题偏好，离开有未保存内容的页面时会提示。
 
+## 角色扩展、导入与试玩
+
+- 「角色配置」编辑原有 ST 字段 `data.extensions.depth_prompt`、`extensions.talkativeness` 和 `extensions.world`。深度提示词由服务端按角色和深度插入。发言权重随卡片保留，供 ST 群聊使用。工作台试玩是单角色对话。
+- ST 对话预设 JSON 导入后先经 `POST /api/aita-content/presets/validate` 校验，保存角色时随草稿提交。表单显示采样参数、提示词、注入位置和顺序。支持的采样字段以角色预设解析器为准。
+- 试玩使用卡内 `data.extensions.regex_scripts`。应用位置和深度决定哪些消息参与替换。仅展示规则在界面渲染时执行，仅送模规则在请求试玩接口前执行。原消息仍保留在试玩分支中，HTML 经过净化后显示。
+- 试听使用 `POST /api/aita-content/voice`。角色音色 ID 留空时使用服务默认音色。接口需要工作台身份验证。
+- 以上试玩规则适用于 aita 工作台。独立 ST Express 适配器、App 剧情和服务端发布数据各自沿用现有调用链路。
+
 ## 独立部署到 SillyTavern Express
 
 将 `public/aita-tavernforge.html` 复制为 SillyTavern 的 `public/tavernforge_sillytavern.html`。复制同名 CSS、`aita-tavernforge.js`、`aita-tavernforge-settings.js` 和 `vendor/aita-tavernforge/` 到对应静态目录。将 `integrations/sillytavern/tavernforge-st-adapter.js` 复制到 SillyTavern 的 `public/scripts/`，并将复制后 HTML 中的 `/scripts/aita-tavernforge-adapter.js` 改为 `/scripts/tavernforge-st-adapter.js`。从已登录的同源 ST 页面打开文件。

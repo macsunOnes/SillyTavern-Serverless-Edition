@@ -41,7 +41,7 @@ function saveState() {
 
 const apiFactory = location.pathname === '/tavernforge_sillytavern.html' ? createSillyTavernApiAdapter : createAitaTavernForgeAdapter;
 const ApiService = apiFactory({
-    state: () => state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry,
+    state: () => state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry, applyPlaytestRegex,
 });
 
 // =========================================================================
@@ -875,7 +875,8 @@ async function sendChatMessage(char, text) {
         id: uidGen('node'),
         turn: branch.nodes.length + 1,
         role: 'char',
-        content: replyContent,
+        content: typeof replyContent === 'string' ? replyContent : replyContent.content,
+        source: typeof replyContent === 'string' ? undefined : replyContent.source,
         triggeredLore: [],
         timestamp: Date.now(),
     };
@@ -982,20 +983,10 @@ function renderRightSidebar() {
             <div id="phone-chat-scroll" class="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-50 dark:bg-slate-950/80 text-xs">
               ${visibleNodes.map(node => {
         const isUser = node.role === 'user';
-        const rawMacros = formatMacros(node.content, char.data.name);
-        const hasHtmlCard = /<(?:div|span|p|table|details|summary|style)\b/i.test(rawMacros);
-        const formatted = hasHtmlCard && !isUser
-            ? DOMPurify.sanitize(rawMacros, {
-                ALLOWED_TAGS: ['div', 'span', 'p', 'br', 'em', 'strong', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'details', 'summary', 'ul', 'ol', 'li', 'blockquote'],
-                ALLOWED_ATTR: ['open', 'colspan', 'rowspan'], ALLOW_DATA_ATTR: false,
-            })
-            : escapeHtml(rawMacros)
-                .replace(/\*([^*]+)\*/g, '<em class="text-slate-500 dark:text-slate-400">$1</em>')
-                .replace(/\n/g, '<br>');
         return `
                   <div class="flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-1">
                     <div class="max-w-[88%] rounded-2xl px-3 py-2 leading-relaxed shadow-xs ${isUser ? 'bg-indigo-600 text-white rounded-br-sm' : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-sm'}">
-                      ${formatted}
+                      <div data-playtest-message>${playtestMessageHtml(node.content, char, isUser)}</div>
                     </div>
                     ${!isUser && node.triggeredLore && node.triggeredLore.length > 0 ? `
                       <div class="flex flex-wrap gap-1 px-1">
@@ -1144,6 +1135,17 @@ function renderRightSidebar() {
             e.stopPropagation();
             forkBranchFromNode(char, tree.activeBranchId, btn.getAttribute('data-fork-node'));
         });
+    });
+
+    const messageElements = [...aside.querySelectorAll('[data-playtest-message]')];
+    if (!ApiService.isOfficial) void applyPlaytestRegex(char, visibleNodes, 'display').then(messages => {
+        messages.forEach((message, index) => {
+            if (messageElements[index]?.isConnected && message.content !== visibleNodes[index].content) {
+                messageElements[index].innerHTML = playtestMessageHtml(message.content, char, message.role === 'user');
+            }
+        });
+    }).catch(error => {
+        if (messageElements.some(element => element.isConnected)) showToast(error.message, 'error');
     });
 
     // Wire left-edge width drag resizer
@@ -1725,6 +1727,62 @@ function fieldTextarea(id, label, value, hint, rows = 5, mono = false) {
       `;
 }
 
+// ST message placements: 1 is user input, 2 is character output.
+async function applyPlaytestRegex(char, messages, channel, { sample = false } = {}) {
+    const rules = char.data.extensions?.regex_scripts ?? [];
+    if (!rules.some(rule => !rule.disabled && rule.findRegex)) return messages;
+    const worker = new Worker('/scripts/aita-regex-preview.js');
+    try {
+        const output = [];
+        for (const [index, message] of messages.entries()) {
+            const source = message.source ?? message.content;
+            let content = source;
+            const depth = messages.length - 1 - index;
+            const placement = message.role === 'user' ? 1 : 2;
+            for (const rule of rules) {
+                if (rule.disabled || !rule.findRegex || (!sample && (
+                    !rule.placement?.includes(placement) ||
+                    (channel === 'display' && rule.promptOnly && !rule.markdownOnly) ||
+                    (channel === 'prompt' && rule.markdownOnly && !rule.promptOnly) ||
+                    (rule.minDepth >= 0 && rule.minDepth != null && depth < rule.minDepth) ||
+                    (rule.maxDepth >= 0 && rule.maxDepth != null && depth > rule.maxDepth)
+                ))) continue;
+
+                const pattern = rule.substituteRegex
+                    ? rule.findRegex.replace(/\{\{(char|user)\}\}/gi, (_, macro) => {
+                        const value = macro.toLowerCase() === 'char' ? char.data.name : (state.userName || '你');
+                        return rule.substituteRegex === 2 ? value.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&') : value;
+                    }) : rule.findRegex;
+                content = await new Promise((resolve, reject) => {
+                    const timeout = setTimeout(() => reject(new Error('正则测试超时。')), 300);
+                    worker.onmessage = ({ data }) => {
+                        clearTimeout(timeout);
+                        if (data.error) reject(new Error(data.error));
+                        else resolve(data.output);
+                    };
+                    worker.postMessage({ pattern, replacement: formatMacros(rule.replaceString ?? '', char.data.name),
+                        input: content, trimStrings: rule.trimStrings });
+                });
+            }
+            output.push({ ...message, content: content === source ? message.content : content });
+        }
+        return output;
+    } finally {
+        worker.terminate();
+    }
+}
+
+function playtestMessageHtml(content, char, isUser) {
+    const text = formatMacros(content, char.data.name);
+    if (!isUser && globalThis.DOMPurify && /<(?:div|span|p|table|details|summary|style)\b/i.test(text)) {
+        return DOMPurify.sanitize(text, {
+            ALLOWED_TAGS: ['div', 'span', 'p', 'br', 'em', 'strong', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'details', 'summary', 'ul', 'ol', 'li', 'blockquote'],
+            ALLOWED_ATTR: ['open', 'colspan', 'rowspan'], ALLOW_DATA_ATTR: false,
+        });
+    }
+    return escapeHtml(text).replace(/\*([^*]+)\*/g, '<em class="text-slate-500 dark:text-slate-400">$1</em>').replace(/\n/g, '<br>');
+}
+
 function renderCharSettingsTab(body, char) {
     const saved = char._aita?.draft;
     const settings = char._settings ??= { voice: saved?.voice, preset: structuredClone(saved?.preset) };
@@ -1737,6 +1795,11 @@ function renderCharSettingsTab(body, char) {
         </label>
         <button id="char-voice-preview" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400">试听音色</button>
         <audio id="char-voice-player" controls hidden></audio>
+        <h3 class="text-sm font-medium">角色卡扩展</h3>
+        <section id="char-card-extensions" class="grid sm:grid-cols-2 gap-2"></section>
+        <label class="block text-xs font-medium">关联世界书
+          <select id="char-world-link" class="${field}"></select>
+        </label>
         <section id="char-regex" class="space-y-2"></section>
         <div class="space-y-2">
           <label class="block text-xs font-medium">正则测试文本
@@ -1746,6 +1809,9 @@ function renderCharSettingsTab(body, char) {
           <pre id="char-regex-result" class="text-xs whitespace-pre-wrap" role="status"></pre>
         </div>
         <h3 class="text-sm font-medium">对话预设</h3>
+        <label class="block text-xs font-medium">导入 ST 预设 JSON
+          <input id="char-import-preset" type="file" accept=".json,application/json" class="${field}">
+        </label>
         <section id="char-preset" class="grid sm:grid-cols-2 gap-2"></section>
         <section id="char-preset-prompts" class="space-y-2"></section>
         <section id="char-preset-order" class="space-y-2"></section>
@@ -1869,6 +1935,38 @@ function renderCharSettingsTab(body, char) {
         }
     };
 
+    const extensions = () => char.data.extensions ?? {};
+    const editExtensions = () => char.data.extensions ??= {};
+    const extensionFields = body.querySelector('#char-card-extensions');
+    fields(extensionFields, extensions, editExtensions, [['talkativeness', '群聊发言权重', 'number', [0, 1, 'any']]]);
+    fields(extensionFields, () => extensions().depth_prompt ?? {}, () => editExtensions().depth_prompt ??= {}, [
+        ['prompt', '深度提示词', 'textarea'], ['depth', '注入深度', 'number', [0, 64, 1]],
+        ['role', '注入角色', 'select', [[0, '系统'], [1, '用户'], [2, '助手']]],
+    ]);
+    const world = body.querySelector('#char-world-link');
+    const linked = extensions().world;
+    for (const [id, label] of [['', '无独立世界书'], ...state.lorebooks.filter(book => book._stFileId)
+        .map(book => [book._stFileId, book.name])]) {
+        const option = document.createElement('option');
+        option.value = id;
+        option.textContent = label;
+        world.append(option);
+    }
+    if (linked && ![...world.options].some(option => option.value === linked)) {
+        const option = document.createElement('option');
+        option.value = linked;
+        option.textContent = linked + '（未找到）';
+        world.append(option);
+    }
+    world.value = linked ?? '';
+    world.onchange = () => {
+        const book = state.lorebooks.find(book => book._stFileId === world.value);
+        char._linkedLoreIds = book ? [book._id] : [];
+        if (book) editExtensions().world = book._stFileId;
+        else delete editExtensions().world;
+        renderAll();
+    };
+
     const rules = () => char.data.extensions?.regex_scripts ?? [];
     listEditor(body.querySelector('#char-regex'), rules, '正则规则', () => {
         char.data.extensions ??= {};
@@ -1885,6 +1983,27 @@ function renderCharSettingsTab(body, char) {
 
     const preset = () => settings.preset ?? {};
     const editPreset = () => settings.preset ??= {};
+    body.querySelector('#char-import-preset').onchange = async event => {
+        const file = event.target.files[0];
+        if (!file) return;
+        try {
+            if (file.size > 500_000) throw new Error('预设文件过大。');
+            const source = JSON.parse(await file.text());
+            if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('请选择 ST 对话预设 JSON。');
+            const aliases = {
+                temperature: 'temp_openai', top_p: 'top_p_openai', max_tokens: 'openai_max_tokens', context_tokens: 'openai_max_context',
+            };
+            const imported = { name: source.name ?? file.name.replace(/\.json$/i, '') };
+            for (const key of ['temperature', 'top_p', 'max_tokens', 'context_tokens', 'frequency_penalty', 'presence_penalty', 'prompts', 'prompt_order']) {
+                const value = source[key] ?? source[aliases[key]];
+                if (value !== undefined) imported[key] = value;
+            }
+            settings.preset = await ApiService.validatePreset(imported);
+            if (getSelectedCharacter() === char) renderAll();
+        } catch (error) {
+            showToast(error.message, 'error');
+        }
+    };
     fields(body.querySelector('#char-preset'), preset, editPreset, [
         ['name', '预设名称', 'text'], ['temperature', '温度 temperature', 'number', [0, 5, 'any']],
         ['top_p', '累计概率 top_p', 'number', [0, 1, 'any']],
@@ -1915,27 +2034,14 @@ function renderCharSettingsTab(body, char) {
         const invalid = body.querySelector('#char-regex :invalid');
         if (invalid) { invalid.reportValidity(); return; }
         const result = body.querySelector('#char-regex-result');
-        const worker = new Worker('/scripts/aita-regex-preview.js');
         regexTest.disabled = true;
         try {
-            let output = body.querySelector('#char-regex-sample').value;
-            for (const rule of char.data.extensions?.regex_scripts ?? []) {
-                if (rule.disabled || !rule.findRegex) continue;
-                output = await new Promise((resolve, reject) => {
-                    const timeout = setTimeout(() => reject(new Error('正则测试超时。')), 300);
-                    worker.onmessage = ({ data }) => {
-                        clearTimeout(timeout);
-                        if (data.error) reject(new Error(data.error));
-                        else resolve(data.output);
-                    };
-                    worker.postMessage({ pattern: rule.findRegex, replacement: rule.replaceString ?? '', input: output, trimStrings: rule.trimStrings });
-                });
-            }
-            result.textContent = output;
+            const content = body.querySelector('#char-regex-sample').value;
+            const [message] = await applyPlaytestRegex(char, [{ role: 'assistant', content }], 'display', { sample: true });
+            result.textContent = message.content;
         } catch (error) {
             result.textContent = error.message;
         } finally {
-            worker.terminate();
             regexTest.disabled = false;
         }
     };
