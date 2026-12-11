@@ -46,18 +46,42 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
         };
     }
 
-    async function generatePublishedReply(session, text) {
+    async function* readStoryEvents(response) {
+        if (!response.ok || !response.body) throw new Error('剧情请求失败，请重试。');
+        let buffered = '';
+        for await (const text of response.body.pipeThrough(new TextDecoderStream())) {
+            const lines = (buffered + text).split('\n');
+            buffered = lines.pop();
+            for (const line of lines) if (line.trim()) yield JSON.parse(line);
+        }
+        if (buffered.trim()) yield JSON.parse(buffered);
+    }
+
+    async function publishedSuggestions(session, playerName, previous) {
+        const response = await fetch('/v1/story/suggestions', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ session, player_name: playerName, previous }),
+        });
+        const suggestions = [];
+        for await (const event of readStoryEvents(response)) {
+            if (event.type === 'error') throw new Error(event.error || '回复建议生成失败。');
+            if (event.type === 'suggestion') suggestions.push({ label: event.label, text: event.text });
+            if (event.type === 'done') return suggestions;
+        }
+        throw new Error('回复建议接收中断，请重试。');
+    }
+
+    async function generatePublishedReply(session, text, playerName) {
         const response = await fetch('/v1/story/say', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ session, text, voice: true }),
+            body: JSON.stringify({ session, text, voice: true, player_name: playerName }),
         });
         if (!response.ok || !response.body) throw new Error('发布版续写失败，请检查登录或重新开始试玩。');
         const segments = new Map();
         let turn, failure;
-        function readEvent(line) {
-            if (!line.trim()) return;
-            const event = JSON.parse(line);
+        function readEvent(event) {
             if (event.type === 'final') turn = event.turn;
             if (event.type === 'error') failure = event.error;
             if (event.type === 'voice.reset') segments.clear();
@@ -71,13 +95,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             if (event.type === 'voice.end') segment.complete = true;
         }
-        let buffered = '';
-        for await (const text of response.body.pipeThrough(new TextDecoderStream())) {
-            const lines = (buffered + text).split('\n');
-            buffered = lines.pop();
-            lines.forEach(readEvent);
-        }
-        readEvent(buffered);
+        for await (const event of readStoryEvents(response)) readEvent(event);
         if (!turn) throw new Error(failure || '发布版续写没有返回完整内容。');
         const voiceSegments = [...segments.entries()].sort(([a], [b]) => a - b).map(([, segment]) => ({
             blocks: segment.blocks,
@@ -199,6 +217,13 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 opening_id: String(openingId), player_name: playerName });
         },
         generatePublishedReply,
+        publishedSuggestions,
+        async publishedPlayerDraft(session, playerName) {
+            const { draft } = await request('/v1/story/suggestions', {
+                session, player_name: playerName, mode: 'impersonate',
+            });
+            return draft;
+        },
         async previewOpening(char, openingId) {
             const { openings } = await request(root + '/preview', { ...draftPayload(char), opening_id: openingId });
             const opening = openings[openingId];
