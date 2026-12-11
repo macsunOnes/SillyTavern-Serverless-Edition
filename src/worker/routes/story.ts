@@ -359,7 +359,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 22;
+const suggestionPromptVersion = 23;
 const suggestionOutputFormat = '每行写一句玩家能直接发送的话，用【】标出句中玩家正在做的动作，作为标签。说清亲属属于谁。同回合换批时更换行动目的和结果。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
     '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
@@ -487,7 +487,7 @@ async function suggestReplies(context: RouteContext) {
                     const request = settings.prompt === defaultStorySuggestionPrompt ? configured
                         : `${configured}\n只给出 ${missing} 条建议。\n${suggestionOutputFormat}`;
                     const excluded = [...prior, ...drafts.map(d => d.text)];
-                    const prefix = [request, '以下是玩家身份、开场及最近对话资料。只按玩家任务作答，不代演对话角色。',
+                    const prefix = [request, `每条都由玩家本人开口或行动，自称“${self}”。不要扮演${card.name}、旁白或系统，不描述对方的动作、反应或内心。可以直接向对方提问或提出请求，由对方在下一回合回应。每条正文只写一句自然的台词或行动，标签取自同一句，标签之外不加解释。`,
                         JSON.stringify(identity), '已展示的动作（不要重复其目的）：' + JSON.stringify([...usedLabels]),
                         '【近期对话】', recent,
                     ].join('\n');
