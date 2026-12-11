@@ -275,7 +275,8 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     expect(messages[2]).toMatchObject({ role: 'user', content: expect.stringContaining('这次只输出 4 行') });
     expect(messages[2].content).toContain('改换眼前计划');
     expect(messages[2].content).not.toContain('我先问候。');
-    delta('【1】无效标签。\n【打招呼】我先问候！\n【探');
+    expect(messages[2].content).toContain('其他人物即使出现在资料、旧回合、回忆或台词里');
+    delta('【1】无效标签。\n【当面问话】我转身对赵乾说：“木桶是你踢翻的吗？”\n【打招呼】我先问候！\n【探');
     delta('听动静】我在门边停下，');
     delta('问她刚才听到了什么。\n');
     expect(await reader.read()).toMatchObject({
@@ -283,7 +284,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    const remaining = '1. 【照亮门外】我把灯提高，照向门外。\n- [坐下谈谈]：我请她坐下来谈。\n**【查看井台】** 我决定先去井边看看。';
+    const remaining = '1. 【照亮门外】我把灯提高，照向门外。\n- [坐下谈谈]：我请她坐下来谈，想问她赵乾去了哪里。\n**【查看井台】** 我决定先去井边看看。';
     if (retry !== 'complete') {
         const ending = retry === 'interrupted' ? 'data: {"error":"upstream failure"}\n\n' : 'data: [DONE]\n\n';
         upstream.enqueue(encoder.encode(ending));
@@ -305,7 +306,7 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
     expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
         { type: 'suggestion', index: 1, label: '照亮门外', text: '我把灯提高，照向门外。' },
-        { type: 'suggestion', index: 2, label: '坐下谈谈', text: '我请她坐下来谈。' },
+        { type: 'suggestion', index: 2, label: '坐下谈谈', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
         { type: 'suggestion', index: 3, label: '查看井台', text: '我决定先去井边看看。' },
         { type: 'done' },
     ]);
