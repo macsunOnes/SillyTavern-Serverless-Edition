@@ -445,3 +445,58 @@ it('expands the global persona template once and leaves missing descriptions emp
     expect(renderPersonaPrompt(text,'甲','乙','')).toBe('甲/乙/');
     expect(renderPersonaPrompt(text,'甲','乙','字面 {{user}}')).toBe('甲/乙/字面 {{user}}');
 });
+
+it('uses aita sessions on the shared Worker and keeps account stories isolated from admin routes', async () => {
+    await env.DB.batch([
+        env.DB.prepare('CREATE TABLE accounts (id TEXT PRIMARY KEY, issuer TEXT NOT NULL)'),
+        env.DB.prepare('CREATE TABLE sessions (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL)'),
+        env.DB.prepare('CREATE TABLE linked_identities (account_id TEXT NOT NULL)'),
+        env.DB.prepare('CREATE TABLE contacts (account_id TEXT NOT NULL, channel TEXT NOT NULL)'),
+    ]);
+    async function createAccount(issuer: string, expires: number) {
+        const id = crypto.randomUUID();
+        const bytes = crypto.getRandomValues(new Uint8Array(32));
+        const encode = (data: Uint8Array) => btoa(String.fromCharCode(...data)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+        const token = encode(bytes);
+        const digest = encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))));
+        await env.DB.batch([
+            env.DB.prepare('INSERT INTO accounts VALUES (?, ?)').bind(id, issuer),
+            env.DB.prepare('INSERT INTO sessions VALUES (?, ?, ?)').bind(digest, id, expires),
+        ]);
+        return { id, token };
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const owner = await createAccount('https://accounts.google.com', now + 60);
+    const other = await createAccount('https://accounts.google.com', now + 60);
+    const guest = await createAccount('liveavatar-installation', now + 60);
+    const expired = await createAccount('https://accounts.google.com', now - 1);
+    const origin = 'https://story.aita.life';
+    const bindings = {
+        ...env, AITA_ACCOUNTS: env.DB, AITA_STORY_ORIGIN: origin,
+        AITA_CONTENT_PUBLISHERS: 'administrator-only',
+    };
+    function send(path: string, token?: string, body?: object, extra?: Record<string, string>, host = origin) {
+        const headers = new Headers({ 'Host': new URL(host).host, ...extra });
+        if (token) headers.set('Authorization', 'Bearer ' + token);
+        if (body) headers.set('Content-Type', 'application/json');
+        return worker.fetch(new Request(host + path, {
+            method: body ? 'POST' : 'GET', headers, ...(body ? { body: JSON.stringify(body) } : {}),
+        }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext());
+    }
+
+    expect((await send('/v1/story/characters', undefined, {}, { 'X-Aita-Account-ID': owner.id })).status).toBe(401);
+    expect((await send('/v1/story/characters', expired.token, {})).status).toBe(401);
+    expect((await send('/v1/story/characters', guest.token, {})).status).toBe(403);
+    expect((await send('/v1/story/characters', owner.token, {}, { Origin: 'https://different.test' })).status).toBe(403);
+    expect((await send('/v1/story/characters', owner.token, {}, undefined, 'https://sillytavern.test')).status).toBe(404);
+    const catalog = await send('/v1/story/characters', owner.token, {});
+    expect(catalog.status).toBe(200);
+    expect(await catalog.json()).toMatchObject({ characters: expect.arrayContaining([expect.objectContaining({ id: 'suqingyi' })]) });
+    const start = await send('/v1/story/start', owner.token, { character_id: 'suqingyi' });
+    expect(start.status).toBe(200);
+    const { session } = await start.json<{ session: string }>();
+    expect((await send('/v1/story/resume', owner.token, { session })).status).toBe(200);
+    expect((await send('/v1/story/resume', other.token, { session }, { 'X-Aita-Account-ID': owner.id })).status).toBe(404);
+    expect((await send('/api/aita-content/choices', owner.token)).status).toBe(403);
+    expect((await send('/aita-characters.html', owner.token)).status).toBe(403);
+});

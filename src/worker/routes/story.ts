@@ -666,15 +666,15 @@ async function storyRequest(context: RouteContext) {
     }
 }
 
-export function registerStoryRoutes(router: Router) {
-    router.on('GET', '/api/liveavatar/story/portrait/:id/:release', async context => {
+export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/story') {
+    router.on('GET', prefix + '/portrait/:id/:release', async context => {
         const character = await resolveCharacter(context.env, context.params.id, context.params.release);
         return storyCover(context.env, character.cover);
     });
-    router.on('POST', '/api/liveavatar/story/characters', async ({ env }) => json({ characters: await storyCatalog(env) }));
-    router.on('POST', '/api/liveavatar/story/start', startStory);
-    router.on('POST', '/api/liveavatar/story/list', listStories);
-    router.on('POST', '/api/liveavatar/story/resume', resumeStory);
-    router.on('POST', '/api/liveavatar/story/suggestions', suggestReplies);
-    router.on('POST', '/api/liveavatar/story/:action', storyRequest);
+    router.on('POST', prefix + '/characters', async ({ env }) => json({ characters: await storyCatalog(env) }));
+    router.on('POST', prefix + '/start', startStory);
+    router.on('POST', prefix + '/list', listStories);
+    router.on('POST', prefix + '/resume', resumeStory);
+    router.on('POST', prefix + '/suggestions', suggestReplies);
+    router.on('POST', prefix + '/:action', storyRequest);
 }

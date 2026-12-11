@@ -281,10 +281,12 @@ async function readSystemSettings(env: Env) {
 
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
-    router.on('GET', '/aita/characters', context => {
-        allowed(context);
-        return context.env.ASSETS.fetch(new Request(new URL('/aita-characters.html', context.url)));
-    });
+    for (const path of ['/aita/characters', '/aita/characters/', '/aita-characters.html']) {
+        router.on('GET', path, context => {
+            allowed(context);
+            return context.env.ASSETS.fetch(new Request(new URL('/aita-characters.html', context.url)));
+        });
+    }
     router.on('GET', root, async context => {
         const canPublish = allowed(context);
         const rows = await context.env.DB.prepare(`SELECT d.character_id, d.revision, a.release_id AS active_release,

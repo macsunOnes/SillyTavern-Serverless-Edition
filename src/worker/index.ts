@@ -1,5 +1,6 @@
 import { HttpError, json, withSecurityHeaders } from './http';
 import { Router } from './router';
+import { requireAitaStoryAccount } from './security/aita-account';
 import { requireAccess } from './security/access';
 import { optionsResponse, validateRequestBoundary } from './security/request';
 import { registerCharacterRoutes } from './routes/characters';
@@ -19,6 +20,8 @@ import { registerVectorRoutes } from './routes/vectors';
 export { MaintenanceWorkflow } from './workflows/maintenance';
 
 const router = new Router();
+const accountStories = new Router();
+registerStoryRoutes(accountStories, '/v1/story');
 registerSystemRoutes(router);
 registerAssetRoutes(router);
 registerBackupRoutes(router);
@@ -58,6 +61,12 @@ export default {
         const url = new URL(request.url);
         let origin: string | undefined;
         try {
+            if (url.pathname.startsWith('/v1/story/')) {
+                const account = await requireAitaStoryAccount(request, env);
+                const identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
+                const response = await accountStories.dispatch({ request, env, execution, url, identity });
+                return withSecurityHeaders(response ?? json({ error: 'Not found' }, { status: 404 }));
+            }
             if (request.method === 'OPTIONS') return optionsResponse(request, env);
             origin = validateRequestBoundary(request, env);
             const identity = await requireAccess(request, env);
