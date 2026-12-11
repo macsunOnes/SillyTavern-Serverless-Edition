@@ -46,6 +46,92 @@ function characterId(context: RouteContext) {
     return id;
 }
 
+function draftStoryScope(context: RouteContext) {
+    allowed(context);
+    return [context.identity.subject, characterId(context)] as const;
+}
+
+function draftStoryId(value: unknown) {
+    const id = requireString(value, '草稿故事编号', 80);
+    if (!/^[a-zA-Z0-9_-]+$/u.test(id)) throw new HttpError(400, '草稿故事编号无效。');
+    return id;
+}
+
+function draftStoryNodes(input: unknown): Input[] {
+    if (!Array.isArray(input) || !input.length) throw new HttpError(422, '草稿故事缺少开场。');
+    return input.map(value => {
+        const node = object(value, '试玩消息');
+        if (node.role !== 'user' && node.role !== 'char') throw new HttpError(422, '试玩消息角色无效。');
+        return {
+            id: draftStoryId(node.id), role: node.role,
+            content: requireString(node.content, '试玩消息', 32_000),
+            ...(typeof node.source === 'string' && { source: node.source.slice(0, 32_000) }),
+            ...(node.storyTurn == null ? {} : { storyTurn: object(node.storyTurn, '试玩回复') }),
+        };
+    });
+}
+
+function registerDraftStoryRoutes(router: Router, root: string) {
+    const route = root + '/:id/draft-stories';
+    const columns = 'id, name, opening_id, revision, main_chat, updated_at';
+    router.on('GET', route, async context => {
+        const { results } = await context.env.DB.prepare(`SELECT ${columns} FROM aita_studio_draft_stories
+            WHERE owner = ? AND character_id = ? ORDER BY updated_at DESC, id`).bind(...draftStoryScope(context)).all();
+        return json({ stories: results });
+    });
+    router.on('GET', route + '/:story', async context => {
+        const row = await context.env.DB.prepare(`SELECT ${columns}, nodes_json FROM aita_studio_draft_stories
+            WHERE owner = ? AND character_id = ? AND id = ?`)
+            .bind(...draftStoryScope(context), draftStoryId(context.params.story)).first<{ nodes_json: string }>();
+        if (!row) throw new HttpError(404, '没有找到这个草稿故事。');
+        const { nodes_json, ...story } = row;
+        return json({ ...story, nodes: JSON.parse(nodes_json) });
+    });
+    router.on('PUT', route + '/:story', async context => {
+        const scope = draftStoryScope(context);
+        const id = draftStoryId(context.params.story);
+        const { name, nodes, opening_id, revision } = await readJson(context.request, maxDraftBytes);
+        if (!Number.isSafeInteger(opening_id) || Number(opening_id) < 0 ||
+            !Number.isSafeInteger(revision) || Number(revision) < 0) throw new HttpError(422, '故事版本或开场无效。');
+        const values = [requireString(name, '故事名称', 160), Number(opening_id), JSON.stringify(draftStoryNodes(nodes)), Date.now()];
+        const query = revision === 0
+            ? context.env.DB.prepare(`INSERT INTO aita_studio_draft_stories
+                (owner, character_id, id, name, opening_id, nodes_json, updated_at, revision)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT DO NOTHING RETURNING revision`).bind(...scope, id, ...values)
+            : context.env.DB.prepare(`UPDATE aita_studio_draft_stories
+                SET name = ?, opening_id = ?, nodes_json = ?, updated_at = ?, revision = revision + 1
+                WHERE owner = ? AND character_id = ? AND id = ? AND revision = ? RETURNING revision`)
+                .bind(...values, ...scope, id, Number(revision));
+        const saved = await query.first<{ revision: number }>();
+        if (!saved) throw new HttpError(409, '故事已在其他页面更新，请重新打开该故事。');
+        return json(saved);
+    });
+    router.on('POST', route + '/:story/fork', async context => {
+        const scope = draftStoryScope(context);
+        const parent = draftStoryId(context.params.story);
+        const { node_id, revision } = await readJson(context.request, 4096);
+        const nodeId = draftStoryId(node_id);
+        const source = await context.env.DB.prepare(`SELECT name, opening_id, nodes_json, revision FROM aita_studio_draft_stories
+            WHERE owner = ? AND character_id = ? AND id = ?`).bind(...scope, parent)
+            .first<{ name: string; opening_id: number; nodes_json: string; revision: number }>();
+        if (!source) throw new HttpError(404, '没有找到这个草稿故事。');
+        if (revision !== source.revision) throw new HttpError(409, '故事已更新，请重新打开后再建分支。');
+        const nodes = draftStoryNodes(JSON.parse(source.nodes_json));
+        const cut = nodes.findIndex(node => node.id === nodeId);
+        if (cut < 0) throw new HttpError(404, '没有找到这个分支起点。');
+        const id = crypto.randomUUID();
+        const name = source.name.slice(0, 120) + ` · 分支（第 ${cut + 1} 条）`;
+        const cloned = nodes.slice(0, cut + 1);
+        const inserted = await context.env.DB.prepare(`INSERT INTO aita_studio_draft_stories
+            (owner, character_id, id, name, opening_id, nodes_json, revision, main_chat, updated_at)
+            SELECT owner, character_id, ?, ?, opening_id, ?, 1, id, ? FROM aita_studio_draft_stories
+            WHERE owner = ? AND character_id = ? AND id = ? AND revision = ? RETURNING id`)
+            .bind(id, name, JSON.stringify(cloned), Date.now(), ...scope, parent, source.revision).first();
+        if (!inserted) throw new HttpError(409, '故事已更新，请重新打开后再建分支。');
+        return json({ id, name, opening_id: source.opening_id, revision: 1, nodes: cloned, main_chat: parent }, { status: 201 });
+    });
+}
+
 function parseDraft(input: Input): DraftContent {
     const card = object(input.card, '角色卡');
     if (card.spec !== 'chara_card_v2' && card.spec !== 'chara_card_v3') throw new HttpError(422, '角色卡需要 SillyTavern V2 或 V3 元数据。');
@@ -337,6 +423,7 @@ async function readSystemSettings(env: Env) {
 
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
+    registerDraftStoryRoutes(router, root);
     for (const path of ['/aita/characters', '/aita/characters/', '/aita-tavernforge.html', '/aita-characters.html']) {
         router.on('GET', path, async context => {
             allowed(context);

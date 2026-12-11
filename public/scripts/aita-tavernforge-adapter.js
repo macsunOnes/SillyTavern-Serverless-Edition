@@ -235,6 +235,22 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             if (book._stFileId) await request('/api/worldinfo/delete', { name: book._stFileId });
         },
+        listDraftStories(char) { return request(rolePath(char) + '/draft-stories'); },
+        readDraftStory(char, id) {
+            return request(rolePath(char) + '/draft-stories/' + encodeURIComponent(id));
+        },
+        async saveDraftStory(char, branch) {
+            if (!branch.draftStoryId) branch.draftStoryId = crypto.randomUUID();
+            const { revision } = await request(rolePath(char) + '/draft-stories/' + branch.draftStoryId, {
+                name: branch.name, opening_id: branch.openingId ?? 0, nodes: branch.nodes, revision: branch.draftRevision ?? 0,
+            }, 'PUT');
+            branch.draftRevision = revision;
+        },
+        forkDraftStory(char, branch, nodeId) {
+            return request(rolePath(char) + '/draft-stories/' + branch.draftStoryId + '/fork', {
+                revision: branch.draftRevision, node_id: nodeId,
+            });
+        },
         startPublishedStory(char, openingId, playerName) {
             return request('/v1/story/start', { character_id: char._id, release_id: char._aita.active_release,
                 opening_id: String(openingId), player_name: playerName });

@@ -1,6 +1,7 @@
 import { applyD1Migrations, createExecutionContext, env } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
+import draftStories from '../../migrations/0010_aita_studio_draft_stories.sql?raw';
 import publication from '../../migrations/0006_aita_character_publication.sql?raw';
 import worker from '../../src/worker/index';
 import { storyCatalog } from '../../src/worker/routes/story-characters';
@@ -22,7 +23,7 @@ function send(path: string, body: object, method = 'POST', bindings: Env = actor
 }
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0006_aita_character_publication.sql', publication]]
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0006_aita_character_publication.sql', publication], ['0010_aita_studio_draft_stories.sql', draftStories]]
         .map(([name, text]) => ({ name: name!, queries: text!.split(';').map(sql => sql.trim()).filter(Boolean) })));
 });
 
@@ -168,4 +169,32 @@ it('republishes the active snapshot without changing a newer unpublished draft',
     expect(saved?.revision).toBe(2);
     expect(JSON.parse(saved!.content_json).subtitle).toBe('未发布改动');
     expect((await send(id + '/publish', body)).status).toBe(409);
+});
+
+it('saves draft story branches through fresh requests without sharing histories', async () => {
+    const route = '/suqingyi/draft-stories';
+    const node = (id: string, role: 'char' | 'user', content: string) => ({ id, role, content });
+    const history = [node('opening', 'char', '苏清漪在院中煮茶。'),
+        node('ask', 'user', '师姐，茶叶是哪里来的？'), node('middle', 'char', '这是今天新采的茶。'),
+        node('later', 'user', '我去取茶具。'), node('later_reply', 'char', '我在这里等你。')];
+    const initial = { name: '苏清漪草稿', opening_id: 0, revision: 0, nodes: history };
+    expect((await send(route + '/main', initial, 'PUT')).status).toBe(200);
+    const response = await send(route + '/main/fork', { revision: 1, node_id: 'middle' });
+    expect(response.status).toBe(201);
+    const branch = await response.json<{ id: string; name: string; main_chat: string; nodes: typeof history }>();
+    expect(branch.main_chat).toBe('main');
+    expect(branch.nodes).toEqual(history.slice(0, 3));
+    const branchNodes = [...branch.nodes, node('branch_follow', 'user', '我先学泡茶。')];
+    const mainNodes = [...history, node('main_follow', 'user', '茶具取来了。')];
+    expect((await send(route + '/' + branch.id, { ...initial, name: branch.name, nodes: branchNodes, revision: 1 }, 'PUT')).status).toBe(200);
+    expect((await send(route + '/main', { ...initial, nodes: mainNodes, revision: 1 }, 'PUT')).status).toBe(200);
+    expect((await send(route + '/main/fork', { revision: 1, node_id: 'middle' })).status).toBe(409);
+    async function read(path: string) {
+        return worker.fetch(new Request(root + '/api/aita-content' + route + path) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    }
+    expect(await (await read('/main')).json()).toMatchObject({ nodes: mainNodes, main_chat: null });
+    expect(await (await read('/' + branch.id)).json()).toMatchObject({ nodes: branchNodes, main_chat: 'main' });
+    expect(await (await read('')).json()).toMatchObject({ stories: expect.arrayContaining([
+        expect.objectContaining({ id: 'main' }), expect.objectContaining({ id: branch.id, main_chat: 'main' }),
+    ]) });
 });
