@@ -820,6 +820,14 @@ function getCombinedLorebookForChar(char) {
 
 const activeReplies = new Set();
 const playtestAudio = new Map();
+let playtestInputMode = 'keyboard';
+let stopActiveRecording;
+
+function playtestAvatar(char) {
+    return char._avatar
+        ? `<img src="${escapeHtml(char._avatar)}" alt="${escapeHtml(char.data.name)}" class="w-8 h-8 rounded-full object-cover border border-white/20 shrink-0" />`
+        : `<div class="w-8 h-8 rounded-full bg-indigo-500 text-white flex items-center justify-center text-xs font-bold shrink-0">${escapeHtml((char.data.name || '?').slice(0, 1))}</div>`;
+}
 
 async function sendChatMessage(char, text) {
     const tree = ensureCharChatTree(char);
@@ -849,10 +857,40 @@ async function sendChatMessage(char, text) {
     renderRightSidebar();
 
     // Run Worldbook Trigger Engine on recent messages
+    const voiceReply = Boolean(branch.publishedSession) && branch.voiceReply !== false;
     let replyContent = '';
+    let playingSegment;
+    const pendingAudio = new Map();
+    const updatePublished = update => {
+        if (update.reset) {
+            for (const segment of pendingAudio.values()) URL.revokeObjectURL(segment.url);
+            pendingAudio.clear();
+        }
+        if (update.audio) pendingAudio.set(update.segment, {
+            blocks: update.blocks, url: URL.createObjectURL(update.audio),
+        });
+        const pending = document.querySelector('[data-streaming-branch]');
+        if (pending?.dataset.streamingBranch !== branch.id) return;
+        const nearbyBottom = pending.parentElement.parentElement;
+        const follow = nearbyBottom.scrollHeight - nearbyBottom.scrollTop - nearbyBottom.clientHeight < 64;
+        if (update.reset) pending.replaceChildren();
+        if (update.preview && !pendingAudio.size) {
+            pending.innerHTML = storyPreviewBlocks(update.preview, playtestAvatar(char), char.data.name);
+        }
+        if (update.audio) {
+            if (pendingAudio.size === 1) pending.replaceChildren();
+            const row = document.createElement('div');
+            row.dataset.segment = update.segment;
+            row.innerHTML = renderVoiceSegments([pendingAudio.get(update.segment)], playtestAvatar(char), char.data.name);
+            const later = [...pending.children].find(item => Number(item.dataset.segment) > update.segment);
+            pending.insertBefore(row, later ?? null);
+            bindPlaytestVoice(row, pending.closest('aside') ?? pending);
+        }
+        if (follow) nearbyBottom.scrollTop = nearbyBottom.scrollHeight;
+    };
     try {
         replyContent = branch.publishedSession
-            ? await ApiService.generatePublishedReply(branch.publishedSession, userNode.content, state.userName)
+            ? await ApiService.generatePublishedReply(branch.publishedSession, userNode.content, state.userName, voiceReply, updatePublished)
             : await ApiService.generateReply({
             char,
             branch,
@@ -872,6 +910,14 @@ async function sendChatMessage(char, text) {
         return;
     } finally {
         activeReplies.delete(branch.id);
+        const pending = document.querySelector('[data-streaming-branch]');
+        if (pending?.dataset.streamingBranch === branch.id) {
+            for (const row of pending.children) {
+                const audio = row.querySelector('audio');
+                if (audio && !audio.paused) playingSegment = { index: Number(row.dataset.segment), time: audio.currentTime };
+            }
+        }
+        for (const segment of pendingAudio.values()) URL.revokeObjectURL(segment.url);
     }
 
     const charNode = {
@@ -889,11 +935,19 @@ async function sendChatMessage(char, text) {
             blocks: segment.blocks, url: segment.audio ? URL.createObjectURL(segment.audio) : null,
         })));
     }
-    else if (branch.publishedSession) charNode.audioUnavailable = true;
+    else if (voiceReply) charNode.audioUnavailable = true;
     branch.nodes.push(charNode);
     tree.activeNodeId = charNode.id;
     saveState();
     renderRightSidebar();
+    if (playingSegment && getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
+        const message = document.querySelector(`[data-voice-node="${charNode.id}"]`);
+        const audio = message?.querySelectorAll('.story-voice-segment')[playingSegment.index]?.querySelector('audio');
+        if (audio) {
+            audio.currentTime = playingSegment.time;
+            void audio.play().catch(() => {});
+        }
+    }
 }
 
 function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText = '') {
@@ -1001,8 +1055,8 @@ function renderVoiceSegments(segments, avatar, characterName) {
     }).join('');
 }
 
-function bindPlaytestVoice(aside) {
-    for (const row of aside.querySelectorAll('.story-voice-segment')) {
+function bindPlaytestVoice(scope, aside = scope) {
+    for (const row of scope.querySelectorAll('.story-voice-segment')) {
         const audio = row.querySelector('audio');
         const play = row.querySelector('.story-voice-play');
         const transcribe = row.querySelector('.story-voice-transcribe');
@@ -1056,9 +1110,16 @@ function bindPublishedComposer(aside, char, branch, input) {
             rows.replaceChildren(...suggestions.map(({ label, text }) => {
                 const button = document.createElement('button');
                 button.type = 'button';
-                const tag = document.createElement('strong');
-                tag.textContent = label;
-                button.append(tag, document.createTextNode(text));
+                if (label) {
+                    const tag = document.createElement('span');
+                    tag.className = 'story-suggestion-tag';
+                    tag.textContent = label;
+                    button.append(tag);
+                }
+                const message = document.createElement('span');
+                message.className = 'story-suggestion-text';
+                message.textContent = text;
+                button.append(message);
                 button.onclick = () => {
                     if (input.value.trim()) {
                         showToast('输入框已有草稿，请先发送或清空。');
@@ -1092,6 +1153,7 @@ function bindPublishedComposer(aside, char, branch, input) {
             const text = await ApiService.publishedPlayerDraft(branch.publishedSession, state.userName);
             if (input.isConnected && !input.value.trim()) {
                 input.value = text;
+                aside.querySelector('#phone-keyboard-mode')?.click();
                 input.focus();
             }
         } catch (error) {
@@ -1102,7 +1164,115 @@ function bindPublishedComposer(aside, char, branch, input) {
     };
 }
 
+function bindPlaytestInput(aside, branch, input, sendButton) {
+    const mode = aside.querySelector('#phone-keyboard-mode');
+    const hold = aside.querySelector('#phone-hold-to-talk');
+    if (!mode || !hold) return;
+    const supported = navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined'
+        && MediaRecorder.isTypeSupported('audio/mp4');
+    let recording;
+    function showMode() {
+        const voice = playtestInputMode === 'voice' && supported;
+        input.hidden = sendButton.hidden = Boolean(voice);
+        hold.hidden = !voice;
+        mode.setAttribute('aria-label', voice ? '切换到键盘输入' : '切换到语音输入');
+        mode.title = mode.getAttribute('aria-label');
+        mode.innerHTML = `<i data-lucide="${voice ? 'keyboard' : 'mic'}"></i>`;
+        window.lucide?.createIcons();
+    }
+    mode.onclick = () => {
+        if (!supported) {
+            showToast('当前浏览器不支持 App 使用的 MP4 录音，请使用键盘输入。');
+            return;
+        }
+        playtestInputMode = input.hidden ? 'keyboard' : 'voice';
+        showMode();
+        if (!input.hidden) input.focus();
+    };
+    function stop(cancel = false) {
+        const capture = recording;
+        if (!capture) return;
+        capture.cancelled ||= cancel;
+        capture.released = true;
+        clearTimeout(capture.timer);
+        if (capture.recorder?.state === 'recording') capture.recorder.stop();
+    }
+    stopActiveRecording = () => stop(true);
+    async function start() {
+        if (!supported || recording || activeReplies.has(branch.id)) return;
+        const capture = { chunks: [] };
+        recording = capture;
+        hold.textContent = '准备录音…';
+        let stream;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (capture.released || !hold.isConnected) {
+                if (hold.isConnected && !capture.cancelled) showToast('麦克风已就绪，请重新按住说话。');
+                return;
+            }
+            const recorder = new MediaRecorder(stream, { mimeType: 'audio/mp4', audioBitsPerSecond: 64000 });
+            capture.recorder = recorder;
+            const stopped = new Promise((resolve, reject) => {
+                recorder.ondataavailable = event => capture.chunks.push(event.data);
+                recorder.onstop = resolve;
+                recorder.onerror = () => reject(new Error('录音失败，请重试。'));
+            });
+            const started = performance.now();
+            recorder.start();
+            capture.timer = setTimeout(stop, 40000);
+            hold.textContent = '松开转文字';
+            await stopped;
+            const duration = (performance.now() - started) / 1000;
+            if (capture.cancelled || duration < .25 || !hold.isConnected) return;
+            stream.getTracks().forEach(track => track.stop());
+            hold.textContent = '正在转文字…';
+            const text = await ApiService.transcribePublishedRecording(branch.publishedSession,
+                new Blob(capture.chunks, { type: 'audio/mp4' }), duration);
+            if (!capture.cancelled && input.isConnected && text) {
+                input.value = [input.value, text].filter(Boolean).join(' ');
+                playtestInputMode = 'keyboard';
+                showMode();
+                input.focus();
+            }
+        } catch (error) {
+            if (!capture.cancelled && hold.isConnected) {
+                showToast(error.name === 'NotAllowedError' ? '请允许麦克风权限后重试。' : error.message, 'error');
+            }
+        } finally {
+            stream?.getTracks().forEach(track => track.stop());
+            clearTimeout(capture.timer);
+            recording = null;
+            hold.textContent = '按住说话';
+        }
+    }
+    hold.onpointerdown = event => {
+        if (event.button !== 0) return;
+        hold.setPointerCapture(event.pointerId);
+        void start();
+    };
+    hold.onpointerup = () => stop();
+    hold.onpointercancel = hold.onlostpointercapture = () => {
+        if (!recording?.released) stop(true);
+    };
+    hold.onkeydown = event => {
+        if (event.code !== 'Space') return;
+        event.preventDefault();
+        if (!event.repeat) void start();
+    };
+    hold.onkeyup = event => {
+        if (event.code !== 'Space') return;
+        event.preventDefault();
+        stop();
+    };
+    hold.onblur = () => {
+        if (!recording?.released) stop(true);
+    };
+    showMode();
+}
+
 function renderRightSidebar() {
+    stopActiveRecording?.();
+    stopActiveRecording = undefined;
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
 
@@ -1131,9 +1301,7 @@ function renderRightSidebar() {
     const activeIdx = branch.nodes.findIndex(n => n.id === tree.activeNodeId);
     const visibleNodes = activeIdx !== -1 ? branch.nodes.slice(0, activeIdx + 1) : branch.nodes;
 
-    const avatarHtml = char._avatar
-        ? `<img src="${escapeHtml(char._avatar)}" alt="${escapeHtml(char.data.name)}" class="w-8 h-8 rounded-full object-cover border border-white/20 shrink-0" />`
-        : `<div class="w-8 h-8 rounded-full bg-indigo-500 text-white flex items-center justify-center text-xs font-bold shrink-0">${escapeHtml((char.data.name || '?').slice(0, 1))}</div>`;
+    const avatarHtml = playtestAvatar(char);
 
     const appPreview = !ApiService.isOfficial;
     const previewBackground = char._aita?.preview_background_path;
@@ -1166,6 +1334,7 @@ function renderRightSidebar() {
                   <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">${gIdx + 1}/${allGreetings.length}</span>
                   <button id="btn-phone-swipe-next" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
                 ` : ''}
+                ${branch.publishedSession ? '<button id="btn-phone-voice-reply" class="story-composer-action story-voice-reply-toggle" type="button"></button>' : ''}
                 <button id="btn-phone-api-cfg" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 " title="配置真实 LLM API (可选)">
                   <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
                 </button>
@@ -1184,7 +1353,7 @@ function renderRightSidebar() {
         if (appPreview) {
             if (isUser) return `<div class="story-preview-user">${escapeHtml(node.content)}</div>`;
             const segments = playtestAudio.get(node.id);
-            if (segments) return renderVoiceSegments(segments, avatarHtml, char.data.name);
+            if (segments) return `<div data-voice-node="${node.id}">${renderVoiceSegments(segments, avatarHtml, char.data.name)}</div>`;
             if (node.storyTurn) return storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name) +
                 (node.audioUnavailable ? '<p class="story-preview-narration">本轮语音生成失败</p>' : '');
             if (node === opening) return '<div data-story-preview-opening class="story-preview-narration">正在加载开场…</div>';
@@ -1202,6 +1371,7 @@ function renderRightSidebar() {
                   </div>
                 `;
     }).join('')}
+                ${branch.publishedSession && activeReplies.has(branch.id) ? `<div data-streaming-branch="${branch.id}" aria-live="polite"></div>` : ''}
               </div>
             </div>
 
@@ -1214,6 +1384,8 @@ function renderRightSidebar() {
             </section>` : ''}
             <!-- Phone Input Bar -->
             <div class="p-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-end gap-1.5 shrink-0">
+              ${branch.publishedSession ? `<button type="button" id="phone-keyboard-mode" class="story-composer-action story-input-mode" aria-label="切换到语音输入"></button>
+                <button type="button" id="phone-hold-to-talk" class="story-hold-to-talk" hidden>按住说话</button>` : ''}
               <textarea id="phone-chat-input" rows="1" placeholder="以「${escapeHtml(state.userName || '你')}」身份发送消息..." class="flex-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs resize-none max-h-24 focus:outline-none focus:ring-1 focus:ring-indigo-500"></textarea>
               ${branch.publishedSession ? `
                 <button id="btn-published-draft" class="story-composer-action" type="button" aria-label="代我写" title="代我写" ${activeReplies.has(branch.id) ? 'disabled' : ''}><i data-lucide="pencil"></i></button>
@@ -1286,6 +1458,7 @@ function renderRightSidebar() {
     // Wire phone chat events
     const inputEl = document.getElementById('phone-chat-input');
     const sendBtn = document.getElementById('btn-phone-send');
+    bindPlaytestInput(aside, branch, inputEl, sendBtn);
     bindPublishedComposer(aside, char, branch, inputEl);
     const doSend = () => {
         const val = inputEl.value;
@@ -1352,6 +1525,25 @@ function renderRightSidebar() {
         renderRightSidebar();
         showToast('已重置当前角色对话', 'success');
     });
+
+    const voiceReplyToggle = aside.querySelector('#btn-phone-voice-reply');
+    if (voiceReplyToggle) {
+        const updateToggle = () => {
+            const enabled = branch.voiceReply !== false;
+            voiceReplyToggle.setAttribute('aria-pressed', String(enabled));
+            voiceReplyToggle.setAttribute('aria-label', '语音回复');
+            voiceReplyToggle.title = enabled ? '当前为语音回复，点击切换到文字' : '当前为文字回复，点击切换到语音';
+            voiceReplyToggle.innerHTML = `<i data-lucide="${enabled ? 'volume-2' : 'volume-x'}" aria-hidden="true"></i>`;
+            window.lucide?.createIcons();
+        };
+        updateToggle();
+        voiceReplyToggle.onclick = () => {
+            branch.voiceReply = branch.voiceReply === false;
+            saveState();
+            updateToggle();
+            showToast(branch.voiceReply ? '下一轮使用语音回复' : '下一轮使用文字回复');
+        };
+    }
 
     document.getElementById('btn-phone-api-cfg').addEventListener('click', () => {
         if (ApiService.isOfficial) location.assign('/');
