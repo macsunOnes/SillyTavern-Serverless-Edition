@@ -6,6 +6,7 @@ declare global {
         AITA_WORKBENCH_ORIGIN?: string;
         AITA_WORKBENCH_ADMIN_EMAIL?: string;
         AITA_ACCOUNT_ORIGIN?: string;
+        AITA_ACCOUNT_SERVICE?: Fetcher;
     }
 }
 
@@ -77,11 +78,20 @@ export async function studioResponse(request: Request, url: URL, env: Env): Prom
             if (!state || url.searchParams.get('state') !== state || !verifier || !opaque.test(verifier) || !code || !opaque.test(code)) {
                 throw new HttpError(401, '无法完成登录。请使用获授权的 Google 账号重试。');
             }
-            const res = await fetch(new URL('/v1/auth/exchange', env.AITA_ACCOUNT_ORIGIN), {
-                method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
-                body: JSON.stringify({ code, code_verifier: verifier }), signal: AbortSignal.timeout(12_000),
-            });
-            if (!res.ok) throw new HttpError(401, '登录已过期，请重新登录。');
+            if (!env.AITA_ACCOUNT_SERVICE) throw new HttpError(503, '工作台账号服务未配置。');
+            let res: Response;
+            try {
+                res = await env.AITA_ACCOUNT_SERVICE.fetch(new Request(new URL('/v1/auth/exchange', env.AITA_ACCOUNT_ORIGIN), {
+                    method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'manual',
+                    body: JSON.stringify({ code, code_verifier: verifier }), signal: AbortSignal.timeout(12_000),
+                }));
+            } catch {
+                throw new HttpError(502, '暂时无法连接 aita 账号服务，请重新登录。');
+            }
+            if (!res.ok) {
+                if (res.status < 400 || res.status >= 500) throw new HttpError(502, 'aita 账号服务暂不可用，请重新登录。');
+                throw new HttpError(401, '登录已过期，请重新登录。');
+            }
             const session = await res.json<{ access_token?: string }>();
             if (!session.access_token || !opaque.test(session.access_token)) throw new HttpError(401, '登录无效。');
             const adminRequest = new Request(url, { headers: { cookie: sessionName + '=' + session.access_token } });
