@@ -312,10 +312,14 @@ async function publishDraft(context: RouteContext) {
     const [stored] = await context.env.DB.batch([
         context.env.DB.prepare(`INSERT INTO aita_character_releases
             (character_id, release_id, draft_revision, content_json, published_by, published_at)
-            SELECT character_id, ?, ?, ?, ?, ? FROM aita_character_drafts
-            WHERE character_id = ? AND revision = ?
+            SELECT d.character_id, ?, ?,
+                json_set(?, '$.publication_version', versions.next_version,
+                    '$.card.data.character_version', CAST(versions.next_version AS TEXT)), ?, ?
+            FROM aita_character_drafts d
+            JOIN (SELECT COUNT(*) + 1 AS next_version FROM aita_character_releases WHERE character_id = ?) versions
+            WHERE d.character_id = ? AND d.revision = ?
             AND (SELECT release_id FROM aita_character_directory WHERE character_id = ?) IS ?`)
-            .bind(release, source.revision, source.content_json, context.identity.diagnosticId, Date.now(), id, row.revision, id, body.active_release),
+            .bind(release, source.revision, source.content_json, context.identity.diagnosticId, Date.now(), id, id, row.revision, id, body.active_release),
         context.env.DB.prepare(`INSERT INTO aita_character_directory (character_id, release_id)
             SELECT character_id, release_id FROM aita_character_releases WHERE character_id = ? AND release_id = ?
             ON CONFLICT(character_id) DO UPDATE SET release_id = excluded.release_id`).bind(id, release),
@@ -368,7 +372,7 @@ async function previewDraft(context: RouteContext) {
     if (!input || opening.errors.length) throw new HttpError(422, '请选用有效开场并输入测试内容。');
     const cancelled = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(100_000)]);
-    const voice = body.stream === true && body.voice === true;
+    const voice = body.stream === true && body.voice_reply === true;
     const generate = async (emit: (event: Record<string, unknown>) => void) => {
         for (const budget of [768, 1024]) {
             const retry = budget === 1024;
@@ -532,8 +536,10 @@ export function registerAitaContentRoutes(router: Router) {
             context.env.DB.prepare(`SELECT r.release_id, json_extract(r.content_json, '$.cover') AS cover
                 FROM aita_character_directory d JOIN aita_character_releases r USING (character_id, release_id)
                 WHERE d.character_id = ?`).bind(id).first<{ release_id: string; cover: string | null }>(),
-            context.env.DB.prepare(`SELECT release_id, draft_revision, published_at FROM aita_character_releases
-                WHERE character_id = ? ORDER BY published_at DESC`).bind(id).all(),
+            context.env.DB.prepare(`SELECT release_id, draft_revision, published_at,
+                    COALESCE(json_extract(content_json, '$.publication_version'),
+                        ROW_NUMBER() OVER (ORDER BY published_at, release_id)) AS version
+                FROM aita_character_releases WHERE character_id = ? ORDER BY version DESC`).bind(id).all(),
         ]);
         const draft = JSON.parse(row.content_json) as DraftContent;
         const cover = active ? active.cover : draft.cover;

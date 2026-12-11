@@ -61,6 +61,15 @@ it('stores the original file, previews lore, guards publication, and publishes a
     expect(await storyCatalog(env)).toMatchObject([{ release_id: first.release_id, subtitle: '' }]);
     const second = await (await send('/staged/publish', { revision: 2, active_release: first.release_id })).json<{ release_id: string }>();
     expect(await storyCatalog(env)).toMatchObject([{ release_id: second.release_id, subtitle: '新副标题' }]);
+    const history = await worker.fetch(new Request(root + '/api/aita-content/staged/draft') as Parameters<typeof worker.fetch>[0],
+        actor, createExecutionContext());
+    expect(await history.json()).toMatchObject({ releases: [
+        { release_id: second.release_id, version: 2 }, { release_id: first.release_id, version: 1 },
+    ] });
+    const latest = await env.DB.prepare('SELECT content_json FROM aita_character_releases WHERE release_id = ?')
+        .bind(second.release_id).first<{ content_json: string }>();
+    expect(JSON.parse(latest!.content_json)).toMatchObject({ publication_version: 2, card: { data: { character_version: '2' } } });
+
     expect((await send('/staged/publish', { revision: 2, active_release: first.release_id })).status).toBe(409);
     expect((await send('/staged/restore', { release_id: first.release_id, active_release: second.release_id })).status).toBe(200);
     expect(await storyCatalog(env)).toMatchObject([{ release_id: first.release_id, subtitle: '' }]);
