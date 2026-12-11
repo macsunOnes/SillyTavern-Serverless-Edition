@@ -144,3 +144,25 @@ it('includes bounded preview history when evaluating world info', async () => {
         ...draft, history: [{ role: 'system', content: 'not chat history' }],
     }, 'POST', editor)).status).toBe(422);
 });
+
+it('republishes the active snapshot without changing a newer unpublished draft', async () => {
+    const id = '/snapshot';
+    expect((await send(id + '/draft', draft, 'PUT')).status).toBe(200);
+    const first = await (await send(id + '/publish', { revision: 1, active_release: null })).json<{ release_id: string }>();
+    expect((await send(id + '/draft', { ...draft, revision: 1, subtitle: '未发布改动' }, 'PUT')).status).toBe(200);
+    const body = { revision: 2, active_release: first.release_id, republish_active: true };
+    expect((await send(id + '/publish', body, 'POST', editor)).status).toBe(403);
+    const result = await send(id + '/publish', body);
+    expect(result.status).toBe(200);
+    const copied = await result.json<{ release_id: string; revision: number }>();
+    expect(copied.revision).toBe(1);
+    expect(copied.release_id).not.toBe(first.release_id);
+    expect(await storyCatalog(env)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'snapshot', release_id: copied.release_id, subtitle: '' }),
+    ]));
+    const saved = await env.DB.prepare('SELECT revision, content_json FROM aita_character_drafts WHERE character_id = ?')
+        .bind('snapshot').first<{ revision: number; content_json: string }>();
+    expect(saved?.revision).toBe(2);
+    expect(JSON.parse(saved!.content_json).subtitle).toBe('未发布改动');
+    expect((await send(id + '/publish', body)).status).toBe(409);
+});
