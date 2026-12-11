@@ -11,8 +11,10 @@
 3. 用正式用户测试登录后进入剧情，覆盖 App 和模拟器。用管理账号保存草稿、试玩并发布测试修订，再从用户 API 回读发布目录。同步检查普通账号无法修改目录。登录域名继续负责签发账号会话，剧情客户端单独配置剧情 API 地址。切换前检查按旧域名和账号分区的 SQLite、封面和语音缓存，确认同一账号可继续读原有内容。
 4. 验收后仅调整用户剧情路径的 Cloudflare Access 策略。工作台和其他路径保留原有保护。切换后回归无会话时返回 401、正常会话可用、管理权限仍有效。故障时恢复原路径策略和客户端入口。
 
-目前 Cloudflare 只查到 `liveavatar-accounts-staging`。项目生产配置里的账号库 ID 仍是占位值。正式账号库来源尚未核实，线上域名、访问策略和数据绑定均保持原状。
+2026 年 12 月 11 日已确认沿用手机当前登录的账号库 `liveavatar-accounts-staging` 作为正式账号来源。沿用现有会话签发地址和账号 ID。生产 Worker 的新剧情路由已部署在现有 Access 保护下。用户入口的最终切换及真机切换后验收单独记录。
 
 ## 现有数据绑定
 
 当前 App 联测入口读取账号剧情库 `aita-story-clean-qa`，工作台发布目录及封面在 `aita-character-phase1-qa`。已有 `story.aita.life` Worker 的旧 ST 库没有这些发布目录，原有故事也使用旧身份。可在同一个 Worker 分别配置 `AITA_STORY_DATA`、`AITA_CONTENT` 和 `AITA_CONTENT_MEDIA`，沿用现有库和封面存储。工作台和 App 均从 `AITA_CONTENT` 读取模型配置。核验后再配置正式绑定，现有 ST 数据仍由原有路由使用。
+
+切换只把 `story.aita.life/v1/story/*` 交由 Worker 校验 aita 会话。原工作台、SillyTavern 和其他路径继续使用现有 Access 策略。iOS 候选可通过 `AITA_STORY_API_BASE_URL` 切换剧情地址，保持原账号的本地 SQLite 和语音分区。

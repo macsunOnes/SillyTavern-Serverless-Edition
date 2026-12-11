@@ -83,7 +83,9 @@ export default {
             const identity = await requireAccess(request, env);
             const routeEnv = aitaManagementPath(url.pathname)
                 ? { ...env, DB: env.AITA_CONTENT ?? env.DB, BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET }
-                : env;
+                : url.pathname.startsWith('/api/liveavatar/story/') && env.AITA_CONTENT
+                    ? { ...env, STORY_CATALOG: env.AITA_CONTENT, BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET }
+                    : env;
             const response = await router.dispatch({ request, env: routeEnv, execution, url, identity });
             if (response) return withSecurityHeaders(response, origin);
             if (mayFallBackToAssets(request)) return withSecurityHeaders(await env.ASSETS.fetch(request));

@@ -12,6 +12,8 @@ declare global {
 const liveAvatarQwenModel = 'liveavatar-qwen-9b';
 const liveAvatarQwenMaxTokens = 1024;
 const liveAvatarQwenMaxMessages = 64;
+const liveAvatarQwenSystemChars = 8000;
+const liveAvatarQwenDialogueChars = 4000;
 const liveAvatarQwenEndpoint = 'https://jacksonone-liveavatar-qwen38-9b-stream.hf.space/v1/chat/completions';
 
 export const AI_CAPABILITIES = [
@@ -253,18 +255,32 @@ function proxyAiResponse(response: Response): Response {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-function qwenTextMessage(message: JsonObject): JsonObject {
+export function qwenTextMessage(message: JsonObject): JsonObject {
     const { content } = message;
-    if (typeof content === 'string') return message;
     const unsupported = 'LiveAvatar Qwen only supports non-empty arrays of text blocks or plain text';
-    if (!Array.isArray(content) || content.length === 0) throw new HttpError(400, unsupported);
-    const text = content.map(value => {
-        const part = objectValue(value);
-        if (part.type !== 'text' || typeof part.text !== 'string') throw new HttpError(400, unsupported);
-        return part.text;
-    }).join('\n');
-    if (text.length > 131_072) throw new HttpError(413, 'A message is too large');
-    return { ...message, content: text };
+    let text: string;
+    if (typeof content === 'string') {
+        text = content;
+    } else {
+        if (!Array.isArray(content) || content.length === 0) throw new HttpError(400, unsupported);
+        text = content.map(value => {
+            const part = objectValue(value);
+            if (part.type !== 'text' || typeof part.text !== 'string') throw new HttpError(400, unsupported);
+            return part.text;
+        }).join('\n');
+        if (text.length > 131_072) throw new HttpError(413, 'A message is too large');
+    }
+
+    const limit = message.role === 'system' ? liveAvatarQwenSystemChars : liveAvatarQwenDialogueChars;
+    if (text.length <= limit) return { ...message, content: text };
+
+    // Retain the role/preset at the beginning and the latest instructions at the end.
+    const omitted = '\n…\n';
+    const start = Math.floor((limit - omitted.length) / 2);
+    const end = limit - omitted.length - start;
+    const head = text.slice(0, start).replace(/[\uD800-\uDBFF]$/u, '');
+    const tail = text.slice(-end).replace(/^[\uDC00-\uDFFF]/u, '');
+    return { ...message, content: head + omitted + tail };
 }
 
 export const qwenSamplingLimits = {
