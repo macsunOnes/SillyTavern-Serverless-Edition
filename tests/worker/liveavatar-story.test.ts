@@ -11,7 +11,7 @@ import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
-import { boundStoryPersona } from '../../src/worker/routes/story';
+import { boundStoryPersona, renderPersonaPrompt } from '../../src/worker/routes/story';
 import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
 import suggestionSchema from '../../migrations/0007_aita_story_suggestions.sql?raw';
 import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
@@ -434,4 +434,10 @@ it('reads only the description locked to this story and account', async () => {
     expect(await boundStoryPersona(env.DB,'p-session','other')).toBe('');
     await env.DB.prepare("UPDATE chat_index SET metadata_json='{}' WHERE id='p-chat'").run();
     expect(await boundStoryPersona(env.DB,'p-session','owner')).toBe('');
+});
+
+it('expands the global persona template once and leaves missing descriptions empty', () => {
+    const text = '{{user}}/{{char}}/{{persona}}';
+    expect(renderPersonaPrompt(text,'甲','乙','')).toBe('甲/乙/');
+    expect(renderPersonaPrompt(text,'甲','乙','字面 {{user}}')).toBe('甲/乙/字面 {{user}}');
 });

@@ -112,9 +112,16 @@ it('loads the default Choices prompt and version-checks global edits', async () 
     const initial = await (await read()).json<{ prompt: string; version: string | null }>();
     expect(initial.prompt).toContain('{{suggestionNumber}}');
     expect(initial.version).toBeNull();
+    expect(initial).toMatchObject({personaPrompt: expect.stringContaining('{{persona}}')});
     expect((await send('/choices', { prompt: '测试全局候选', version: null }, 'PUT', editor)).status).toBe(403);
     const saved = await (await send('/choices', { prompt: '测试全局候选', version: null }, 'PUT')).json<{ prompt: string; version: string }>();
     expect(saved.prompt).toBe('测试全局候选');
     expect((await send('/choices', { prompt: '旧版本写入', version: null }, 'PUT')).status).toBe(409);
     expect(await (await read()).json()).toEqual(saved);
+    const custom = '当前玩家 {{user}}，聊天设定 {{persona}}，角色 {{char}}';
+    const result = await send('/choices', { prompt: saved.prompt, personaPrompt: custom, version: saved.version }, 'PUT');
+    expect(result.status).toBe(200);
+    const updated = await result.json<{version:string}>();
+    const legacy = await send('/choices', {prompt:'仅更新建议',version:updated.version},'PUT');
+    expect(await legacy.json()).toMatchObject({prompt:'仅更新建议',personaPrompt:custom});
 });

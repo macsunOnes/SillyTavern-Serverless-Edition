@@ -8,8 +8,8 @@
     <script type="module" src="/scripts/aita-characters.js"></script>
 </head>
 <body>
-    <header><img class="wordmark" src="/img/aita-wordmark.svg" alt="aita"><h1>角色工作台</h1><span class="environment">预发布</span></header>
-    <main>
+    <header><img class="wordmark" src="/img/aita-wordmark.svg" alt="aita"><h1>角色工作台</h1><a href="#characters">角色管理</a><a href="#system-prompts">系统提示词</a><span class="environment">预发布</span></header>
+    <main id="characters">
         <nav aria-label="角色">
             <div class="rail-heading"><h2>角色目录</h2><button id="new-role" type="button">新建</button></div>
             <div id="roles"></div>
@@ -26,7 +26,6 @@
                 <button type="button" data-panel="world-panel" aria-pressed="false">世界书 <span id="world-count"></span></button>
                 <button type="button" data-panel="regex-panel" aria-pressed="false">正则规则 <span id="regex-count"></span></button>
                 <button type="button" data-panel="preset-panel" aria-pressed="false">对话预设</button>
-                <button type="button" data-panel="choices-panel" aria-pressed="false">行动建议</button>
             </div>
             <div id="editor-fields">
             <section id="profile-panel" class="editor-panel">
@@ -125,15 +124,6 @@
                 </div>
                 <div id="rules" class="record-workspace"></div>
             </section>
-            <section id="choices-panel" class="editor-panel" hidden>
-                <label>行动建议提示词<textarea id="suggestion-prompt" rows="8" maxlength="4000"
-                    aria-describedby="suggestion-prompt-note" disabled></textarea></label>
-                <p class="field-note" id="suggestion-prompt-note">供当前环境的所有角色使用。保存后，Choices 下一次生成时生效。{{suggestionNumber}} 表示本次建议条数。</p>
-                <div class="row-actions">
-                    <button id="save-suggestion-prompt" type="button" disabled>保存全局提示词</button>
-                    <span id="suggestion-prompt-status" class="field-note" role="status"></span>
-                </div>
-            </section>
             <section id="preset-panel" class="editor-panel" hidden>
                 <label>导入 ST 对话预设 JSON<input id="preset-file" type="file" accept=".json"></label>
                 <label>预设名称<input id="preset-name" placeholder="平台默认"></label>
@@ -184,5 +174,19 @@
             <section id="validation" aria-label="试玩结果"></section>
         </aside>
     </main>
+            <section id="system-prompts" aria-label="系统提示词" hidden>
+                <h2>系统提示词</h2>
+                <p>当前预发布环境的所有角色共用这两份模板。保存后，下次生成回复建议时生效。</p>
+                <label>玩家 Persona 提示词<textarea id="persona-prompt" rows="4" maxlength="4000" disabled></textarea></label>
+                <p class="field-note">{{user}} 为玩家名字，{{char}} 为对话角色，{{persona}} 读取当前聊天绑定的描述。未设置时留空。</p>
+                <label>行动建议提示词<textarea id="suggestion-prompt" rows="8" maxlength="4000"
+                    aria-describedby="suggestion-prompt-note" disabled></textarea></label>
+                <p class="field-note" id="suggestion-prompt-note">{{suggestionNumber}} 表示本次建议条数。</p>
+                <div class="row-actions">
+                    <button id="save-suggestion-prompt" type="button" disabled>保存系统提示词</button>
+                    <span id="suggestion-prompt-status" class="field-note" role="status"></span>
+                </div>
+            </section>
+
 </body>
 </html>

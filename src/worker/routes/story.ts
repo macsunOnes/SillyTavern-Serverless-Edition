@@ -359,7 +359,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 28;
+const suggestionPromptVersion = 29;
 const suggestionOutputFormat = '每行格式为【标签】正文。从完整正文摘取关键短语作为标签。说清亲属属于谁。同回合换批时更换行动目的。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
     '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
@@ -368,11 +368,18 @@ const defaultStorySuggestionPrompt = [
     suggestionOutputFormat,
 ].join('\n');
 
+const defaultPersonaPrompt = '玩家名字为 {{user}}，对话角色为 {{char}}。以下是当前聊天绑定的玩家 Persona 描述，空白表示没有描述。\n{{persona}}';
+export function renderPersonaPrompt(template: string, user: string, char: string, persona: string) {
+    const values: Record<string, string> = { user, char, persona };
+    return template.replace(/\{\{(user|char|persona)\}\}/gu, (_, key: string) => values[key]!);
+}
+
 export async function readStorySuggestionSettings(db: D1Database) {
     const row = await db.prepare("SELECT value_json, etag FROM settings WHERE section = 'aita' AND key = 'choices_prompt'")
         .first<{ value_json: string; etag: string }>();
-    const prompt = row ? JSON.parse(row.value_json) as string : '';
-    return { prompt: prompt || defaultStorySuggestionPrompt, version: row?.etag ?? null };
+    const stored = row ? JSON.parse(row.value_json) : null;
+    const prompt = typeof stored === 'string' ? stored : stored?.prompt;
+    return { prompt: prompt || defaultStorySuggestionPrompt, personaPrompt: stored?.personaPrompt || defaultPersonaPrompt, version: row?.etag ?? null };
 }
 const suggestionHeaders = { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' };
 
@@ -507,13 +514,12 @@ async function suggestReplies(context: RouteContext) {
                     const excluded = [...prior, ...drafts.map(d => d.text)];
                     const speaker = playerAddress || playerName || '玩家';
                     const messages: StoryMessage[] = [
-                        { role: 'system', content: [request, '已展示的动作：' + JSON.stringify([...usedLabels]), JSON.stringify({user:playerName ?? '',char:card.name,persona,开场:opening}),
+                        { role: 'system', content: [renderPersonaPrompt(settings.personaPrompt, playerName ?? '', card.name, persona), request, '已展示的动作：' + JSON.stringify([...usedLabels]), JSON.stringify({开场:opening}),
                             `任务：为${speaker}准备回答${card.name}的四个方向。说话的是${speaker}，听话的是${card.name}。`,
                             '每行是一句直接可说的话或可做的动作。在完整句子中用【】圈出2至6字的动作作为标签。去掉括号后必须仍然是完整自然的一句话。',
                             '只写自己的下一步，不替别人行动或回答。无需表明身份、加称谓或作解释。',
                         ].join('\n') },
                         { role: 'user', content: [
-                            JSON.stringify({user:playerName ?? '',char:card.name,persona}),
                             '【资料摘录】' + background.slice(0, 2500), '【开场】' + opening,
                             '【近期对话】' + recent,
                             excluded.length ? '已经展示过的选择：' + JSON.stringify(excluded) : '',

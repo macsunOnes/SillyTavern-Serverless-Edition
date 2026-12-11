@@ -290,10 +290,11 @@ export function registerAitaContentRoutes(router: Router) {
     });
     router.on('PUT', root + '/choices', async context => {
         allowed(context, true);
-        const { prompt, version } = await readJson(context.request, 32_000);
-        if (typeof prompt !== 'string' || prompt.length > 4000 || (version !== null && typeof version !== 'string')) {
-            throw new HttpError(422, '行动建议提示词最多 4000 字，请核对配置版本。');
+        const { prompt, personaPrompt, version } = await readJson(context.request, 64_000);
+        if (typeof prompt !== 'string' || prompt.length > 4000 || (personaPrompt !== undefined && (typeof personaPrompt !== 'string' || personaPrompt.length > 4000)) || (version !== null && typeof version !== 'string')) {
+            throw new HttpError(422, '每份系统提示词最多 4000 字，请核对配置版本。');
         }
+        const identity = personaPrompt ?? (await readStorySuggestionSettings(context.env.DB)).personaPrompt;
         const now = Date.now();
         const result = await context.env.DB.prepare(`INSERT INTO settings (section, key, value_json, etag, created_at, updated_at)
             SELECT 'aita', 'choices_prompt', ?, ?, ?, ? WHERE ? IS NULL OR EXISTS (
@@ -301,7 +302,7 @@ export function registerAitaContentRoutes(router: Router) {
             )
             ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json,
                 etag = excluded.etag, updated_at = excluded.updated_at WHERE settings.etag = ?`)
-            .bind(JSON.stringify(prompt.trim()), crypto.randomUUID(), now, now, version, version).run();
+            .bind(JSON.stringify({prompt: prompt.trim(), personaPrompt: identity.trim()}), crypto.randomUUID(), now, now, version, version).run();
         if (!result.meta.changes) throw new HttpError(409, '全局提示词已被更新，请刷新后核对。');
         return json(await readStorySuggestionSettings(context.env.DB));
     });
