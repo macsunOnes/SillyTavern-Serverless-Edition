@@ -8,6 +8,10 @@
     {
       "pattern": "story.aita.life",
       "custom_domain": true
+    },
+    {
+      "pattern": "studio.aita.life",
+      "custom_domain": true
     }
   ],
   "assets": {
@@ -16,7 +20,9 @@
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none",
     "run_worker_first": [
+      "/",
       "/api/*",
+      "/aita/auth/*",
       "/version",
       "/callback",
       "/callback/*",
@@ -103,7 +109,10 @@
     "MAX_UPLOAD_BYTES": "26214400",
     "TEST_BYPASS_ACCESS": "false",
     "APP_ORIGIN_ALIAS": "https://story.aita.life",
-    "AITA_STORY_ORIGIN": "https://story.aita.life"
+    "AITA_STORY_ORIGIN": "https://story.aita.life",
+    "AITA_WORKBENCH_ORIGIN": "https://studio.aita.life",
+    "AITA_WORKBENCH_ADMIN_EMAIL": "macsetsun@gmail.com",
+    "AITA_ACCOUNT_ORIGIN": "https://api-staging.aita.life"
   },
   "observability": {
     "enabled": true,

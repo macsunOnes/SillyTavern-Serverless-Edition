@@ -32,6 +32,8 @@ function object(value: unknown, label: string): Input {
 }
 
 function allowed(context: RouteContext, publish = false) {
+    if (context.env.AITA_WORKBENCH_ORIGIN === context.url.origin
+        && context.identity.subject.startsWith('aita-workbench:')) return true;
     const matches = (list?: string) => list?.split(',').some(subject => subject.trim() === context.identity.subject);
     const publisher = matches(context.env.AITA_CONTENT_PUBLISHERS) ?? false;
     if (!publisher && (publish || !matches(context.env.AITA_CONTENT_EDITORS))) throw new HttpError(403, '当前账号没有操作权限。');

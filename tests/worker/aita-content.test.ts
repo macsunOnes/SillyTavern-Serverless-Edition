@@ -116,7 +116,7 @@ it('loads the default Choices prompt and version-checks global edits', async () 
     expect(await reset.json()).toMatchObject({temperature:null,top_p:null,top_k:null,repetition_penalty:null,qwenPrompt:''});
 });
 
-it('serves TavernForge only to workbench staff and keeps the operations page available', async () => {
+it('serves TavernForge only to workbench staff and redirects the retired operations page', async () => {
     const assets = { fetch: async (request: Request) => new Response(new URL(request.url).pathname) } as Fetcher;
     async function page(path: string, bindings: Env) {
         return worker.fetch(new Request(root + path) as Parameters<typeof worker.fetch>[0],
@@ -130,7 +130,9 @@ it('serves TavernForge only to workbench staff and keeps the operations page ava
     expect(await editorPage.text()).toBe('/aita-tavernforge.html');
     expect(editorPage.headers.get('content-security-policy')).toContain("script-src 'self'");
     expect(await (await page('/aita-characters.html', editor)).text()).toBe('/aita-tavernforge.html');
-    expect(await (await page('/aita/characters/operations', editor)).text()).toBe('/aita-characters.html');
+    const retiredOperations = await page('/aita/characters/operations', editor);
+    expect(retiredOperations.status).toBe(308);
+    expect(new URL(retiredOperations.headers.get('location')!).pathname).toBe('/aita/characters');
 });
 
 it('includes bounded preview history when evaluating world info', async () => {
