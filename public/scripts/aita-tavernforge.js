@@ -1125,7 +1125,7 @@ function bindPlaytestVoice(scope, aside = scope) {
     }
 }
 
-function bindStoryAssistance(aside, char, branch, input, visibleNodes) {
+function bindStoryAssistance(aside, char, branch, input, visibleNodes, showKeyboard) {
     const panel = aside.querySelector('#published-suggestions-panel');
     if (!panel) return;
     const current = branch.publishedSession ? branch : { ...branch, nodes: visibleNodes };
@@ -1191,9 +1191,7 @@ function bindStoryAssistance(aside, char, branch, input, visibleNodes) {
             const text = await ApiService.storyPlayerDraft(char, current, state.userName);
             if (input.isConnected && !input.value.trim()) {
                 input.value = text;
-                fitPlaytestComposer(input);
-                aside.querySelector('#phone-keyboard-mode')?.click();
-                input.focus();
+                showKeyboard();
             }
         } catch (error) {
             if (input.isConnected) showToast(error.message, 'error');
@@ -1225,16 +1223,22 @@ function bindPlaytestInput(aside, branch, input, sendButton) {
         mode.innerHTML = `<i data-lucide="${voice ? 'keyboard' : 'mic'}"></i>`;
         window.lucide?.createIcons();
     }
+    function showKeyboard() {
+        playtestInputMode = 'keyboard';
+        showMode();
+        fitPlaytestComposer(input);
+        input.focus();
+    }
     mode.onclick = () => {
         if (!supported) {
             showToast('当前浏览器不支持 App 使用的 MP4 录音，请使用键盘输入。');
             return;
         }
-        playtestInputMode = input.hidden ? 'keyboard' : 'voice';
-        showMode();
-        if (!input.hidden) {
-            fitPlaytestComposer(input);
-            input.focus();
+        if (input.hidden) {
+            showKeyboard();
+        } else {
+            playtestInputMode = 'voice';
+            showMode();
         }
     };
     function stop(cancel = false) {
@@ -1278,10 +1282,7 @@ function bindPlaytestInput(aside, branch, input, sendButton) {
                 new Blob(capture.chunks, { type: 'audio/mp4' }), duration);
             if (!capture.cancelled && input.isConnected && text) {
                 input.value = [input.value, text].filter(Boolean).join(' ');
-                playtestInputMode = 'keyboard';
-                showMode();
-                fitPlaytestComposer(input);
-                input.focus();
+                showKeyboard();
             }
         } catch (error) {
             if (!capture.cancelled && hold.isConnected) {
@@ -1317,6 +1318,7 @@ function bindPlaytestInput(aside, branch, input, sendButton) {
         if (!recording?.released) stop(true);
     };
     showMode();
+    return showKeyboard;
 }
 
 function bindPlaytestStories(aside, char, tree, branch, openingId) {
@@ -1625,8 +1627,8 @@ function renderRightSidebar() {
     // Wire phone chat events
     const inputEl = document.getElementById('phone-chat-input');
     const sendBtn = document.getElementById('btn-phone-send');
-    bindPlaytestInput(aside, branch, inputEl, sendBtn);
-    bindStoryAssistance(aside, char, branch, inputEl, visibleNodes);
+    const showKeyboard = bindPlaytestInput(aside, branch, inputEl, sendBtn);
+    bindStoryAssistance(aside, char, branch, inputEl, visibleNodes, showKeyboard);
     fitPlaytestComposer(inputEl);
     inputEl.addEventListener('input', () => fitPlaytestComposer(inputEl));
     const doSend = () => {
