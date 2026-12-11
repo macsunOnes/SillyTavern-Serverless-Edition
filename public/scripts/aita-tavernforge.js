@@ -2208,10 +2208,9 @@ function renderCharacterEditor(container, char) {
             <div class="flex items-center gap-1.5 flex-wrap">
               ${ApiService.isOfficial ? `<button id="studio-save" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" ${studioActionRunning ? 'disabled' : ''}>保存角色</button>` : `
                 <span id="studio-draft-status" class="text-xs text-slate-500" aria-live="polite"></span>
-                <select id="f-char-version" aria-label="发布版本" class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs" ${char._aita?.releases?.length ? '' : 'disabled'}>
+                <select id="f-char-version" aria-label="发布版本" class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs" ${ApiService.canPublish && char._aita?.releases?.length && !studioActionRunning ? '' : 'disabled'}>
                   ${(char._aita?.releases ?? []).map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>v${escapeHtml(String(release.version))}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚未发布</option>'}
                 </select>
-                ${ApiService.canPublish && char._aita?.releases?.length ? '<button id="f-switch-release" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400">切换发布版本</button>' : ''}
               `}
               ${ApiService.canPublish ? `<button id="studio-publish" type="button" class="px-2 py-1.5 text-xs bg-indigo-600 text-white rounded-lg disabled:opacity-50" ${studioActionRunning ? 'disabled' : ''}>发布角色</button>` : ''}
               <button id="btn-open-lore-drawer" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 transition-colors" title="随时对照当前角色的世界书条目">
@@ -2253,7 +2252,7 @@ function renderCharacterEditor(container, char) {
     if (save) save.onclick = () => runStudioAction(false);
     if (!ApiService.isOfficial) {
         bindHeaderName(container.querySelector('#char-header-name'), char);
-        bindReleaseSwitch(container, char, '#f-char-version', '#f-switch-release');
+        bindReleaseSwitch(container, char, '#f-char-version');
         body.addEventListener('input', () => scheduleCharacterSave(char));
         body.addEventListener('change', () => scheduleCharacterSave(char));
     }
@@ -2492,7 +2491,6 @@ function renderCharSettingsTab(body, char) {
               ${releases.map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>v${escapeHtml(String(release.version))} · ${escapeHtml(new Date(release.published_at).toLocaleString())}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚无发布记录</option>'}
             </select>
           </label>
-          <button id="char-restore" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400 disabled:opacity-50" ${releases.length ? '' : 'disabled'}>恢复所选版本</button>
         </div>` : ''}
       </div>`;
     const voice = body.querySelector('#char-voice');
@@ -2733,20 +2731,26 @@ function renderCharSettingsTab(body, char) {
             preview.disabled = false;
         }
     };
-    bindReleaseSwitch(body, char, '#char-release', '#char-restore');
+    bindReleaseSwitch(body, char, '#char-release');
 }
 
-function bindReleaseSwitch(body, char, selectSelector, buttonSelector) {
-    const restore = body.querySelector(buttonSelector);
-    if (restore) restore.onclick = async () => {
-        const release = body.querySelector(selectSelector).value;
-        if (!release || release === char._aita.active_release || studioActionRunning || !window.confirm('恢复所选发布版本到 App 角色目录？')) return;
+function bindReleaseSwitch(body, char, selectSelector) {
+    const select = body.querySelector(selectSelector);
+    if (!select || !ApiService.canPublish) return;
+    select.onchange = async () => {
+        const release = select.value;
+        if (!release || release === char._aita.active_release || studioActionRunning) {
+            select.value = char._aita.active_release;
+            return;
+        }
         studioActionRunning = true;
-        restore.disabled = true;
-        for (const button of document.querySelectorAll('#studio-save, #studio-publish')) button.disabled = true;
+        select.disabled = true;
+        for (const control of document.querySelectorAll('#studio-save, #studio-publish, #f-char-version, #char-release')) {
+            control.disabled = true;
+        }
         try {
             await ApiService.restoreCharacter(char, release);
-            showToast('已恢复发布版本。');
+            showToast('已切换发布版本。');
         } catch (error) {
             showToast(error.message, 'error');
         } finally {
