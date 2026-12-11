@@ -115,3 +115,32 @@ it('loads the default Choices prompt and version-checks global edits', async () 
     const reset = await send('/choices',{prompt:'仅更新建议',version:settings.version,temperature:null,top_p:null,top_k:null,repetition_penalty:null,qwenPrompt:''},'PUT');
     expect(await reset.json()).toMatchObject({temperature:null,top_p:null,top_k:null,repetition_penalty:null,qwenPrompt:''});
 });
+
+it('serves TavernForge only to workbench staff and keeps the operations page available', async () => {
+    const assets = { fetch: async (request: Request) => new Response(new URL(request.url).pathname) } as Fetcher;
+    async function page(path: string, bindings: Env) {
+        return worker.fetch(new Request(root + path) as Parameters<typeof worker.fetch>[0],
+            { ...bindings, ASSETS: assets }, createExecutionContext());
+    }
+
+    const forbid = { ...env, AITA_CONTENT_EDITORS: '', AITA_CONTENT_PUBLISHERS: '' };
+    expect((await page('/aita/characters', forbid)).status).toBe(403);
+    expect((await page('/aita-tavernforge.html', forbid)).status).toBe(403);
+    const editorPage = await page('/aita/characters', editor);
+    expect(await editorPage.text()).toBe('/aita-tavernforge.html');
+    expect(editorPage.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(await (await page('/aita/characters/operations', editor)).text()).toBe('/aita-characters.html');
+});
+
+it('includes bounded preview history when evaluating world info', async () => {
+    const response = await send('/preview', {
+        ...draft,
+        input: '接下来呢？',
+        history: [{ role: 'user', content: '刚看到木门。' }],
+    }, 'POST', editor);
+    expect(response.status).toBe(200);
+    expect((await response.json<{ matched: unknown[] }>()).matched).toHaveLength(2);
+    expect((await send('/preview', {
+        ...draft, history: [{ role: 'system', content: 'not chat history' }],
+    }, 'POST', editor)).status).toBe(422);
+});

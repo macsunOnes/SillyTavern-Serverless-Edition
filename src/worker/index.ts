@@ -53,7 +53,8 @@ function errorResponse(error: unknown): Response {
 
 function aitaManagementPath(path: string): boolean {
     return path === '/api/aita-content' || path.startsWith('/api/aita-content/') ||
-        path === '/aita/characters' || path === '/aita/characters/' || path === '/aita-characters.html';
+        path === '/aita/characters' || path.startsWith('/aita/characters/') ||
+        path === '/aita-characters.html' || path === '/aita-tavernforge.html';
 }
 
 function mayFallBackToAssets(request: Request): boolean {

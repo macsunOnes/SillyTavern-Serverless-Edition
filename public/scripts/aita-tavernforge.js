@@ -1,0 +1,3249 @@
+/* global DOMPurify, createAitaTavernForgeAdapter, createSillyTavernApiAdapter, lucide */
+// =========================================================================
+// 1. Sample Images & Grounded Initial State
+// =========================================================================
+
+function savedTheme() {
+    try { return localStorage.getItem('aita-studio-theme') || 'light'; } catch { return 'light'; }
+}
+
+const initialState = {
+    mode: 'characters', theme: savedTheme(),
+    selectedCharId: null, selectedLoreId: null, selectedLoreEntryUid: 0,
+    charTab: 'basic', loreTab: 'entries', searchQuery: '', activeTagFilter: '',
+    loreFilter: 'all', sidebarView: 'grouped', charBookSubTab: 'entries',
+    selectedCharBookEntryUid: 0, mergeLinkedOnExport: true, loreScopeToChar: false,
+    tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 600,
+    rightSplitPercent: 62, userName: '你', chatTrees: {}, simulatorInput: '',
+    characters: [], lorebooks: [],
+};
+let state = initialState;
+
+const savedRecords = new Map();
+function recordFingerprint(record) {
+    return JSON.stringify(record.data
+        ? [record.data, record._avatar, record._linkedLoreIds, record._originalFile?.name]
+        : record);
+}
+
+function markSaved(record) { savedRecords.set(record._id, recordFingerprint(record)); }
+
+window.addEventListener('beforeunload', event => {
+    if ([...state.characters, ...state.lorebooks].some(record => savedRecords.get(record._id) !== recordFingerprint(record))) {
+        event.preventDefault();
+        event.returnValue = '';
+    }
+});
+
+function saveState() {
+    try { localStorage.setItem('aita-studio-theme', state.theme); } catch { /* Optional preference. */ }
+}
+
+const apiFactory = location.pathname === '/tavernforge_sillytavern.html' ? createSillyTavernApiAdapter : createAitaTavernForgeAdapter;
+const ApiService = apiFactory({
+    state: () => state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry,
+});
+
+// =========================================================================
+// 2. Utilities: Token Estimation, Escape HTML, Toast, Modal, Clipboard
+// =========================================================================
+function estimateTokens(text) {
+    if (!text || typeof text !== 'string') return 0;
+    const cjkMatches = text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g);
+    const cjkCount = cjkMatches ? cjkMatches.length : 0;
+    const otherCount = text.length - cjkCount;
+    return Math.ceil(cjkCount * 1.5 + otherCount * 0.28);
+}
+
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function uidGen(prefix) {
+    return prefix + '_' + Math.random().toString(36).slice(2, 9) + '_' + Date.now().toString(36);
+}
+
+function showToast(message, type = 'info') {
+    const container = document.getElementById('toast-container');
+    const el = document.createElement('div');
+    const colors = {
+        success: 'bg-emerald-600 text-white border-emerald-500',
+        error: 'bg-rose-600 text-white border-rose-500',
+        info: 'bg-slate-800 text-white border-slate-700 dark:bg-slate-700',
+    };
+    el.className = `pointer-events-auto px-4 py-2.5 rounded-xl border shadow-lg text-xs sm:text-sm font-medium flex items-center gap-2 transition-all duration-200 ${colors[type] || colors.info}`;
+    el.textContent = message;
+    container.appendChild(el);
+    setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(8px)';
+        setTimeout(() => el.remove(), 200);
+    }, 2600);
+}
+
+function openModal({ title, bodyHtml, confirmText = '确认', confirmClass = 'bg-indigo-600 hover:bg-indigo-500 text-white', onConfirm, showCancel = true }) {
+    const root = document.getElementById('modal-root');
+    document.getElementById('modal-title').textContent = title;
+    document.getElementById('modal-body').innerHTML = bodyHtml;
+    const footer = document.getElementById('modal-footer');
+    footer.innerHTML = '';
+    if (showCancel) {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors';
+        cancelBtn.textContent = '取消';
+        cancelBtn.addEventListener('click', closeModal);
+        footer.appendChild(cancelBtn);
+    }
+    if (onConfirm) {
+        const okBtn = document.createElement('button');
+        okBtn.type = 'button';
+        okBtn.className = `px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${confirmClass}`;
+        okBtn.textContent = confirmText;
+        okBtn.addEventListener('click', () => {
+            onConfirm();
+            closeModal();
+        });
+        footer.appendChild(okBtn);
+    }
+    root.classList.remove('hidden');
+    root.classList.add('flex');
+    if (window.lucide) lucide.createIcons();
+}
+
+function closeModal() {
+    const root = document.getElementById('modal-root');
+    root.classList.add('hidden');
+    root.classList.remove('flex');
+}
+
+async function copyToClipboard(text) {
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            showToast('已复制到剪贴板', 'success');
+            return;
+        }
+    } catch { /* Fall back to the legacy clipboard API below. */ }
+    try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('已复制到剪贴板', 'success');
+    } catch (e) {
+        showToast('复制失败，请手动复制', 'error');
+    }
+}
+
+// =========================================================================
+// 3. Pure-JS PNG `tEXt` (`chara`) Chunk Reader & Writer (with CRC32)
+// =========================================================================
+const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) {
+            c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        table[n] = c >>> 0;
+    }
+    return table;
+})();
+
+function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+        c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+}
+
+function utf8ToBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+}
+
+function base64ToUtf8(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+}
+
+function extractCharaFromPngBuffer(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+    for (let i = 0; i < 8; i++) {
+        if (bytes[i] !== sig[i]) throw new Error('不是有效的 PNG 文件');
+    }
+    const view = new DataView(arrayBuffer);
+    let offset = 8;
+    while (offset + 8 <= bytes.length) {
+        const length = view.getUint32(offset, false);
+        const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+        const dataStart = offset + 8;
+        const dataEnd = dataStart + length;
+        if (dataEnd + 4 > bytes.length) break;
+        if (type === 'tEXt') {
+            const chunkData = bytes.slice(dataStart, dataEnd);
+            const nullIdx = chunkData.indexOf(0);
+            if (nullIdx !== -1) {
+                const keyword = new TextDecoder('latin1').decode(chunkData.slice(0, nullIdx));
+                if (keyword === 'chara') {
+                    const base64Text = new TextDecoder('latin1').decode(chunkData.slice(nullIdx + 1));
+                    const jsonStr = base64ToUtf8(base64Text);
+                    return JSON.parse(jsonStr);
+                }
+            }
+        }
+        offset = dataEnd + 4;
+    }
+    throw new Error('PNG 中未找到 SillyTavern \'chara\' 元数据块');
+}
+
+function injectCharaIntoPngBuffer(pngArrayBuffer, jsonObject) {
+    const bytes = new Uint8Array(pngArrayBuffer);
+    const view = new DataView(pngArrayBuffer);
+    const chunks = [];
+    chunks.push(bytes.slice(0, 8)); // PNG signature
+
+    const jsonStr = JSON.stringify(jsonObject);
+    const b64Str = utf8ToBase64(jsonStr);
+    const keywordBytes = new TextEncoder().encode('chara');
+    const textBytes = new TextEncoder().encode(b64Str);
+    const tEXtPayload = new Uint8Array(keywordBytes.length + 1 + textBytes.length);
+    tEXtPayload.set(keywordBytes, 0);
+    tEXtPayload[keywordBytes.length] = 0;
+    tEXtPayload.set(textBytes, keywordBytes.length + 1);
+
+    const typeAndData = new Uint8Array(4 + tEXtPayload.length);
+    typeAndData.set([116, 69, 88, 116], 0); // "tEXt"
+    typeAndData.set(tEXtPayload, 4);
+    const crc = crc32(typeAndData);
+
+    const newChunk = new Uint8Array(4 + 4 + tEXtPayload.length + 4);
+    const ncView = new DataView(newChunk.buffer);
+    ncView.setUint32(0, tEXtPayload.length, false);
+    newChunk.set(typeAndData, 4);
+    ncView.setUint32(4 + 4 + tEXtPayload.length, crc, false);
+
+    let offset = 8;
+    let injected = false;
+    while (offset + 8 <= bytes.length) {
+        const length = view.getUint32(offset, false);
+        const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+        const totalLen = 12 + length;
+        if (offset + totalLen > bytes.length) break;
+
+        if (type === 'tEXt') {
+            const chunkData = bytes.slice(offset + 8, offset + 8 + length);
+            const nullIdx = chunkData.indexOf(0);
+            if (nullIdx !== -1) {
+                const keyword = new TextDecoder('latin1').decode(chunkData.slice(0, nullIdx));
+                if (keyword === 'chara') {
+                    offset += totalLen; // Strip old chara chunk
+                    continue;
+                }
+            }
+        }
+        if (type === 'IEND' && !injected) {
+            chunks.push(newChunk);
+            injected = true;
+        }
+        chunks.push(bytes.slice(offset, offset + totalLen));
+        offset += totalLen;
+    }
+    if (!injected) chunks.push(newChunk);
+
+    const totalSize = chunks.reduce((acc, c) => acc + c.length, 0);
+    const out = new Uint8Array(totalSize);
+    let pos = 0;
+    for (const c of chunks) {
+        out.set(c, pos);
+        pos += c.length;
+    }
+    return out.buffer;
+}
+
+function renderAvatarToPngBuffer(avatarSrc, charName) {
+    return new Promise((resolve, reject) => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (avatarSrc) {
+            const img = new Image();
+            img.onload = () => {
+                const maxDim = 1024;
+                let w = img.naturalWidth || 512;
+                let h = img.naturalHeight || 512;
+                if (w > maxDim || h > maxDim) {
+                    const scale = maxDim / Math.max(w, h);
+                    w = Math.round(w * scale);
+                    h = Math.round(h * scale);
+                }
+                canvas.width = w;
+                canvas.height = h;
+                ctx.drawImage(img, 0, 0, w, h);
+                canvas.toBlob((blob) => {
+                    if (!blob) return reject(new Error('PNG 编码失败'));
+                    blob.arrayBuffer().then(resolve).catch(reject);
+                }, 'image/png');
+            };
+            img.onerror = () => {
+                renderFallbackCanvas(canvas, ctx, charName).then(resolve).catch(reject);
+            };
+            img.src = avatarSrc;
+        } else {
+            renderFallbackCanvas(canvas, ctx, charName).then(resolve).catch(reject);
+        }
+    });
+}
+
+function renderFallbackCanvas(canvas, ctx, charName) {
+    canvas.width = 512;
+    canvas.height = 512;
+    const grad = ctx.createLinearGradient(0, 0, 512, 512);
+    grad.addColorStop(0, '#312e81');
+    grad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath();
+    ctx.arc(256, 220, 90, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e0e7ff';
+    ctx.font = 'bold 64px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const letter = (charName || '?').trim().slice(0, 2).toUpperCase();
+    ctx.fillText(letter, 256, 224);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '500 22px Inter, sans-serif';
+    ctx.fillText('SillyTavern Card V2', 256, 380);
+    return new Promise((resolve, reject) => {
+        canvas.toBlob((blob) => {
+            if (!blob) return reject(new Error('PNG 编码失败'));
+            blob.arrayBuffer().then(resolve).catch(reject);
+        }, 'image/png');
+    });
+}
+
+// =========================================================================
+// 4. Import / Export Normalization (V1 -> V2, Lorebook JSON)
+// =========================================================================
+function buildCleanV2Json(charObj) {
+    const d = charObj.data || {};
+    const out = {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: d.name || '',
+            description: d.description || '',
+            personality: d.personality || '',
+            scenario: d.scenario || '',
+            first_mes: d.first_mes || '',
+            mes_example: d.mes_example || '',
+            creator_notes: d.creator_notes || '',
+            system_prompt: d.system_prompt || '',
+            post_history_instructions: d.post_history_instructions || '',
+            alternate_greetings: Array.isArray(d.alternate_greetings) ? d.alternate_greetings : [],
+            tags: Array.isArray(d.tags) ? d.tags : [],
+            creator: d.creator || '',
+            character_version: d.character_version || '',
+            extensions: d.extensions && typeof d.extensions === 'object' ? d.extensions : {},
+        },
+    };
+    const mergedEntries = [];
+    if (d.character_book && Array.isArray(d.character_book.entries)) {
+        mergedEntries.push(...d.character_book.entries);
+    }
+    if (state.mergeLinkedOnExport && Array.isArray(charObj._linkedLoreIds)) {
+        const seenComments = new Set(mergedEntries.map(e => (e.comment || '') + '|' + (e.content || '').slice(0, 40)));
+        charObj._linkedLoreIds.forEach(lid => {
+            const lore = state.lorebooks.find(l => l._id === lid);
+            if (lore && lore.entries) {
+                Object.values(lore.entries).forEach(le => {
+                    const sig = (le.comment || '') + '|' + (le.content || '').slice(0, 40);
+                    if (!seenComments.has(sig)) {
+                        seenComments.add(sig);
+                        mergedEntries.push(le);
+                    }
+                });
+            }
+        });
+    }
+    if (mergedEntries.length > 0 || d.character_book) {
+        out.data.character_book = {
+            ...(d.character_book || { name: (d.name || '角色') + ' 世界书', description: '', scan_depth: 4, token_budget: 512, recursive_scanning: true, extensions: {} }),
+            entries: mergedEntries.map((entry, idx) => toV2DualEntry(entry, idx)),
+        };
+    }
+    return out;
+}
+
+function normalizeImportedCharacter(raw, avatarDataUrl = '') {
+    const now = Date.now();
+    let d = {};
+    if (raw && ['chara_card_v2', 'chara_card_v3'].includes(raw.spec) && raw.data) {
+        d = raw.data;
+    } else if (raw && (raw.name !== undefined || raw.description !== undefined)) {
+        // V1 fallback
+        d = {
+            name: raw.name || '未命名角色',
+            description: raw.description || '',
+            personality: raw.personality || '',
+            scenario: raw.scenario || '',
+            first_mes: raw.first_mes || '',
+            mes_example: raw.mes_example || '',
+            creator_notes: raw.creator_notes || raw.creatorcomment || '',
+            system_prompt: raw.system_prompt || '',
+            post_history_instructions: raw.post_history_instructions || '',
+            alternate_greetings: Array.isArray(raw.alternate_greetings) ? raw.alternate_greetings : [],
+            tags: Array.isArray(raw.tags) ? raw.tags : [],
+            creator: raw.creator || '',
+            character_version: raw.character_version || '1.0',
+            extensions: raw.extensions || {},
+            character_book: raw.character_book || undefined,
+        };
+    } else {
+        throw new Error('无法识别的角色卡 JSON 格式');
+    }
+
+    return {
+        _id: 'char-' + crypto.randomUUID(),
+        _avatar: avatarDataUrl,
+        _updatedAt: now,
+        spec: raw.spec === 'chara_card_v3' ? raw.spec : 'chara_card_v2',
+        spec_version: raw.spec === 'chara_card_v3' ? raw.spec_version ?? '3.0' : '2.0',
+        data: {
+            ...d,
+            name: d.name || '未命名角色',
+            description: d.description || '',
+            personality: d.personality || '',
+            scenario: d.scenario || '',
+            first_mes: d.first_mes || '',
+            mes_example: d.mes_example || '',
+            creator_notes: d.creator_notes || '',
+            system_prompt: d.system_prompt || '',
+            post_history_instructions: d.post_history_instructions || '',
+            alternate_greetings: Array.isArray(d.alternate_greetings) ? [...d.alternate_greetings] : [],
+            tags: Array.isArray(d.tags) ? [...d.tags] : [],
+            creator: d.creator || '',
+            character_version: d.character_version || '1.0',
+            extensions: d.extensions && typeof d.extensions === 'object' ? { ...d.extensions } : {},
+            character_book: d.character_book ? JSON.parse(JSON.stringify(d.character_book)) : undefined,
+        },
+    };
+}
+
+function normalizeImportedLorebook(raw, fallbackName = '导入的世界书') {
+    if (!raw || typeof raw !== 'object' || !raw.entries) {
+        throw new Error('JSON 中缺少 entries 字段，不是有效的世界书');
+    }
+    const entriesObj = {};
+    if (Array.isArray(raw.entries)) {
+        raw.entries.forEach((e, idx) => {
+            const uid = e.uid !== undefined ? Number(e.uid) : idx;
+            entriesObj[String(uid)] = normalizeLoreEntry(e, uid);
+        });
+    } else {
+        Object.keys(raw.entries).forEach((k, idx) => {
+            const e = raw.entries[k];
+            const uid = e.uid !== undefined ? Number(e.uid) : (isNaN(Number(k)) ? idx : Number(k));
+            entriesObj[String(uid)] = normalizeLoreEntry(e, uid);
+        });
+    }
+    return {
+        _id: uidGen('lore'),
+        _updatedAt: Date.now(),
+        name: raw.name || fallbackName,
+        description: raw.description || '',
+        scanDepth: Number(raw.scanDepth ?? raw.scan_depth ?? 4),
+        tokenBudget: Number(raw.tokenBudget ?? raw.token_budget ?? 512),
+        recursiveScanning: Boolean(raw.recursiveScanning ?? raw.recursive_scanning ?? true),
+        extensions: raw.extensions && typeof raw.extensions === 'object' ? { ...raw.extensions } : {},
+        entries: entriesObj,
+    };
+}
+
+function normalizeLoreEntry(e, uid) {
+    const base = (e && typeof e === 'object') ? { ...e } : {};
+    return {
+        ...base,
+        uid: Number(uid),
+        key: Array.isArray(e.key) ? e.key : (Array.isArray(e.keys) ? e.keys : []),
+        keysecondary: Array.isArray(e.keysecondary) ? e.keysecondary : (Array.isArray(e.secondary_keys) ? e.secondary_keys : []),
+        comment: e.comment || e.name || '未命名条目',
+        content: e.content || '',
+        constant: Boolean(e.constant),
+        selective: Boolean(e.selective),
+        selectiveLogic: Number(e.selectiveLogic ?? 0),
+        order: Number(e.order ?? e.insertion_order ?? 100),
+        position: ({ before_char: 0, after_char: 1, before_an: 2, after_an: 3, at_depth: 4 }[e.position] ?? Number(e.position ?? 0)) || 0,
+        disable: Boolean(e.disable ?? (e.enabled === false)),
+        excludeRecursion: Boolean(e.excludeRecursion),
+        probability: Number(e.probability ?? 100),
+        useProbability: Boolean(e.useProbability),
+        depth: Number(e.depth ?? 4),
+        role: Number(e.role ?? 0),
+        caseSensitive: Boolean(e.caseSensitive ?? e.case_sensitive),
+        matchWholeWords: Boolean(e.matchWholeWords),
+        sticky: Number(e.sticky ?? 0),
+        cooldown: Number(e.cooldown ?? 0),
+        delay: Number(e.delay ?? 0),
+        scanDepth: e.scanDepth !== undefined && e.scanDepth !== null && e.scanDepth !== '' ? Number(e.scanDepth) : null,
+        group: e.group || '',
+    };
+}
+
+function toV2DualEntry(e, idx) {
+    const norm = normalizeLoreEntry(e, e.uid ?? idx);
+    return {
+        ...norm,
+        keys: norm.key,
+        secondary_keys: norm.keysecondary,
+        enabled: !norm.disable,
+        insertion_order: norm.order,
+        case_sensitive: norm.caseSensitive,
+    };
+}
+
+function buildCleanLorebookJson(lore) {
+    return {
+        name: lore.name || '',
+        description: lore.description || '',
+        scanDepth: Number(lore.scanDepth || 4),
+        tokenBudget: Number(lore.tokenBudget || 512),
+        recursiveScanning: Boolean(lore.recursiveScanning),
+        extensions: lore.extensions || {},
+        entries: lore.entries || {},
+    };
+}
+
+function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// =========================================================================
+// 5. Lorebook Trigger Simulator Engine
+// =========================================================================
+function matchKeyword(text, kw, caseSensitive, wholeWords) {
+    if (!kw || !kw.trim()) return false;
+    const needle = kw.trim();
+    if (wholeWords) {
+        const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const flags = caseSensitive ? '' : 'i';
+        const regex = new RegExp(`(?:^|[^\\w\\u4e00-\\u9fff])${escaped}(?:$|[^\\w\\u4e00-\\u9fff])`, flags);
+        return regex.test(text);
+    }
+    if (caseSensitive) return text.includes(needle);
+    return text.toLowerCase().includes(needle.toLowerCase());
+}
+
+function simulateLorebookTriggers(lore, inputText) {
+    const entries = Object.values(lore.entries || {}).sort((a, b) => (b.order || 0) - (a.order || 0));
+    const activated = [];
+    const activatedUids = new Set();
+    let scanBuffer = inputText || '';
+    const maxDepth = lore.recursiveScanning ? 3 : 1;
+
+    for (let pass = 0; pass < maxDepth; pass++) {
+        let newlyAddedText = '';
+        for (const entry of entries) {
+            if (entry.disable || activatedUids.has(entry.uid)) continue;
+            if (pass > 0 && entry.excludeRecursion) continue;
+
+            let matched = false;
+            let reason = '';
+            if (entry.constant) {
+                matched = true;
+                reason = '常驻 (Constant)';
+            } else {
+                const primaryHit = (entry.key || []).find(k => matchKeyword(scanBuffer, k, entry.caseSensitive, entry.matchWholeWords));
+                if (primaryHit) {
+                    if (entry.selective && (entry.keysecondary || []).length > 0) {
+                        const logic = Number(entry.selectiveLogic ?? 0); // 0: AND ANY, 1: NOT ALL, 2: NOT ANY, 3: AND ALL
+                        const secHits = entry.keysecondary.filter(k => matchKeyword(scanBuffer, k, entry.caseSensitive, entry.matchWholeWords));
+                        let secPass = false;
+                        if (logic === 0) secPass = secHits.length > 0;
+                        else if (logic === 1) secPass = secHits.length < entry.keysecondary.length;
+                        else if (logic === 2) secPass = secHits.length === 0;
+                        else if (logic === 3) secPass = secHits.length === entry.keysecondary.length;
+                        if (secPass) {
+                            matched = true;
+                            reason = pass > 0 ? `递归命中: ${primaryHit}` : `选择性命中: ${primaryHit}`;
+                        }
+                    } else {
+                        matched = true;
+                        reason = pass > 0 ? `递归命中: ${primaryHit}` : `关键词命中: ${primaryHit}`;
+                    }
+                }
+            }
+
+            if (matched) {
+                activatedUids.add(entry.uid);
+                const tokens = estimateTokens(entry.content);
+                activated.push({ entry, reason, tokens, pass });
+                if (!entry.excludeRecursion) {
+                    newlyAddedText += '\n' + (entry.content || '');
+                }
+            }
+        }
+        if (!newlyAddedText) break;
+        scanBuffer += newlyAddedText;
+    }
+
+    const totalTokens = activated.reduce((sum, item) => sum + item.tokens, 0);
+    return { activated, totalTokens };
+}
+
+// =========================================================================
+// 6. Theme & Global Event Wiring
+// =========================================================================
+function applyTheme() {
+    const html = document.documentElement;
+    if (state.theme === 'dark') html.classList.add('dark');
+    else html.classList.remove('dark');
+}
+
+function toggleMobileSidebar(open) {
+    const sidebar = document.getElementById('left-sidebar');
+    const backdrop = document.getElementById('sidebar-backdrop');
+    if (open) {
+        sidebar.classList.remove('-translate-x-full');
+        backdrop.classList.remove('hidden');
+    } else {
+        sidebar.classList.add('-translate-x-full');
+        backdrop.classList.add('hidden');
+    }
+}
+
+// =========================================================================
+// 7. Rendering Engine
+// =========================================================================
+
+function getCharacterCollection(c) {
+    const tags = (c.data && c.data.tags) || [];
+    if (tags.some(t => ['古风', '仙侠', '聊斋', '奇幻', '西幻'].includes(t))) return '古风 / 奇幻 / 仙侠';
+    if (tags.some(t => ['校园', '高中', '大学'].includes(t))) return '现代校园';
+    if (tags.some(t => ['都市', '豪门世家', '总裁', '现代'].includes(t))) return '都市 / 现代';
+    if (tags.some(t => ['赛博朋克', '科幻', '无限流', '模拟器', '架空世界'].includes(t))) return '科幻 / 架空 / 无限流';
+    return '其他角色';
+}
+
+function getCharacterLorebooks(char) {
+    if (!char) return [];
+    const linkedIds = new Set(char._linkedLoreIds || []);
+    return state.lorebooks.filter(l => linkedIds.has(l._id));
+}
+
+function getLorebookBacklinks(loreId) {
+    return state.characters.filter(c => Array.isArray(c._linkedLoreIds) && c._linkedLoreIds.includes(loreId));
+}
+
+function getCharacterTotalBookEntries(char) {
+    const emb = (char.data.character_book && Array.isArray(char.data.character_book.entries)) ? char.data.character_book.entries.length : 0;
+    let linked = 0;
+    (char._linkedLoreIds || []).forEach(lid => {
+        const l = state.lorebooks.find(x => x._id === lid);
+        if (l && l.entries) linked += Object.keys(l.entries).length;
+    });
+    return { emb, linked, total: emb + linked };
+}
+
+function openLoreDrawer(char) {
+    const drawer = document.getElementById('lore-drawer');
+    const backdrop = document.getElementById('lore-drawer-backdrop');
+    const body = document.getElementById('lore-drawer-body');
+    const embEntries = (char.data.character_book && char.data.character_book.entries) || [];
+    const linkedBooks = (char._linkedLoreIds || []).map(id => state.lorebooks.find(l => l._id === id)).filter(Boolean);
+
+    let htmlParts = [];
+    htmlParts.push(`
+        <div class="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pb-2 border-b border-slate-200 dark:border-slate-800">
+          <span>当前角色：<strong class="text-slate-800 dark:text-slate-200">${escapeHtml(char.data.name)}</strong></span>
+          <button type="button" id="btn-drawer-goto-book" class="text-indigo-600 dark:text-indigo-400 hover:underline font-medium">去编辑世界书 →</button>
+        </div>
+      `);
+
+    if (embEntries.length > 0) {
+        htmlParts.push(`<div class="text-[11px] font-semibold uppercase tracking-wider text-indigo-500 pt-1">内嵌角色书 (${embEntries.length})</div>`);
+        embEntries.forEach(e => {
+            const keys = (e.key || e.keys || []).join(', ');
+            htmlParts.push(`
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold truncate">${escapeHtml(e.comment || '未命名')}</span>
+                <span class="text-[10px] font-mono ${e.constant ? 'text-sky-500' : 'text-emerald-500'}">${e.constant ? '常驻' : '关键词'}</span>
+              </div>
+              ${keys ? `<div class="text-[10px] text-slate-400 truncate">触发词: ${escapeHtml(keys)}</div>` : ''}
+              <p class="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">${escapeHtml(e.content || '')}</p>
+            </div>
+          `);
+        });
+    }
+
+    linkedBooks.forEach(lb => {
+        const lEntries = Object.values(lb.entries || {});
+        htmlParts.push(`
+          <div class="flex items-center justify-between pt-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-emerald-500">关联: ${escapeHtml(lb.name)} (${lEntries.length})</span>
+            <button type="button" data-jump-lore="${escapeHtml(lb._id)}" class="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline">编辑</button>
+          </div>
+        `);
+        lEntries.forEach(e => {
+            const keys = (e.key || []).join(', ');
+            htmlParts.push(`
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold truncate">${escapeHtml(e.comment || '未命名')}</span>
+                <span class="text-[10px] font-mono ${e.constant ? 'text-sky-500' : 'text-emerald-500'}">${e.constant ? '常驻' : '关键词'}</span>
+              </div>
+              ${keys ? `<div class="text-[10px] text-slate-400 truncate">触发词: ${escapeHtml(keys)}</div>` : ''}
+              <p class="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">${escapeHtml(e.content || '')}</p>
+            </div>
+          `);
+        });
+    });
+
+    if (embEntries.length === 0 && linkedBooks.length === 0) {
+        htmlParts.push('<div class="py-10 text-center text-xs text-slate-400">暂无内嵌或关联的世界书条目</div>');
+    }
+
+    body.innerHTML = htmlParts.join('');
+    drawer.classList.remove('translate-x-full');
+    backdrop.classList.remove('hidden');
+    if (window.lucide) lucide.createIcons();
+
+    const gotoBtn = document.getElementById('btn-drawer-goto-book');
+    if (gotoBtn) {
+        gotoBtn.addEventListener('click', () => {
+            closeLoreDrawer();
+            state.charTab = 'book';
+            saveState();
+            renderMainEditor();
+            activateDblClickFields(document.getElementById('main-editor'));
+            if (window.lucide) lucide.createIcons();
+        });
+    }
+    body.querySelectorAll('[data-jump-lore]').forEach(b => {
+        b.addEventListener('click', () => {
+            closeLoreDrawer();
+            state.mode = 'lorebooks';
+            state.selectedLoreId = b.getAttribute('data-jump-lore');
+            saveState();
+            renderAll();
+        });
+    });
+}
+
+function closeLoreDrawer() {
+    document.getElementById('lore-drawer').classList.add('translate-x-full');
+    document.getElementById('lore-drawer-backdrop').classList.add('hidden');
+}
+
+
+// =========================================================================
+// 6.5 Right Sidebar: Mobile Chat Simulator & Node Branching Timeline
+// =========================================================================
+function formatMacros(text, charName) {
+    return (text || '')
+        .replace(/\{\{char\}\}/gi, charName || '角色')
+        .replace(/\{\{user\}\}/gi, state.userName || '你');
+}
+
+function ensureCharChatTree(char) {
+    if (!char) return null;
+    if (!state.chatTrees) state.chatTrees = {};
+    if (!state.chatTrees[char._id]) {
+        const rootId = 'branch_main';
+        const firstText = char.data.first_mes || `你好，我是 ${char.data.name || '角色'}。`;
+        state.chatTrees[char._id] = {
+            activeBranchId: rootId,
+            activeNodeId: 'node_0',
+            greetingIdx: 0,
+            branches: {
+                [rootId]: {
+                    id: rootId,
+                    name: '主线',
+                    parentBranchId: null,
+                    forkFromNodeId: null,
+                    nodes: [
+                        {
+                            id: 'node_0',
+                            turn: 1,
+                            role: 'char',
+                            content: firstText,
+                            triggeredLore: [],
+                            timestamp: Date.now(),
+                        },
+                    ],
+                },
+            },
+        };
+        saveState();
+    }
+    return state.chatTrees[char._id];
+}
+
+function getCombinedLorebookForChar(char) {
+    const combined = {};
+    let idx = 0;
+    const emb = (char.data.character_book && char.data.character_book.entries) || [];
+    emb.forEach(e => { combined[String(idx++)] = normalizeLoreEntry(e, idx); });
+    getCharacterLorebooks(char).forEach(lb => {
+        Object.values(lb.entries || {}).forEach(le => {
+            combined[String(idx++)] = normalizeLoreEntry(le, idx);
+        });
+    });
+    return { entries: combined, recursiveScanning: true, tokenBudget: 1024 };
+}
+
+const activeReplies = new Set();
+
+async function sendChatMessage(char, text) {
+    const tree = ensureCharChatTree(char);
+    const branch = tree.branches[tree.activeBranchId];
+    if (!branch || !text.trim() || activeReplies.has(branch.id)) return;
+
+    // Truncate if user jumped back to an earlier node before typing, OR append after activeNodeId
+    const activeIdx = branch.nodes.findIndex(n => n.id === tree.activeNodeId);
+    if (activeIdx !== -1 && activeIdx < branch.nodes.length - 1) {
+        // Auto-fork if user sends from a historical node on current branch!
+        forkBranchFromNode(char, tree.activeBranchId, tree.activeNodeId, text.trim());
+        return;
+    }
+
+    const userNode = {
+        id: uidGen('node'),
+        turn: branch.nodes.length + 1,
+        role: 'user',
+        content: text.trim(),
+        triggeredLore: [],
+        timestamp: Date.now(),
+    };
+    activeReplies.add(branch.id);
+    branch.nodes.push(userNode);
+    tree.activeNodeId = userNode.id;
+    saveState();
+    renderRightSidebar();
+
+    // Run Worldbook Trigger Engine on recent messages
+    let replyContent = '';
+    try {
+        replyContent = await ApiService.generateReply({
+            char,
+            branch,
+            openingId: branch.openingId ?? 0,
+            triggeredLore: ApiService.isOfficial ? simulateLorebookTriggers(getCombinedLorebookForChar(char),
+                branch.nodes.slice(-4).map(node => node.content).join('\n')).activated : [],
+        });
+    } catch (err) {
+        branch.nodes.pop();
+        tree.activeNodeId = branch.nodes.at(-1)?.id;
+        renderRightSidebar();
+        if (getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
+            const input = document.getElementById('phone-chat-input');
+            if (input) input.value = text;
+        }
+        showToast(err.message, 'error');
+        return;
+    } finally {
+        activeReplies.delete(branch.id);
+    }
+
+    const charNode = {
+        id: uidGen('node'),
+        turn: branch.nodes.length + 1,
+        role: 'char',
+        content: replyContent,
+        triggeredLore: [],
+        timestamp: Date.now(),
+    };
+    branch.nodes.push(charNode);
+    tree.activeNodeId = charNode.id;
+    saveState();
+    renderRightSidebar();
+}
+
+function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText = '') {
+    const tree = ensureCharChatTree(char);
+    const srcBranch = tree.branches[sourceBranchId];
+    if (!srcBranch) return;
+    const idx = srcBranch.nodes.findIndex(n => n.id === nodeId);
+    if (idx === -1) return;
+
+    const branchCount = Object.keys(tree.branches).length;
+    const newBranchId = uidGen('branch');
+    const slicedNodes = srcBranch.nodes.slice(0, idx + 1).map(n => ({ ...n }));
+    tree.branches[newBranchId] = {
+        id: newBranchId,
+        name: `分支 ${String.fromCharCode(65 + branchCount)} (从#${idx + 1})`,
+        parentBranchId: sourceBranchId,
+        forkFromNodeId: nodeId,
+        openingId: srcBranch.openingId,
+        nodes: slicedNodes,
+    };
+    tree.activeBranchId = newBranchId;
+    tree.activeNodeId = slicedNodes[slicedNodes.length - 1].id;
+    saveState();
+    renderRightSidebar();
+    showToast(`已从第 ${idx + 1} 轮开启新分支`, 'success');
+    if (pendingUserText) {
+        sendChatMessage(char, pendingUserText);
+    }
+}
+
+function renderRightSidebar() {
+    const aside = document.getElementById('right-chat-sidebar');
+    if (!aside) return;
+
+    if (!state.rightSidebarOpen) {
+        aside.classList.add('hidden');
+        return;
+    }
+    aside.classList.remove('hidden');
+    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 600)));
+    aside.style.width = (window.innerWidth < 640 ? '100vw' : targetW + 'px');
+    const topPct = Math.max(30, Math.min(80, Number(state.rightSplitPercent || 62)));
+
+    const char = getSelectedCharacter();
+    if (!char) {
+        aside.innerHTML = '<div class="flex-1 flex items-center justify-center text-xs text-slate-400 p-6">请先选择一张角色卡</div>';
+        return;
+    }
+
+    const tree = ensureCharChatTree(char);
+    const branch = tree.branches[tree.activeBranchId] || Object.values(tree.branches)[0];
+    const allGreetings = [char.data.first_mes, ...(char.data.alternate_greetings || [])].filter(Boolean);
+    const gIdx = Math.min(tree.greetingIdx || 0, Math.max(0, allGreetings.length - 1));
+
+    // Nodes to display in phone (up to activeNodeId if jumped back, otherwise all)
+    const activeIdx = branch.nodes.findIndex(n => n.id === tree.activeNodeId);
+    const visibleNodes = activeIdx !== -1 ? branch.nodes.slice(0, activeIdx + 1) : branch.nodes;
+
+    const avatarHtml = char._avatar
+        ? `<img src="${escapeHtml(char._avatar)}" alt="${escapeHtml(char.data.name)}" class="w-8 h-8 rounded-full object-cover border border-white/20 shrink-0" />`
+        : `<div class="w-8 h-8 rounded-full bg-indigo-500 text-white flex items-center justify-center text-xs font-bold shrink-0">${escapeHtml((char.data.name || '?').slice(0, 1))}</div>`;
+
+    aside.innerHTML = `
+        <!-- Left-Edge Width Drag Handle -->
+        <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
+          <div class="w-0.5 h-10 rounded-full bg-slate-300 dark:bg-slate-700 group-hover:bg-indigo-500 transition-colors"></div>
+        </div>
+
+        <!-- Top Zone: Full-Width Adaptive Chat Panel -->
+        <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden">
+          <div class="w-full h-full flex flex-col overflow-hidden">
+            <!-- Chat Header -->
+            <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
+              <div class="flex items-center gap-2.5 min-w-0">
+                ${avatarHtml}
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold truncate">${escapeHtml(char.data.name || '角色')}</div>
+                  <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">${escapeHtml(branch.name)} · ${branch.nodes.length} 轮对话</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                ${allGreetings.length > 1 ? `
+                  <button id="btn-phone-swipe-prev" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-left" class="w-3.5 h-3.5"></i></button>
+                  <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">${gIdx + 1}/${allGreetings.length}</span>
+                  <button id="btn-phone-swipe-next" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
+                ` : ''}
+                <button id="btn-phone-api-cfg" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 " title="配置真实 LLM API (可选)">
+                  <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
+                </button>
+                <button id="btn-phone-reset-chat" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="重置对话">
+                  <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+                </button>
+              </div>
+            </div>
+
+            <!-- Phone Chat Messages -->
+            <div id="phone-chat-scroll" class="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-50 dark:bg-slate-950/80 text-xs">
+              ${visibleNodes.map(node => {
+        const isUser = node.role === 'user';
+        const rawMacros = formatMacros(node.content, char.data.name);
+        const hasHtmlCard = /<(?:div|span|p|table|details|summary|style)\b/i.test(rawMacros);
+        const formatted = hasHtmlCard && !isUser
+            ? DOMPurify.sanitize(rawMacros, {
+                ALLOWED_TAGS: ['div', 'span', 'p', 'br', 'em', 'strong', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'details', 'summary', 'ul', 'ol', 'li', 'blockquote'],
+                ALLOWED_ATTR: ['open', 'colspan', 'rowspan'], ALLOW_DATA_ATTR: false,
+            })
+            : escapeHtml(rawMacros)
+                .replace(/\*([^*]+)\*/g, '<em class="text-slate-500 dark:text-slate-400">$1</em>')
+                .replace(/\n/g, '<br>');
+        return `
+                  <div class="flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-1">
+                    <div class="max-w-[88%] rounded-2xl px-3 py-2 leading-relaxed shadow-xs ${isUser ? 'bg-indigo-600 text-white rounded-br-sm' : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-sm'}">
+                      ${formatted}
+                    </div>
+                    ${!isUser && node.triggeredLore && node.triggeredLore.length > 0 ? `
+                      <div class="flex flex-wrap gap-1 px-1">
+                        ${node.triggeredLore.map(tl => `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-medium inline-flex items-center gap-1"><i data-lucide="book-open" class="w-2.5 h-2.5"></i>${escapeHtml(tl.comment)}</span>`).join('')}
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+    }).join('')}
+            </div>
+
+            <!-- Phone Input Bar -->
+            <div class="p-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-end gap-1.5 shrink-0">
+              <textarea id="phone-chat-input" rows="1" placeholder="以「${escapeHtml(state.userName || '你')}」身份发送消息..." class="flex-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs resize-none max-h-24 focus:outline-none focus:ring-1 focus:ring-indigo-500"></textarea>
+              <button id="btn-phone-send" type="button" class="p-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shrink-0 transition-colors" title="发送">
+                <i data-lucide="send" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Middle Horizontal Split Drag Handle -->
+        <div id="right-split-resizer" class="h-2 shrink-0 cursor-row-resize bg-slate-200/80 dark:bg-slate-800/80 hover:bg-indigo-500/30 border-y border-slate-200 dark:border-slate-800 flex items-center justify-center group transition-colors" title="上下拖动调整对话与时间线比例">
+          <div class="w-10 h-0.5 rounded-full bg-slate-400 dark:bg-slate-600 group-hover:bg-indigo-500 transition-colors"></div>
+        </div>
+
+        <!-- Bottom Green Zone: Node-based Turn History & Branching Timeline -->
+        <div id="right-bottom-zone" class="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900">
+          <div class="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <div class="flex items-center gap-1.5">
+              <i data-lucide="git-branch" class="w-3.5 h-3.5 text-emerald-500"></i>
+              <span class="text-xs font-semibold">轮次历史时间线</span>
+            </div>
+            <div class="flex items-center gap-1 overflow-x-auto">
+              ${Object.values(tree.branches).map(b => {
+        const isAct = b.id === tree.activeBranchId;
+        return `<button type="button" data-switch-branch="${escapeHtml(b.id)}" class="px-2 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${isAct ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}">${escapeHtml(b.name)}</button>`;
+    }).join('')}
+            </div>
+          </div>
+
+          <div id="timeline-nodes-list" class="flex-1 overflow-y-auto p-3 space-y-2">
+            ${branch.nodes.map((node, i) => {
+        const isSelected = node.id === tree.activeNodeId;
+        const isUser = node.role === 'user';
+        const isPast = activeIdx !== -1 && i > activeIdx;
+        return `
+                <div class="relative pl-5 group">
+                  <!-- Timeline vertical connector -->
+                  ${i < branch.nodes.length - 1 ? '<div class="absolute left-[7px] top-4 bottom-[-10px] w-0.5 bg-slate-200 dark:bg-slate-700"></div>' : ''}
+                  <!-- Node Dot -->
+                  <div class="absolute left-0 top-2 w-4 h-4 rounded-full border-2 flex items-center justify-center ${isSelected ? 'border-emerald-500 bg-emerald-500 text-white' : (isUser ? 'border-indigo-500 bg-white dark:bg-slate-900' : 'border-slate-400 bg-white dark:bg-slate-900')}">
+                    <span class="w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-white' : (isUser ? 'bg-indigo-500' : 'bg-slate-400')}"></span>
+                  </div>
+
+                  <div data-jump-node="${escapeHtml(node.id)}" class="cursor-pointer rounded-xl p-2 border transition-all flex items-start justify-between gap-2 ${isSelected ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500/60' : (isPast ? 'opacity-50 border-slate-200/60 dark:border-slate-800/60 hover:opacity-90' : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60')}">
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5">
+                        <span class="text-[10px] font-mono font-semibold ${isUser ? 'text-indigo-500' : 'text-emerald-600 dark:text-emerald-400'}">#${i + 1} ${isUser ? (state.userName || '你') : (char.data.name || '角色')}</span>
+                        ${node.triggeredLore?.length ? `<span class="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-500 font-mono inline-flex items-center gap-0.5"><i data-lucide="book-open" class="w-2.5 h-2.5"></i>${node.triggeredLore.length}</span>` : ''}
+                      </div>
+                      <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">${escapeHtml(formatMacros(node.content, char.data.name).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())}</p>
+                    </div>
+                    <button type="button" data-fork-node="${escapeHtml(node.id)}" class="opacity-70 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-600 dark:text-indigo-300 shrink-0 transition-colors" title="从此轮次开启新分支">
+                      分支
+                    </button>
+                  </div>
+                </div>
+              `;
+    }).join('')}
+          </div>
+        </div>
+      `;
+
+    // Auto-scroll phone chat to bottom
+    const chatScroll = document.getElementById('phone-chat-scroll');
+    if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+
+    // Wire phone chat events
+    const inputEl = document.getElementById('phone-chat-input');
+    const sendBtn = document.getElementById('btn-phone-send');
+    const doSend = () => {
+        const val = inputEl.value;
+        if (!val.trim()) return;
+        inputEl.value = '';
+        sendChatMessage(char, val);
+    };
+    sendBtn.addEventListener('click', doSend);
+    inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            doSend();
+        }
+    });
+
+    const prevSwipe = document.getElementById('btn-phone-swipe-prev');
+    const nextSwipe = document.getElementById('btn-phone-swipe-next');
+    const applySwipe = (delta) => {
+        tree.greetingIdx = (gIdx + delta + allGreetings.length) % allGreetings.length;
+        if (branch.nodes[0] && branch.nodes[0].role === 'char') {
+            branch.openingId = tree.greetingIdx;
+            branch.nodes[0].content = allGreetings[tree.greetingIdx];
+        }
+        saveState();
+        renderRightSidebar();
+    };
+    if (prevSwipe) prevSwipe.addEventListener('click', () => applySwipe(-1));
+    if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
+
+    document.getElementById('btn-phone-reset-chat').addEventListener('click', () => {
+        delete state.chatTrees[char._id];
+        ensureCharChatTree(char);
+        saveState();
+        renderRightSidebar();
+        showToast('已重置当前角色对话', 'success');
+    });
+
+    document.getElementById('btn-phone-api-cfg').addEventListener('click', () => {
+        location.assign(ApiService.isOfficial ? '/' : '/aita/characters/operations#system-prompts');
+    });
+
+    // Wire timeline node clicks & branch switching
+    aside.querySelectorAll('[data-switch-branch]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const bid = btn.getAttribute('data-switch-branch');
+            tree.activeBranchId = bid;
+            const b = tree.branches[bid];
+            if (b && b.nodes.length > 0) tree.activeNodeId = b.nodes[b.nodes.length - 1].id;
+            saveState();
+            renderRightSidebar();
+        });
+    });
+
+    aside.querySelectorAll('[data-jump-node]').forEach(el => {
+        el.addEventListener('click', (e) => {
+            if (e.target.closest('[data-fork-node]')) return;
+            tree.activeNodeId = el.getAttribute('data-jump-node');
+            saveState();
+            renderRightSidebar();
+        });
+    });
+
+    aside.querySelectorAll('[data-fork-node]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            forkBranchFromNode(char, tree.activeBranchId, btn.getAttribute('data-fork-node'));
+        });
+    });
+
+    // Wire left-edge width drag resizer
+    const wResizer = document.getElementById('right-width-resizer');
+    if (wResizer) {
+        wResizer.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            wResizer.setPointerCapture(e.pointerId);
+            const startX = e.clientX;
+            const startW = aside.getBoundingClientRect().width;
+            document.body.style.userSelect = 'none';
+            const onMove = (ev) => {
+                const delta = startX - ev.clientX;
+                const newW = Math.max(340, Math.min(window.innerWidth - 280, Math.round(startW + delta)));
+                state.rightSidebarWidth = newW;
+                aside.style.width = newW + 'px';
+            };
+            const onUp = () => {
+                document.body.style.userSelect = '';
+                wResizer.removeEventListener('pointermove', onMove);
+                wResizer.removeEventListener('pointerup', onUp);
+                saveState();
+            };
+            wResizer.addEventListener('pointermove', onMove);
+            wResizer.addEventListener('pointerup', onUp);
+        });
+    }
+
+    // Wire middle vertical split drag resizer
+    const sResizer = document.getElementById('right-split-resizer');
+    const topZone = document.getElementById('right-top-zone');
+    if (sResizer && topZone) {
+        sResizer.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            sResizer.setPointerCapture(e.pointerId);
+            const asideRect = aside.getBoundingClientRect();
+            document.body.style.userSelect = 'none';
+            const onMove = (ev) => {
+                const relY = ev.clientY - asideRect.top;
+                const pct = Math.max(30, Math.min(80, Math.round((relY / asideRect.height) * 100)));
+                state.rightSplitPercent = pct;
+                topZone.style.height = pct + '%';
+            };
+            const onUp = () => {
+                document.body.style.userSelect = '';
+                sResizer.removeEventListener('pointermove', onMove);
+                sResizer.removeEventListener('pointerup', onUp);
+                saveState();
+            };
+            sResizer.addEventListener('pointermove', onMove);
+            sResizer.addEventListener('pointerup', onUp);
+        });
+    }
+
+    if (window.lucide) lucide.createIcons();
+}
+
+function getSelectedCharacter() {
+    return state.characters.find(c => c._id === state.selectedCharId) || state.characters[0] || null;
+}
+
+function getSelectedLorebook() {
+    return state.lorebooks.find(l => l._id === state.selectedLoreId) || state.lorebooks[0] || null;
+}
+
+function renderAll() {
+    applyTheme();
+    renderTopNav();
+    renderSidebar();
+    renderMainEditor();
+    activateDblClickFields(document.getElementById('main-editor'));
+    renderRightSidebar();
+    if (window.lucide) lucide.createIcons();
+}
+
+let studioActionRunning = false;
+async function runStudioAction(publish) {
+    if (studioActionRunning) return;
+    const char = getSelectedCharacter();
+    const lore = getSelectedLorebook();
+    const status = document.getElementById('studio-status');
+    document.activeElement?.blur();
+    if (publish && !window.confirm('发布当前草稿到 App 角色目录？')) return;
+    studioActionRunning = true;
+    renderTopNav();
+    status.textContent = publish ? '发布中…' : '保存中…';
+    try {
+        if (state.mode === 'characters' && char) {
+            if (savedRecords.get(char._id) !== recordFingerprint(char)) {
+                await ApiService.saveCharacter(char);
+                markSaved(char);
+            }
+            if (publish) await ApiService.publishCharacter(char);
+        } else if (state.mode === 'lorebooks' && lore && !publish) {
+            await ApiService.saveLorebook(lore);
+            markSaved(lore);
+        }
+        status.textContent = publish ? '已发布' : '已保存';
+    } catch (error) {
+        status.textContent = error.message;
+        showToast(error.message, 'error');
+    } finally {
+        studioActionRunning = false;
+        renderAll();
+    }
+}
+
+function renderTopNav() {
+    document.getElementById('studio-save').disabled = studioActionRunning || !(state.mode === 'characters' ? getSelectedCharacter() : getSelectedLorebook());
+    document.getElementById('studio-publish').disabled = studioActionRunning || !ApiService.canPublish || state.mode !== 'characters' || !getSelectedCharacter();
+    const navChars = document.getElementById('nav-chars');
+    const navLore = document.getElementById('nav-lore');
+    document.getElementById('badge-char-count').textContent = state.characters.length;
+    document.getElementById('badge-lore-count').textContent = state.lorebooks.length;
+
+    const activeCls = 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm';
+    const idleCls = 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white';
+
+    navChars.className = `flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all ${state.mode === 'characters' ? activeCls : idleCls}`;
+    navLore.className = `flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all ${state.mode === 'lorebooks' ? activeCls : idleCls}`;
+}
+
+function renderSidebar() {
+    const titleEl = document.getElementById('sidebar-title');
+    const tagFiltersEl = document.getElementById('sidebar-tag-filters');
+    const listEl = document.getElementById('sidebar-list');
+    const searchEl = document.getElementById('sidebar-search');
+    const countLabelEl = document.getElementById('sidebar-count-label');
+    if (searchEl.value !== state.searchQuery) searchEl.value = state.searchQuery;
+
+    document.querySelectorAll('[data-sidebar-view]').forEach(btn => {
+        const active = btn.getAttribute('data-sidebar-view') === (state.sidebarView || 'grouped');
+        btn.className = `px-2 py-1 rounded-md font-medium transition-colors ${active ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'}`;
+    });
+
+    const q = (state.searchQuery || '').trim().toLowerCase();
+
+    if (state.mode === 'characters') {
+        const viewSwitch = document.getElementById('sidebar-view-switch');
+        if (viewSwitch) viewSwitch.classList.remove('hidden');
+        titleEl.textContent = '角色卡库';
+        // Collect top tags
+        const tagCounts = {};
+        state.characters.forEach(c => (c.data.tags || []).forEach(t => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
+        const allTags = Object.keys(tagCounts).slice(0, 10);
+        const tagBtn = document.getElementById('btn-toggle-tag-drawer');
+        const tagLbl = document.getElementById('tag-drawer-label');
+        if (tagBtn && tagLbl) {
+            tagBtn.classList.remove('hidden');
+            if (state.activeTagFilter) {
+                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 text-white font-medium transition-colors';
+                tagLbl.textContent = state.activeTagFilter;
+            } else if (state.tagDrawerOpen) {
+                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-medium transition-colors';
+                tagLbl.textContent = '收起';
+            } else {
+                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium transition-colors';
+                tagLbl.textContent = '筛选';
+            }
+        }
+        if (state.tagDrawerOpen || state.activeTagFilter) {
+            tagFiltersEl.innerHTML = allTags.map(t => {
+                const active = state.activeTagFilter === t;
+                return `<button type="button" data-tag-filter="${escapeHtml(t)}" class="px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${active ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'}">#${escapeHtml(t)}</button>`;
+            }).join('');
+        } else {
+            tagFiltersEl.innerHTML = '';
+        }
+
+        const filtered = state.characters.filter(c => {
+            const d = c.data;
+            const matchesQ = !q || (d.name || '').toLowerCase().includes(q) || (d.tags || []).some(t => t.toLowerCase().includes(q));
+            const matchesTag = !state.activeTagFilter || (d.tags || []).includes(state.activeTagFilter);
+            return matchesQ && matchesTag;
+        });
+
+        if (filtered.length === 0) {
+            listEl.innerHTML = '<div class="text-center py-10 px-4 text-xs text-slate-400">没有匹配的角色卡，点击右上角「新建」或「导入」</div>';
+            return;
+        }
+
+        if (countLabelEl) countLabelEl.textContent = `${filtered.length} 张`;
+        const sel = getSelectedCharacter();
+        const renderCharCardItem = (c) => {
+            const isSel = sel && sel._id === c._id;
+            const d = c.data;
+            const tokens = estimateTokens(d.description) + estimateTokens(d.personality) + estimateTokens(d.scenario) + estimateTokens(d.first_mes) + estimateTokens(d.mes_example);
+            const bookStats = getCharacterTotalBookEntries(c);
+            const avatarHtml = c._avatar
+                ? `<img src="${escapeHtml(c._avatar)}" alt="${escapeHtml(d.name)}" class="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700" />`
+                : `<div class="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-500/20 to-purple-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-300 font-bold text-sm shrink-0">${escapeHtml((d.name || '?').slice(0, 2))}</div>`;
+            return `
+            <div data-select-char="${escapeHtml(c._id)}" class="group cursor-pointer rounded-xl p-2.5 border transition-all flex items-center gap-3 ${isSel ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-500/60 shadow-xs' : 'bg-transparent border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/60'}">
+              ${avatarHtml}
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1">
+                  <h4 class="text-sm font-semibold truncate text-slate-900 dark:text-slate-100">${escapeHtml(d.name || '未命名')}</h4>
+                  <span class="text-[10px] font-mono text-slate-400 shrink-0">~${tokens}t</span>
+                </div>
+                <div class="flex items-center justify-between gap-1 mt-0.5">
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">${escapeHtml((d.tags || []).slice(0, 2).map(t => '#' + t).join(' ') || '无标签')}</p>
+                  ${bookStats.total > 0 ? `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono shrink-0" title="已绑定世界书条目"><i data-lucide="book-open" class="w-2.5 h-2.5"></i>${bookStats.total}</span>` : ''}
+                </div>
+              </div>
+            </div>
+          `;
+        };
+
+        if ((state.sidebarView || 'grouped') === 'grouped') {
+            const groups = {};
+            filtered.forEach(c => {
+                const g = getCharacterCollection(c);
+                if (!groups[g]) groups[g] = [];
+                groups[g].push(c);
+            });
+            listEl.innerHTML = Object.keys(groups).map(gName => `
+            <div class="space-y-1 pb-2">
+              <div class="px-2 pt-1.5 pb-0.5 flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                <span>${escapeHtml(gName)}</span>
+                <span class="font-mono">${groups[gName].length}</span>
+              </div>
+              ${groups[gName].map(renderCharCardItem).join('')}
+            </div>
+          `).join('');
+        } else {
+            listEl.innerHTML = filtered.map(renderCharCardItem).join('');
+        }
+    } else {
+        titleEl.textContent = '世界书库';
+        tagFiltersEl.innerHTML = '';
+        const viewSwitch = document.getElementById('sidebar-view-switch');
+        if (viewSwitch) viewSwitch.classList.add('hidden');
+        const tagBtn = document.getElementById('btn-toggle-tag-drawer');
+        if (tagBtn) tagBtn.classList.add('hidden');
+        const filtered = state.lorebooks.filter(l => !q || (l.name || '').toLowerCase().includes(q) || (l.description || '').toLowerCase().includes(q));
+        if (countLabelEl) countLabelEl.textContent = `${filtered.length} 本`;
+        if (filtered.length === 0) {
+            listEl.innerHTML = '<div class="text-center py-10 px-4 text-xs text-slate-400">没有匹配的世界书</div>';
+            return;
+        }
+        const sel = getSelectedLorebook();
+        listEl.innerHTML = filtered.map(l => {
+            const isSel = sel && sel._id === l._id;
+            const entries = Object.values(l.entries || {});
+            const activeCount = entries.filter(e => !e.disable).length;
+            const backlinks = getLorebookBacklinks(l._id);
+            return `
+            <div data-select-lore="${escapeHtml(l._id)}" class="cursor-pointer rounded-xl p-3 border transition-all ${isSel ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500/60 shadow-xs' : 'bg-transparent border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/60'}">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <div class="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <i data-lucide="book-marked" class="w-4 h-4"></i>
+                  </div>
+                  <h4 class="text-sm font-semibold truncate">${escapeHtml(l.name || '未命名世界书')}</h4>
+                </div>
+                <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono shrink-0">${activeCount}/${entries.length}</span>
+              </div>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-1.5">${escapeHtml(l.description || '暂无简介')}</p>
+              ${backlinks.length > 0 ? `
+                <div class="mt-2 flex items-center gap-1 flex-wrap">
+                  <span class="text-[10px] text-slate-400">关联:</span>
+                  ${backlinks.slice(0, 3).map(bc => `<span class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-medium">${escapeHtml(bc.data.name)}</span>`).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+    }
+}
+
+function renderMainEditor() {
+    const main = document.getElementById('main-editor');
+    if (state.mode === 'characters') {
+        const char = getSelectedCharacter();
+        if (!char) {
+            main.innerHTML = '<div class="flex-1 flex flex-col items-center justify-center text-slate-400 p-8"><i data-lucide="user-plus" class="w-12 h-12 mb-3 opacity-40"></i><p class="text-sm">请选择或新建一张角色卡</p></div>';
+            return;
+        }
+        renderCharacterEditor(main, char);
+    } else {
+        const selChar = getSelectedCharacter();
+        const lore = getSelectedLorebook();
+        if (!lore) {
+            const charName = selChar ? selChar.data.name : '当前角色';
+            main.innerHTML = `
+            <div class="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
+              <div class="w-14 h-14 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center">
+                <i data-lucide="book-plus" class="w-7 h-7"></i>
+              </div>
+              <div class="space-y-1">
+                <h3 class="text-base font-semibold">「${escapeHtml(charName)}」暂未关联独立世界书</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">你可以直接为该角色新建世界书，或从已有世界书库中关联。</p>
+              </div>
+              <div class="flex flex-wrap items-center justify-center gap-2">
+                <button id="btn-empty-new-lore" type="button" class="px-4 py-2 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white">为「${escapeHtml(charName)}」新建世界书</button>
+                ${state.lorebooks.length > 0 ? `
+                  <select id="sel-empty-link-lore" class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs">
+                    ${state.lorebooks.map(l => `<option value="${escapeHtml(l._id)}">${escapeHtml(l.name)}</option>`).join('')}
+                  </select>
+                  <button id="btn-empty-link-lore" type="button" class="px-3.5 py-2 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white">关联已有</button>
+                  <button id="btn-empty-show-all-lore" type="button" class="px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700">浏览全部 (${state.lorebooks.length})</button>
+                ` : ''}
+              </div>
+            </div>
+          `;
+            document.getElementById('btn-empty-new-lore').addEventListener('click', () => {
+                const newLore = {
+                    _id: uidGen('lore'),
+                    _updatedAt: Date.now(),
+                    name: `${charName} 世界书`,
+                    description: '',
+                    scanDepth: 4,
+                    tokenBudget: 512,
+                    recursiveScanning: true,
+                    extensions: {},
+                    entries: { '0': normalizeLoreEntry({ comment: '核心设定', key: ['世界观'], content: '' }, 0) },
+                };
+                state.lorebooks.unshift(newLore);
+                if (selChar) {
+                    selChar._linkedLoreIds = selChar._linkedLoreIds || [];
+                    selChar._linkedLoreIds = [newLore._id];
+                }
+                state.selectedLoreId = newLore._id;
+                saveState();
+                renderAll();
+            });
+            const linkBtn = document.getElementById('btn-empty-link-lore');
+            if (linkBtn) {
+                linkBtn.addEventListener('click', () => {
+                    const lid = document.getElementById('sel-empty-link-lore').value;
+                    if (selChar && lid) {
+                        selChar._linkedLoreIds = selChar._linkedLoreIds || [];
+                        selChar._linkedLoreIds = [lid];
+                        state.selectedLoreId = lid;
+                        saveState();
+                        renderAll();
+                    }
+                });
+            }
+            const allBtn = document.getElementById('btn-empty-show-all-lore');
+            if (allBtn) {
+                allBtn.addEventListener('click', () => {
+                    state.loreScopeToChar = false;
+                    saveState();
+                    renderAll();
+                });
+            }
+            return;
+        }
+        renderLorebookEditor(main, lore);
+    }
+}
+
+// =========================================================================
+// 8. Character Card Editor View
+// =========================================================================
+function renderCharacterEditor(container, char) {
+    const d = char.data;
+    const coreTokens = estimateTokens(d.description) + estimateTokens(d.personality) + estimateTokens(d.scenario) + estimateTokens(d.first_mes) + estimateTokens(d.mes_example);
+    const promptTokens = estimateTokens(d.system_prompt) + estimateTokens(d.post_history_instructions);
+    const totalTokens = coreTokens + promptTokens;
+
+    const tabs = [
+        { id: 'basic', label: '基础设定', icon: 'user' },
+        { id: 'dialogue', label: '开场白与对话', icon: 'message-square' },
+        { id: 'prompts', label: '提示词与元数据', icon: 'terminal' },
+        { id: 'book', label: `角色世界书 (${getCharacterTotalBookEntries(char).total})`, icon: 'book' },
+        { id: 'export', label: 'JSON & 导出', icon: 'download' },
+    ];
+
+    const avatarImg = char._avatar
+        ? `<img src="${escapeHtml(char._avatar)}" alt="${escapeHtml(d.name)}" class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shadow-sm" />`
+        : `<div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white font-bold text-lg shadow-sm">${escapeHtml((d.name || '?').slice(0, 2))}</div>`;
+
+    container.innerHTML = `
+        <!-- Character Header -->
+        <div class="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 pt-4 pb-0 shrink-0">
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-4">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <div class="relative group cursor-pointer shrink-0" id="btn-change-avatar" title="点击更换头像">
+                ${avatarImg}
+                <div class="absolute inset-0 rounded-2xl bg-slate-950/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                  <i data-lucide="camera" class="w-5 h-5"></i>
+                </div>
+              </div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h2 id="char-header-name" class="text-lg sm:text-xl font-bold truncate">${escapeHtml(d.name || '未命名角色')}</h2>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20">V2 Spec</span>
+                </div>
+                <div class="flex items-center gap-3 mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  <span>作者: <strong class="text-slate-700 dark:text-slate-200 font-medium">${escapeHtml(d.creator || '未知')}</strong></span>
+                  <span>•</span>
+                  <span>总估算: <strong id="char-total-tokens" class="font-mono text-indigo-600 dark:text-indigo-400">${totalTokens}</strong> tokens</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <button id="btn-open-lore-drawer" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 transition-colors" title="随时对照当前角色的世界书条目">
+                <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
+                <span>世界书速览 (${getCharacterTotalBookEntries(char).total})</span>
+              </button>
+              <button id="btn-char-export-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-colors">
+                <i data-lucide="image-down" class="w-3.5 h-3.5"></i>
+                <span>导出 PNG</span>
+              </button>
+              <button id="btn-char-export-json" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors">
+                <i data-lucide="file-json" class="w-3.5 h-3.5"></i>
+                <span>导出 JSON</span>
+              </button>
+              <button id="btn-char-duplicate" type="button" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors" title="复制角色卡">
+                <i data-lucide="copy" class="w-4 h-4"></i>
+              </button>
+              <button id="btn-char-delete" type="button" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-slate-200 dark:border-slate-700 transition-colors" title="删除角色卡">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Tabs -->
+          <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            ${tabs.map(t => {
+        const active = state.charTab === t.id;
+        return `<button type="button" data-char-tab="${t.id}" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${active ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"><i data-lucide="${t.icon}" class="w-3.5 h-3.5"></i><span>${escapeHtml(t.label)}</span></button>`;
+    }).join('')}
+          </div>
+        </div>
+
+        <!-- Tab Content -->
+        <div id="char-tab-body" class="flex-1 overflow-y-auto p-4 sm:p-6"></div>
+      `;
+
+    const body = document.getElementById('char-tab-body');
+    if (state.charTab === 'basic') renderCharBasicTab(body, char);
+    else if (state.charTab === 'dialogue') renderCharDialogueTab(body, char);
+    else if (state.charTab === 'prompts') renderCharPromptsTab(body, char);
+    else if (state.charTab === 'book') renderCharBookTab(body, char);
+    else if (state.charTab === 'export') renderCharExportTab(body, char);
+
+    wireCharHeaderEvents(char);
+}
+
+function wireCharHeaderEvents(char) {
+    const drawerBtn = document.getElementById('btn-open-lore-drawer');
+    if (drawerBtn) drawerBtn.addEventListener('click', () => openLoreDrawer(char));
+    document.getElementById('btn-change-avatar').addEventListener('click', () => {
+        document.getElementById('avatar-upload-input').click();
+    });
+    document.querySelectorAll('[data-char-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            state.charTab = btn.getAttribute('data-char-tab');
+            saveState();
+            renderMainEditor();
+            activateDblClickFields(document.getElementById('main-editor'));
+            if (window.lucide) lucide.createIcons();
+        });
+    });
+    document.getElementById('btn-char-export-json').addEventListener('click', () => {
+        const v2 = buildCleanV2Json(char);
+        const blob = new Blob([JSON.stringify(v2, null, 2)], { type: 'application/json' });
+        const safeName = (char.data.name || 'character').replace(/[\\/:*?"<>|]/g, '_');
+        downloadBlob(blob, `${safeName}.json`);
+        showToast('已导出 V2 角色卡 JSON', 'success');
+    });
+    document.getElementById('btn-char-export-png').addEventListener('click', async () => {
+        try {
+            const pngBuf = await renderAvatarToPngBuffer(char._avatar, char.data.name);
+            const v2 = buildCleanV2Json(char);
+            const embeddedBuf = injectCharaFromBufferSafe(pngBuf, v2);
+            const blob = new Blob([embeddedBuf], { type: 'image/png' });
+            const safeName = (char.data.name || 'character').replace(/[\\/:*?"<>|]/g, '_');
+            downloadBlob(blob, `${safeName}.png`);
+            showToast('已生成并导出含 V2 元数据的 PNG 角色卡', 'success');
+        } catch (err) {
+            showToast('导出 PNG 失败: ' + err.message, 'error');
+        }
+    });
+    document.getElementById('btn-char-duplicate').addEventListener('click', () => {
+        const copy = JSON.parse(JSON.stringify(char));
+        copy._id = 'char-' + crypto.randomUUID();
+        delete copy._aita;
+        delete copy._avatarId;
+        delete copy._originalFile;
+        copy._updatedAt = Date.now();
+        copy.data.name = (copy.data.name || '角色') + ' (副本)';
+        state.characters.unshift(copy);
+        state.selectedCharId = copy._id;
+        saveState();
+        renderAll();
+        showToast('已复制角色卡', 'success');
+    });
+    document.getElementById('btn-char-delete').hidden = Boolean(char._aita?.revision);
+    document.getElementById('btn-char-delete').addEventListener('click', () => {
+        if (char._aita?.revision) return;
+        openModal({
+            title: '删除角色卡',
+            bodyHtml: `确定要删除角色卡 <strong class="text-slate-900 dark:text-white">${escapeHtml(char.data.name)}</strong> 吗？此操作无法撤销。`,
+            confirmText: '确认删除',
+            confirmClass: 'bg-rose-600 hover:bg-rose-500 text-white',
+            onConfirm: async () => {
+                try { await ApiService.deleteCharacter?.(char); } catch (error) { showToast(error.message, 'error'); return; }
+                state.characters = state.characters.filter(c => c._id !== char._id);
+                state.selectedCharId = state.characters[0]?._id || null;
+
+                renderAll();
+                showToast('角色卡已删除');
+            },
+        });
+    });
+}
+
+function injectCharaFromBufferSafe(pngBuf, v2) {
+    return injectCharaIntoPngBuffer(pngBuf, v2);
+}
+
+function autoResizeTextarea(ta) {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = Math.max(72, ta.scrollHeight + 4) + 'px';
+}
+
+function activateDblClickFields(root) {
+    if (!root) return;
+    root.querySelectorAll('[data-dbl-display]').forEach(disp => {
+        const targetId = disp.getAttribute('data-dbl-display');
+        const ta = root.querySelector(`[data-dbl-input="${targetId}"]`) || document.getElementById(targetId);
+        if (!ta) return;
+        disp.addEventListener('dblclick', () => {
+            disp.classList.add('hidden');
+            ta.classList.remove('hidden');
+            autoResizeTextarea(ta);
+            ta.focus();
+        });
+        ta.addEventListener('input', () => {
+            autoResizeTextarea(ta);
+        });
+        ta.addEventListener('blur', () => {
+            const val = ta.value;
+            const textNode = disp.querySelector('[data-dbl-text]');
+            if (textNode) {
+                textNode.textContent = val || '（暂无内容，双击此处进入编辑）';
+                textNode.classList.toggle('text-slate-400', !val);
+            }
+            ta.classList.add('hidden');
+            disp.classList.remove('hidden');
+        });
+        ta.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') ta.blur();
+        });
+    });
+}
+
+function fieldTextarea(id, label, value, hint, rows = 5, mono = false) {
+    const tokens = estimateTokens(value);
+    const isEmpty = !value;
+    return `
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <label for="${id}" class="text-xs font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(label)}</label>
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] text-slate-400">双击内容编辑</span>
+              <span id="${id}-tokens" class="text-[11px] font-mono text-slate-400">~${tokens} tokens</span>
+            </div>
+          </div>
+          <div data-dbl-display="${id}" class="group relative w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words cursor-text hover:border-indigo-400/70 transition-colors ${mono ? 'font-mono' : ''}" title="双击进入编辑"><span data-dbl-text class="${isEmpty ? 'text-slate-400' : ''}">${escapeHtml(value || '（暂无内容，双击此处进入编辑）')}</span></div>
+          <textarea id="${id}" data-dbl-input="${id}" rows="${rows}" class="hidden w-full rounded-xl bg-white dark:bg-slate-900 border border-indigo-500 ring-2 ring-indigo-500/20 px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none resize-none overflow-hidden ${mono ? 'font-mono' : ''}">${escapeHtml(value || '')}</textarea>
+          ${hint ? `<p class="text-[11px] text-slate-400">${escapeHtml(hint)}</p>` : ''}
+        </div>
+      `;
+}
+
+function renderCharBasicTab(body, char) {
+    const d = char.data;
+    body.innerHTML = `
+        <div class="w-full space-y-5">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="sm:col-span-2 space-y-1.5">
+              <label for="f-char-name" class="text-xs font-semibold text-slate-700 dark:text-slate-200">角色名称 (name)</label>
+              <input id="f-char-name" type="text" value="${escapeHtml(d.name)}" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none" />
+            </div>
+            <div class="space-y-1.5">
+              <label for="f-char-version" class="text-xs font-semibold text-slate-700 dark:text-slate-200">版本号 (character_version)</label>
+              <input id="f-char-version" type="text" value="${escapeHtml(d.character_version)}" placeholder="1.0.0" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none" />
+            </div>
+          </div>
+
+          <!-- Tags -->
+          <div class="space-y-2">
+            <label class="text-xs font-semibold text-slate-700 dark:text-slate-200">标签 (tags)</label>
+            <div class="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              ${(d.tags || []).map((tag, idx) => `
+                <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20">
+                  #${escapeHtml(tag)}
+                  <button type="button" data-remove-tag="${idx}" class="hover:text-rose-500"><i data-lucide="x" class="w-3 h-3"></i></button>
+                </span>
+              `).join('')}
+              <input id="f-add-tag" type="text" placeholder="输入标签后按 Enter 添加..." class="flex-1 min-w-[140px] bg-transparent text-xs px-1.5 py-1 focus:outline-none" />
+            </div>
+          </div>
+
+          ${fieldTextarea('f-char-desc', '角色描述 (description)', d.description, '支持 {{char}} 与 {{user}} 占位符，包含外貌、身世、能力与核心设定。', 7)}
+          ${fieldTextarea('f-char-pers', '性格特征 (personality)', d.personality, '简述角色的性格、说话习惯与行为准则。', 3)}
+          ${fieldTextarea('f-char-scen', '场景设定 (scenario)', d.scenario, '描述当前对话发生的地点、时间与双方关系背景。', 3)}
+        </div>
+      `;
+
+    const bindField = (id, key) => {
+        const el = document.getElementById(id);
+        el.addEventListener('input', () => {
+            char.data[key] = el.value;
+            saveState();
+            const tokEl = document.getElementById(id + '-tokens');
+            if (tokEl) tokEl.textContent = `~${estimateTokens(el.value)} tokens`;
+            if (key === 'name') {
+                const hName = document.getElementById('char-header-name');
+                if (hName) hName.textContent = el.value || '未命名角色';
+                renderSidebar();
+            }
+            updateCharTotalTokens(char);
+        });
+    };
+
+    bindField('f-char-name', 'name');
+    bindField('f-char-version', 'character_version');
+    bindField('f-char-desc', 'description');
+    bindField('f-char-pers', 'personality');
+    bindField('f-char-scen', 'scenario');
+
+    document.querySelectorAll('[data-remove-tag]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const idx = Number(btn.getAttribute('data-remove-tag'));
+            char.data.tags.splice(idx, 1);
+            saveState();
+            renderAll();
+        });
+    });
+
+    const tagInput = document.getElementById('f-add-tag');
+    tagInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            const val = tagInput.value.trim();
+            if (val && !(char.data.tags || []).includes(val)) {
+                char.data.tags = char.data.tags || [];
+                char.data.tags.push(val);
+                saveState();
+                renderAll();
+            } else {
+                tagInput.value = '';
+            }
+        }
+    });
+}
+
+function updateCharTotalTokens(char) {
+    const d = char.data;
+    const total = estimateTokens(d.description) + estimateTokens(d.personality) + estimateTokens(d.scenario) + estimateTokens(d.first_mes) + estimateTokens(d.mes_example) + estimateTokens(d.system_prompt) + estimateTokens(d.post_history_instructions);
+    const el = document.getElementById('char-total-tokens');
+    if (el) el.textContent = total;
+}
+
+function renderCharDialogueTab(body, char) {
+    const d = char.data;
+    const alts = d.alternate_greetings || [];
+    body.innerHTML = `
+        <div class="w-full space-y-6">
+          ${fieldTextarea('f-char-first', '主开场白 (first_mes)', d.first_mes, '对话开始时角色发送的第一条消息。', 6)}
+
+          <!-- Alternate Greetings -->
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <div>
+                <h3 class="text-xs font-semibold text-slate-700 dark:text-slate-200">备选开场白 (alternate_greetings / Swipes)</h3>
+                <p class="text-[11px] text-slate-400">在 SillyTavern 中可通过左右滑动切换不同的开场剧情。</p>
+              </div>
+              <button id="btn-add-alt-greeting" type="button" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition-colors">
+                <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                <span>添加开场白</span>
+              </button>
+            </div>
+
+            <div class="space-y-3">
+              ${alts.length === 0 ? '<div class="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-400">暂无备选开场白</div>' : alts.map((g, i) => `
+                <div class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-semibold text-indigo-600 dark:text-indigo-400">备选 #${i + 1}</span>
+                    <div class="flex items-center gap-2">
+                      <span class="text-[11px] font-mono text-slate-400">~${estimateTokens(g)} tokens</span>
+                      <button type="button" data-del-alt="${i}" class="text-rose-500 hover:text-rose-400 p-1"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                    </div>
+                  </div>
+                  <div data-dbl-display="alt-g-${i}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words cursor-text hover:border-indigo-400/70" title="双击进入编辑"><span data-dbl-text class="${!g ? 'text-slate-400' : ''}">${escapeHtml(g || '（暂无内容，双击此处进入编辑）')}</span></div>
+                  <textarea id="alt-g-${i}" data-dbl-input="alt-g-${i}" data-alt-idx="${i}" rows="3" class="hidden w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-indigo-500 ring-2 ring-indigo-500/20 px-3 py-2 text-sm leading-relaxed focus:outline-none resize-none overflow-hidden">${escapeHtml(g)}</textarea>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- Example Dialogue -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <label for="f-char-mesex" class="text-xs font-semibold text-slate-700 dark:text-slate-200">对话示例 (mes_example)</label>
+              <button id="btn-insert-start-tpl" type="button" class="text-xs text-indigo-600 dark:text-indigo-400 hover:underline">+ 插入 &lt;START&gt; 模板</button>
+            </div>
+            <div data-dbl-display="f-char-mesex" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm font-mono leading-relaxed whitespace-pre-wrap break-words cursor-text hover:border-indigo-400/70" title="双击进入编辑"><span data-dbl-text class="${!d.mes_example ? 'text-slate-400' : ''}">${escapeHtml(d.mes_example || '（暂无内容，双击此处进入编辑）')}</span></div>
+            <textarea id="f-char-mesex" data-dbl-input="f-char-mesex" rows="4" class="hidden w-full rounded-xl bg-white dark:bg-slate-900 border border-indigo-500 ring-2 ring-indigo-500/20 px-3.5 py-2.5 text-sm font-mono leading-relaxed focus:outline-none resize-none overflow-hidden">${escapeHtml(d.mes_example || '')}</textarea>
+            <p class="text-[11px] text-slate-400">使用 &lt;START&gt; 分隔不同示例片段，用 {{user}} 和 {{char}} 示范语气。</p>
+          </div>
+        </div>
+      `;
+
+    const firstEl = document.getElementById('f-char-first');
+    firstEl.addEventListener('input', () => {
+        char.data.first_mes = firstEl.value;
+        saveState();
+        document.getElementById('f-char-first-tokens').textContent = `~${estimateTokens(firstEl.value)} tokens`;
+        updateCharTotalTokens(char);
+    });
+
+    const mesExEl = document.getElementById('f-char-mesex');
+    mesExEl.addEventListener('input', () => {
+        char.data.mes_example = mesExEl.value;
+        saveState();
+        updateCharTotalTokens(char);
+    });
+
+    document.getElementById('btn-insert-start-tpl').addEventListener('click', () => {
+        const tpl = '\n<START>\n{{user}}: \n{{char}}: ';
+        mesExEl.value = (mesExEl.value || '') + tpl;
+        char.data.mes_example = mesExEl.value;
+        saveState();
+    });
+
+    document.getElementById('btn-add-alt-greeting').addEventListener('click', () => {
+        char.data.alternate_greetings = char.data.alternate_greetings || [];
+        char.data.alternate_greetings.push('');
+        saveState();
+        renderMainEditor();
+        activateDblClickFields(document.getElementById('main-editor'));
+        if (window.lucide) lucide.createIcons();
+    });
+
+    document.querySelectorAll('[data-alt-idx]').forEach(ta => {
+        ta.addEventListener('input', () => {
+            const i = Number(ta.getAttribute('data-alt-idx'));
+            char.data.alternate_greetings[i] = ta.value;
+            saveState();
+        });
+    });
+
+    document.querySelectorAll('[data-del-alt]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const i = Number(btn.getAttribute('data-del-alt'));
+            char.data.alternate_greetings.splice(i, 1);
+            saveState();
+            renderMainEditor();
+            activateDblClickFields(document.getElementById('main-editor'));
+            if (window.lucide) lucide.createIcons();
+        });
+    });
+}
+
+function renderCharPromptsTab(body, char) {
+    const d = char.data;
+    body.innerHTML = `
+        <div class="w-full space-y-5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="space-y-1.5">
+              <label for="f-char-creator" class="text-xs font-semibold text-slate-700 dark:text-slate-200">作者署名 (creator)</label>
+              <input id="f-char-creator" type="text" value="${escapeHtml(d.creator)}" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none" />
+            </div>
+            <div class="flex items-end pb-1">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-[11px] text-slate-400">快捷宏:</span>
+                <button type="button" data-macro="{{original}}" class="px-2 py-1 rounded bg-slate-200/70 dark:bg-slate-800 text-xs font-mono hover:bg-indigo-500/20">{{original}}</button>
+                <button type="button" data-macro="{{char}}" class="px-2 py-1 rounded bg-slate-200/70 dark:bg-slate-800 text-xs font-mono hover:bg-indigo-500/20">{{char}}</button>
+                <button type="button" data-macro="{{user}}" class="px-2 py-1 rounded bg-slate-200/70 dark:bg-slate-800 text-xs font-mono hover:bg-indigo-500/20">{{user}}</button>
+              </div>
+            </div>
+          </div>
+
+          ${fieldTextarea('f-char-sys', '系统提示词覆盖 (system_prompt)', d.system_prompt, '留空则使用 SillyTavern 全局系统提示；包含 {{original}} 可在保留全局提示的基础上追加指令。', 4)}
+          ${fieldTextarea('f-char-phi', '历史后指令 / 越狱提示 (post_history_instructions)', d.post_history_instructions, '插入在对话历史末尾的强约束指令，同样支持 {{original}}。', 4)}
+          ${fieldTextarea('f-char-notes', '创作者注释 (creator_notes)', d.creator_notes, '仅展示给使用者阅读的说明，不会注入到模型上下文中。', 4)}
+        </div>
+      `;
+
+    let lastFocused = document.getElementById('f-char-sys');
+    ['f-char-sys', 'f-char-phi'].forEach(id => {
+        const el = document.getElementById(id);
+        el.addEventListener('focus', () => { lastFocused = el; });
+    });
+
+    document.querySelectorAll('[data-macro]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const macro = btn.getAttribute('data-macro');
+            if (!lastFocused) return;
+            const start = lastFocused.selectionStart || lastFocused.value.length;
+            lastFocused.value = lastFocused.value.slice(0, start) + macro + lastFocused.value.slice(lastFocused.selectionEnd || start);
+            lastFocused.dispatchEvent(new Event('input'));
+            lastFocused.focus();
+        });
+    });
+
+    const bind = (id, key) => {
+        const el = document.getElementById(id);
+        el.addEventListener('input', () => {
+            char.data[key] = el.value;
+            saveState();
+            const tok = document.getElementById(id + '-tokens');
+            if (tok) tok.textContent = `~${estimateTokens(el.value)} tokens`;
+            updateCharTotalTokens(char);
+        });
+    };
+    bind('f-char-creator', 'creator');
+    bind('f-char-sys', 'system_prompt');
+    bind('f-char-phi', 'post_history_instructions');
+    bind('f-char-notes', 'creator_notes');
+}
+
+function renderCharBookTab(body, char) {
+    const book = char.data.character_book;
+    const linkedIds = char._linkedLoreIds || [];
+    const linkedBooks = linkedIds.map(id => state.lorebooks.find(l => l._id === id)).filter(Boolean);
+    const unlinkedBooks = state.lorebooks.filter(l => !linkedIds.includes(l._id));
+
+    const entries = (book && Array.isArray(book.entries)) ? book.entries : [];
+    entries.forEach((e, idx) => { if (e.uid === undefined || e.uid === null) e.uid = idx; });
+    if (entries.length > 0 && !entries.some(e => Number(e.uid) === Number(state.selectedCharBookEntryUid))) {
+        state.selectedCharBookEntryUid = Number(entries[0].uid);
+    }
+    const selectedEntry = entries.find(e => Number(e.uid) === Number(state.selectedCharBookEntryUid)) || entries[0] || null;
+
+    body.innerHTML = `
+        <div class="w-full space-y-5">
+          <!-- Linked Shared Worldbooks Bar -->
+          <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <i data-lucide="link-2" class="w-3.5 h-3.5 text-emerald-500"></i>
+                  <span>关联共享世界书 (${linkedBooks.length})</span>
+                </h3>
+                <p class="text-[11px] text-slate-400 mt-0.5">多角色可共用同一本独立世界书；导出角色卡时可自动合并进内嵌 character_book。</p>
+              </div>
+              <label class="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                <input id="chk-merge-linked-export" type="checkbox" ${state.mergeLinkedOnExport ? 'checked' : ''} class="rounded text-emerald-600" />
+                <span>导出时自动合并关联世界书</span>
+              </label>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              ${linkedBooks.length === 0 ? '<span class="text-xs text-slate-400">暂未关联独立世界书</span>' : linkedBooks.map(lb => `
+                <div class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                  <button type="button" data-open-linked-lore="${escapeHtml(lb._id)}" class="font-medium hover:underline">${escapeHtml(lb.name)} (${Object.keys(lb.entries || {}).length})</button>
+                  <button type="button" data-unlink-lore="${escapeHtml(lb._id)}" class="p-0.5 rounded hover:bg-rose-500/20 hover:text-rose-500" title="取消关联"><i data-lucide="x" class="w-3 h-3"></i></button>
+                </div>
+              `).join('')}
+
+              ${unlinkedBooks.length > 0 ? `
+                <div class="inline-flex items-center gap-1.5 ml-auto">
+                  <select id="sel-link-lore" class="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs">
+                    ${unlinkedBooks.map(lb => `<option value="${escapeHtml(lb._id)}">${escapeHtml(lb.name)}</option>`).join('')}
+                  </select>
+                  <button id="btn-link-lore" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white">+ 关联</button>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+
+          <!-- Embedded Character Book Workbench -->
+          ${!book ? `
+            <div class="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-3">
+              <p class="text-xs text-slate-500 dark:text-slate-400">此角色卡尚未创建内嵌专属角色书 (character_book)</p>
+              <div class="flex items-center justify-center gap-2 flex-wrap">
+                <button id="btn-init-char-book" type="button" class="px-4 py-2 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white">创建内嵌专属角色书</button>
+                ${state.lorebooks.length > 0 ? `
+                  <select id="sel-import-lore-to-char" class="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs">
+                    ${state.lorebooks.map(l => `<option value="${escapeHtml(l._id)}">${escapeHtml(l.name)}</option>`).join('')}
+                  </select>
+                  <button id="btn-clone-lore-to-char" type="button" class="px-3.5 py-2 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white">从世界书复制导入</button>
+                ` : ''}
+              </div>
+            </div>
+          ` : `
+            <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-3 flex-1 min-w-[200px]">
+                  <i data-lucide="book-marked" class="w-4 h-4 text-indigo-500 shrink-0"></i>
+                  <input id="f-cb-name" type="text" value="${escapeHtml(book.name || '')}" class="text-sm font-semibold bg-transparent focus:outline-none border-b border-transparent focus:border-indigo-500 flex-1" />
+                </div>
+                <div class="flex items-center gap-2">
+                  <div class="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-xs">
+                    <button type="button" data-cb-subtab="entries" class="px-2.5 py-1 rounded-md font-medium ${state.charBookSubTab !== 'simulator' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'}">条目编辑 (${entries.length})</button>
+                    <button type="button" data-cb-subtab="simulator" class="px-2.5 py-1 rounded-md font-medium ${state.charBookSubTab === 'simulator' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'}">触发模拟</button>
+                  </div>
+                  <button id="btn-cb-add-entry" type="button" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white">
+                    <i data-lucide="plus" class="w-3.5 h-3.5"></i><span>新增</span>
+                  </button>
+                  <button id="btn-cb-unlink" type="button" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30" title="移除内嵌角色书">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                  </button>
+                </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400">
+                  <label class="inline-flex items-center gap-1">
+                    <span>扫描深度 (scan_depth):</span>
+                    <input id="f-cb-scandepth" type="number" min="1" max="50" value="${Number(book.scan_depth ?? 4)}" class="w-12 rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-slate-800 dark:text-slate-200 focus:outline-none" />
+                  </label>
+                  <label class="inline-flex items-center gap-1">
+                    <span>Token 预算 (token_budget):</span>
+                    <input id="f-cb-budget" type="number" min="64" step="64" value="${Number(book.token_budget ?? 512)}" class="w-16 rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-slate-800 dark:text-slate-200 focus:outline-none" />
+                  </label>
+                  <label class="inline-flex items-center gap-1 cursor-pointer">
+                    <input id="f-cb-recursive" type="checkbox" ${book.recursive_scanning !== false ? 'checked' : ''} class="rounded text-indigo-600" />
+                    <span>递归扫描 (recursive_scanning)</span>
+                  </label>
+                </div>
+              </div>
+
+              ${state.charBookSubTab === 'simulator' ? `
+                <div class="p-4 space-y-4">
+                  <textarea id="cb-sim-input" rows="3" placeholder="输入测试对话，同时测试内嵌角色书与关联世界书的触发效果..." class="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none">${escapeHtml(state.simulatorInput)}</textarea>
+                  <div id="cb-sim-results" class="space-y-2.5"></div>
+                </div>
+              ` : `
+                <div class="flex flex-col md:flex-row min-h-[380px]">
+                  <!-- Left Entry List -->
+                  <div class="w-full md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 p-2 space-y-1 max-h-72 md:max-h-none">
+                    ${entries.length === 0 ? '<div class="p-6 text-center text-xs text-slate-400">暂无条目，点击上方「新增」</div>' : entries.map(e => {
+        const isSel = selectedEntry && Number(selectedEntry.uid) === Number(e.uid);
+        const dotColor = e.disable ? 'bg-slate-400' : (e.constant ? 'bg-sky-500' : 'bg-emerald-500');
+        return `
+                        <div data-cb-sel-entry="${e.uid}" class="cursor-pointer rounded-xl p-2.5 border transition-all ${isSel ? 'bg-indigo-50/90 dark:bg-indigo-950/40 border-indigo-500/60' : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/60'}">
+                          <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                              <span class="w-2 h-2 rounded-full shrink-0 ${dotColor}"></span>
+                              <span class="text-xs font-semibold truncate">${escapeHtml(e.comment || '未命名条目')}</span>
+                            </div>
+                            <span class="text-[10px] font-mono text-slate-400">#${e.order ?? 100}</span>
+                          </div>
+                          <div class="mt-1 text-[10px] text-slate-400 truncate">${e.constant ? '常驻 (Constant)' : ((e.key || e.keys || []).slice(0, 3).join(', ') || '无关键词')}</div>
+                        </div>
+                      `;
+    }).join('')}
+                  </div>
+                  <!-- Right Entry Form -->
+                  <div class="flex-1 p-4 space-y-4 overflow-y-auto">
+                    ${selectedEntry ? `
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <input id="cb-e-comment" type="text" value="${escapeHtml(selectedEntry.comment || '')}" placeholder="条目备注名" class="flex-1 min-w-[180px] rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm font-semibold focus:border-indigo-500 focus:outline-none" />
+                        <div class="flex items-center gap-2">
+                          <div class="inline-flex items-center gap-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 pl-2.5 pr-1 py-1">
+                            <span class="w-2 h-2 rounded-full shrink-0 ${selectedEntry.disable ? 'bg-slate-400' : (selectedEntry.constant ? 'bg-sky-500' : 'bg-emerald-500')}"></span>
+                            <select id="cb-e-mode" class="bg-transparent text-xs font-medium pr-1 focus:outline-none">
+                              <option value="keyword" ${!selectedEntry.disable && !selectedEntry.constant ? 'selected' : ''}>关键词触发 (Normal)</option>
+                              <option value="constant" ${!selectedEntry.disable && selectedEntry.constant ? 'selected' : ''}>常驻 (Constant)</option>
+                              <option value="disabled" ${selectedEntry.disable ? 'selected' : ''}>已禁用 (Disable)</option>
+                            </select>
+                          </div>
+                          <button id="cb-e-del" type="button" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                        </div>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label class="text-[11px] text-slate-400">主关键词 (key)</label>
+                          <input id="cb-e-key" type="text" value="${escapeHtml((selectedEntry.key || selectedEntry.keys || []).join(', '))}" class="w-full mt-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none" />
+                        </div>
+                        <div>
+                          <label class="text-[11px] text-slate-400">次要关键词 (keysecondary)</label>
+                          <input id="cb-e-keysec" type="text" value="${escapeHtml((selectedEntry.keysecondary || selectedEntry.secondary_keys || []).join(', '))}" class="w-full mt-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none" />
+                        </div>
+                      </div>
+                      <div>
+                        <div class="flex items-center justify-between">
+                          <label class="text-[11px] text-slate-400">注入正文 (content)</label>
+                          <span id="cb-e-tok" class="text-[11px] font-mono text-slate-400">~${estimateTokens(selectedEntry.content)} tokens</span>
+                        </div>
+                        <div data-dbl-display="cb-e-content" class="w-full mt-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words cursor-text hover:border-indigo-400/70" title="双击进入编辑"><span data-dbl-text class="${!selectedEntry.content ? 'text-slate-400' : ''}">${escapeHtml(selectedEntry.content || '（暂无内容，双击此处进入编辑）')}</span></div>
+                        <textarea id="cb-e-content" data-dbl-input="cb-e-content" rows="4" class="hidden w-full mt-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-indigo-500 ring-2 ring-indigo-500/20 px-3 py-2 text-sm leading-relaxed focus:outline-none resize-none overflow-hidden">${escapeHtml(selectedEntry.content || '')}</textarea>
+                      </div>
+                      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                        <div>
+                          <label class="text-[11px] text-slate-400">插入位置 (position)</label>
+                          <select id="cb-e-pos" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2 py-1 text-xs">
+                            <option value="0" ${(selectedEntry.position === 0 || selectedEntry.position === 'before_char') ? 'selected' : ''}>0 · 角色定义前</option>
+                            <option value="1" ${(selectedEntry.position === 1 || selectedEntry.position === 'after_char') ? 'selected' : ''}>1 · 角色定义后</option>
+                            <option value="2" ${(selectedEntry.position === 2 || selectedEntry.position === 'before_an') ? 'selected' : ''}>2 · 作者注释前</option>
+                            <option value="3" ${(selectedEntry.position === 3 || selectedEntry.position === 'after_an') ? 'selected' : ''}>3 · 作者注释后</option>
+                            <option value="4" ${(selectedEntry.position === 4 || selectedEntry.position === 'at_depth') ? 'selected' : ''}>4 · 指定深度 @D</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label class="text-[11px] text-slate-400">注入角色 (role)</label>
+                          <select id="cb-e-role" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2 py-1 text-xs">
+                            <option value="0" ${Number(selectedEntry.role ?? 0) === 0 ? 'selected' : ''}>0 · System</option>
+                            <option value="1" ${Number(selectedEntry.role ?? 0) === 1 ? 'selected' : ''}>1 · User</option>
+                            <option value="2" ${Number(selectedEntry.role ?? 0) === 2 ? 'selected' : ''}>2 · Assistant</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label class="text-[11px] text-slate-400">优先级 (order)</label>
+                          <input id="cb-e-order" type="number" value="${Number(selectedEntry.order ?? selectedEntry.insertion_order ?? 100)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label class="text-[11px] text-slate-400">深度 (depth)</label>
+                          <input id="cb-e-depth" type="number" value="${Number(selectedEntry.depth ?? 4)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label class="text-[11px] text-slate-400">粘性 (sticky)</label>
+                          <input id="cb-e-sticky" type="number" min="0" value="${Number(selectedEntry.sticky ?? 0)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label class="text-[11px] text-slate-400">冷却 (cooldown)</label>
+                          <input id="cb-e-cooldown" type="number" min="0" value="${Number(selectedEntry.cooldown ?? 0)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label class="text-[11px] text-slate-400">延迟 (delay)</label>
+                          <input id="cb-e-delay" type="number" min="0" value="${Number(selectedEntry.delay ?? 0)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
+                        </div>
+                        <div>
+                          <label class="text-[11px] text-slate-400">概率 (%)</label>
+                          <input id="cb-e-prob" type="number" min="0" max="100" value="${Number(selectedEntry.probability ?? 100)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-4 text-xs pt-1">
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input id="cb-e-sel" type="checkbox" ${selectedEntry.selective ? 'checked' : ''} class="rounded text-indigo-600" />
+                          <span>选择性 (selective)</span>
+                        </label>
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input id="cb-e-case" type="checkbox" ${(selectedEntry.caseSensitive ?? selectedEntry.case_sensitive) ? 'checked' : ''} class="rounded text-indigo-600" />
+                          <span>区分大小写</span>
+                        </label>
+                      </div>
+                    ` : '<div class="py-12 text-center text-xs text-slate-400">请选择或新增一个条目</div>'}
+                  </div>
+                </div>
+              `}
+            </div>
+          `}
+        </div>
+      `;
+
+    // Wire Linked Worldbook events
+    document.getElementById('chk-merge-linked-export').addEventListener('change', (ev) => {
+        state.mergeLinkedOnExport = ev.target.checked;
+        saveState();
+    });
+    const linkBtn = document.getElementById('btn-link-lore');
+    if (linkBtn) {
+        linkBtn.addEventListener('click', () => {
+            const lid = document.getElementById('sel-link-lore').value;
+            char._linkedLoreIds = char._linkedLoreIds || [];
+            if (lid && !char._linkedLoreIds.includes(lid)) {
+                char._linkedLoreIds = [lid];
+                saveState();
+                renderAll();
+                showToast('已关联共享世界书', 'success');
+            }
+        });
+    }
+    body.querySelectorAll('[data-unlink-lore]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const lid = btn.getAttribute('data-unlink-lore');
+            char._linkedLoreIds = (char._linkedLoreIds || []).filter(x => x !== lid);
+            saveState();
+            renderAll();
+        });
+    });
+    body.querySelectorAll('[data-open-linked-lore]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            state.mode = 'lorebooks';
+            state.selectedLoreId = btn.getAttribute('data-open-linked-lore');
+            saveState();
+            renderAll();
+        });
+    });
+
+    if (!book) {
+        document.getElementById('btn-init-char-book').addEventListener('click', () => {
+            char.data.character_book = {
+                name: (char.data.name || '角色') + ' 专属世界书',
+                description: '',
+                scan_depth: 4,
+                token_budget: 512,
+                recursive_scanning: true,
+                extensions: {},
+                entries: [],
+            };
+            saveState();
+            renderAll();
+        });
+        const cloneBtn = document.getElementById('btn-clone-lore-to-char');
+        if (cloneBtn) {
+            cloneBtn.addEventListener('click', () => {
+                const loreId = document.getElementById('sel-import-lore-to-char').value;
+                const lore = state.lorebooks.find(l => l._id === loreId);
+                if (!lore) return;
+                char.data.character_book = {
+                    name: lore.name,
+                    description: lore.description || '',
+                    scan_depth: lore.scanDepth,
+                    token_budget: lore.tokenBudget,
+                    recursive_scanning: lore.recursiveScanning,
+                    extensions: {},
+                    entries: Object.values(lore.entries || {}).map(e => JSON.parse(JSON.stringify(e))),
+                };
+                saveState();
+                renderAll();
+                showToast(`已将「${lore.name}」嵌入角色卡`, 'success');
+            });
+        }
+        return;
+    }
+
+    document.getElementById('f-cb-name').addEventListener('input', (ev) => { book.name = ev.target.value; saveState(); });
+    document.getElementById('f-cb-scandepth').addEventListener('input', (ev) => { book.scan_depth = Number(ev.target.value || 4); saveState(); });
+    document.getElementById('f-cb-budget').addEventListener('input', (ev) => { book.token_budget = Number(ev.target.value || 512); saveState(); });
+    document.getElementById('f-cb-recursive').addEventListener('change', (ev) => { book.recursive_scanning = ev.target.checked; saveState(); });
+    body.querySelectorAll('[data-cb-subtab]').forEach(b => {
+        b.addEventListener('click', () => {
+            state.charBookSubTab = b.getAttribute('data-cb-subtab');
+            renderMainEditor();
+            activateDblClickFields(document.getElementById('main-editor'));
+            if (window.lucide) lucide.createIcons();
+        });
+    });
+    document.getElementById('btn-cb-add-entry').addEventListener('click', () => {
+        const nextUid = entries.reduce((m, x) => Math.max(m, Number(x.uid || 0)), -1) + 1;
+        book.entries.push(normalizeLoreEntry({ comment: '新条目', key: [], content: '' }, nextUid));
+        state.selectedCharBookEntryUid = nextUid;
+        state.charBookSubTab = 'entries';
+        saveState();
+        renderAll();
+    });
+    document.getElementById('btn-cb-unlink').addEventListener('click', () => {
+        openModal({
+            title: '移除内嵌角色书',
+            bodyHtml: '确定要移除此角色卡的内嵌角色书吗？',
+            confirmText: '移除',
+            confirmClass: 'bg-rose-600 hover:bg-rose-500 text-white',
+            onConfirm: () => {
+                char.data.character_book = undefined;
+                saveState();
+                renderAll();
+            },
+        });
+    });
+
+    if (state.charBookSubTab === 'simulator') {
+        const runCbSim = () => {
+            const combinedEntries = {};
+            let idx = 0;
+            entries.forEach(e => { combinedEntries[String(idx++)] = normalizeLoreEntry(e, idx); });
+            linkedBooks.forEach(lb => Object.values(lb.entries || {}).forEach(le => { combinedEntries[String(idx++)] = normalizeLoreEntry(le, idx); }));
+            const sim = simulateLorebookTriggers({ entries: combinedEntries, recursiveScanning: true, tokenBudget: 512 }, state.simulatorInput);
+            const resBox = document.getElementById('cb-sim-results');
+            if (resBox) {
+                resBox.innerHTML = sim.activated.length === 0
+                    ? '<div class="p-4 text-center text-xs text-slate-400">未命中任何内嵌或关联世界书条目</div>'
+                    : sim.activated.map(item => `
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-emerald-500/30 space-y-1">
+                  <div class="flex items-center justify-between text-xs">
+                    <span class="font-semibold">${escapeHtml(item.entry.comment)}</span>
+                    <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px]">${escapeHtml(item.reason)}</span>
+                  </div>
+                  <p class="text-xs text-slate-600 dark:text-slate-300">${escapeHtml(item.entry.content)}</p>
+                </div>
+              `).join('');
+            }
+        };
+        runCbSim();
+        document.getElementById('cb-sim-input').addEventListener('input', (ev) => {
+            state.simulatorInput = ev.target.value;
+            saveState();
+            runCbSim();
+        });
+    } else {
+        body.querySelectorAll('[data-cb-sel-entry]').forEach(el => {
+            el.addEventListener('click', () => {
+                state.selectedCharBookEntryUid = Number(el.getAttribute('data-cb-sel-entry'));
+                renderMainEditor();
+                activateDblClickFields(document.getElementById('main-editor'));
+                if (window.lucide) lucide.createIcons();
+            });
+        });
+        if (selectedEntry) {
+            document.getElementById('cb-e-comment').addEventListener('input', (ev) => { selectedEntry.comment = ev.target.value; saveState(); });
+            document.getElementById('cb-e-mode').addEventListener('change', (ev) => {
+                selectedEntry.disable = ev.target.value === 'disabled';
+                selectedEntry.constant = ev.target.value === 'constant';
+                saveState();
+                renderMainEditor();
+                activateDblClickFields(document.getElementById('main-editor'));
+                if (window.lucide) lucide.createIcons();
+            });
+            document.getElementById('cb-e-key').addEventListener('input', (ev) => {
+                const arr = ev.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+                selectedEntry.key = arr;
+                selectedEntry.keys = arr;
+                saveState();
+            });
+            document.getElementById('cb-e-keysec').addEventListener('input', (ev) => {
+                const arr = ev.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+                selectedEntry.keysecondary = arr;
+                selectedEntry.secondary_keys = arr;
+                saveState();
+            });
+            document.getElementById('cb-e-content').addEventListener('input', (ev) => {
+                selectedEntry.content = ev.target.value;
+                saveState();
+                document.getElementById('cb-e-tok').textContent = `~${estimateTokens(ev.target.value)} tokens`;
+            });
+            document.getElementById('cb-e-pos').addEventListener('change', (ev) => { selectedEntry.position = Number(ev.target.value); saveState(); });
+            document.getElementById('cb-e-role').addEventListener('change', (ev) => { selectedEntry.role = Number(ev.target.value); saveState(); });
+            document.getElementById('cb-e-order').addEventListener('input', (ev) => { selectedEntry.order = Number(ev.target.value || 0); selectedEntry.insertion_order = selectedEntry.order; saveState(); });
+            document.getElementById('cb-e-sticky').addEventListener('input', (ev) => { selectedEntry.sticky = Number(ev.target.value || 0); saveState(); });
+            document.getElementById('cb-e-cooldown').addEventListener('input', (ev) => { selectedEntry.cooldown = Number(ev.target.value || 0); saveState(); });
+            document.getElementById('cb-e-delay').addEventListener('input', (ev) => { selectedEntry.delay = Number(ev.target.value || 0); saveState(); });
+            document.getElementById('cb-e-prob').addEventListener('input', (ev) => { selectedEntry.probability = Math.max(0, Math.min(100, Number(ev.target.value || 100))); saveState(); });
+            document.getElementById('cb-e-depth').addEventListener('input', (ev) => { selectedEntry.depth = Number(ev.target.value || 4); saveState(); });
+            document.getElementById('cb-e-sel').addEventListener('change', (ev) => { selectedEntry.selective = ev.target.checked; saveState(); });
+            document.getElementById('cb-e-case').addEventListener('change', (ev) => { selectedEntry.caseSensitive = ev.target.checked; saveState(); });
+            document.getElementById('cb-e-del').addEventListener('click', () => {
+                book.entries = book.entries.filter(x => Number(x.uid) !== Number(selectedEntry.uid));
+                saveState();
+                renderAll();
+            });
+        }
+    }
+}
+
+function renderCharExportTab(body, char) {
+    const jsonStr = JSON.stringify(buildCleanV2Json(char), null, 2);
+    body.innerHTML = `
+        <div class="w-full space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold">SillyTavern Character Card V2 实时 JSON</h3>
+              <p class="text-xs text-slate-500 dark:text-slate-400">完全符合 chara_card_v2 (2.0) 规范，可直接导入 SillyTavern、RisuAI 或 Agnai。</p>
+            </div>
+            <button id="btn-copy-char-json" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 dark:bg-slate-700 text-white hover:bg-slate-700">
+              <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+              <span>复制 JSON</span>
+            </button>
+          </div>
+          <pre class="p-4 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto  border border-slate-800 leading-relaxed">${escapeHtml(jsonStr)}</pre>
+        </div>
+      `;
+    document.getElementById('btn-copy-char-json').addEventListener('click', () => copyToClipboard(jsonStr));
+}
+
+// =========================================================================
+// 9. Lorebook / World Info Editor View
+// =========================================================================
+function renderLorebookEditor(container, lore) {
+    const entries = Object.values(lore.entries || {}).sort((a, b) => (b.order || 0) - (a.order || 0) || a.uid - b.uid);
+    if (entries.length > 0 && !entries.some(e => e.uid === state.selectedLoreEntryUid)) {
+        state.selectedLoreEntryUid = entries[0].uid;
+    }
+
+    const tabs = [
+        { id: 'entries', label: `条目管理 (${entries.length})`, icon: 'list' },
+        { id: 'simulator', label: '触发模拟器', icon: 'play-circle' },
+        { id: 'json', label: 'JSON 预览', icon: 'code-2' },
+    ];
+
+    container.innerHTML = `
+        <!-- Lorebook Header -->
+        <div class="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 pt-3 pb-0 shrink-0">
+          <div id="lore-scope-bar" class="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-slate-100 dark:border-slate-800/80 text-xs"></div>
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-3">
+            <div class="flex-1 min-w-[200px]">
+              <input id="f-lore-name" type="text" value="${escapeHtml(lore.name)}" class="text-lg sm:text-xl font-bold bg-transparent w-full focus:outline-none border-b border-transparent focus:border-emerald-500" />
+              <input id="f-lore-desc" type="text" value="${escapeHtml(lore.description || '')}" placeholder="添加世界书简介..." class="text-xs text-slate-500 dark:text-slate-400 bg-transparent w-full mt-1 focus:outline-none border-b border-transparent focus:border-emerald-500" />
+            </div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <button id="btn-lore-export-json" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-colors">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                <span>导出世界书 JSON</span>
+              </button>
+              <button id="btn-lore-duplicate" type="button" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700" title="复制世界书">
+                <i data-lucide="copy" class="w-4 h-4"></i>
+              </button>
+              <button id="btn-lore-delete" type="button" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-slate-200 dark:border-slate-700" title="删除世界书">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Global Lorebook Settings Bar -->
+          <div class="flex flex-wrap items-center gap-4 pb-3 text-xs text-slate-600 dark:text-slate-300">
+            <label class="inline-flex items-center gap-1.5">
+              <span>扫描深度 (scanDepth):</span>
+              <input id="f-lore-scandepth" type="number" min="1" max="50" value="${lore.scanDepth}" class="w-14 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-1 text-xs font-mono focus:outline-none" />
+            </label>
+            <label class="inline-flex items-center gap-1.5">
+              <span>Token 预算 (tokenBudget):</span>
+              <input id="f-lore-budget" type="number" min="64" step="64" value="${lore.tokenBudget}" class="w-20 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-1 text-xs font-mono focus:outline-none" />
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input id="f-lore-recursive" type="checkbox" ${lore.recursiveScanning ? 'checked' : ''} class="rounded text-emerald-600" />
+              <span>递归扫描 (recursiveScanning)</span>
+            </label>
+          </div>
+
+          <!-- Tabs -->
+          <div class="flex items-center gap-1 overflow-x-auto">
+            ${tabs.map(t => {
+        const active = state.loreTab === t.id;
+        return `<button type="button" data-lore-tab="${t.id}" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${active ? 'border-emerald-600 text-emerald-600 dark:border-emerald-400 dark:text-emerald-400' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"><i data-lucide="${t.icon}" class="w-3.5 h-3.5"></i><span>${escapeHtml(t.label)}</span></button>`;
+    }).join('')}
+          </div>
+        </div>
+
+        <!-- Tab Body -->
+        <div id="lore-tab-body" class="flex-1 min-h-0 overflow-hidden flex flex-col"></div>
+      `;
+
+    renderLoreScopeBar(lore);
+    wireLoreHeaderEvents(lore);
+
+    const body = document.getElementById('lore-tab-body');
+    if (state.loreTab === 'entries') renderLoreEntriesTab(body, lore, entries);
+    else if (state.loreTab === 'simulator') renderLoreSimulatorTab(body, lore);
+    else renderLoreJsonTab(body, lore);
+}
+
+function renderLoreScopeBar(currentLore) {
+    const bar = document.getElementById('lore-scope-bar');
+    if (!bar) return;
+    const selChar = getSelectedCharacter();
+    const charLores = getCharacterLorebooks(selChar);
+    const isScoped = Boolean(state.loreScopeToChar && selChar);
+    const pool = isScoped ? charLores : state.lorebooks;
+
+    bar.innerHTML = `
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium">
+            ${isScoped ? `当前角色：${escapeHtml(selChar.data.name)} (${charLores.length})` : `全库世界书 (${state.lorebooks.length})`}
+          </span>
+          ${pool.length > 1 ? `
+            <select id="sel-switch-lore" class="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-1 text-xs font-medium focus:outline-none">
+              ${pool.map(l => `<option value="${escapeHtml(l._id)}" ${l._id === currentLore._id ? 'selected' : ''}>${escapeHtml(l.name)}</option>`).join('')}
+            </select>
+          ` : ''}
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="btn-lore-new-for-char" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium">
+            <i data-lucide="plus" class="w-3 h-3"></i><span>新建世界书</span>
+          </button>
+          ${selChar ? `
+            <button id="btn-toggle-lore-scope" type="button" class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium">
+              ${isScoped ? `查看全部 (${state.lorebooks.length})` : `仅看 ${escapeHtml(selChar.data.name)}`}
+            </button>
+          ` : ''}
+        </div>
+      `;
+
+    const selEl = document.getElementById('sel-switch-lore');
+    if (selEl) {
+        selEl.addEventListener('change', (ev) => {
+            state.selectedLoreId = ev.target.value;
+            saveState();
+            renderAll();
+        });
+    }
+    const toggleBtn = document.getElementById('btn-toggle-lore-scope');
+    if (toggleBtn) {
+        toggleBtn.addEventListener('click', () => {
+            state.loreScopeToChar = !state.loreScopeToChar;
+            if (state.loreScopeToChar && charLores.length > 0 && !charLores.some(l => l._id === state.selectedLoreId)) {
+                state.selectedLoreId = charLores[0]._id;
+            }
+            saveState();
+            renderAll();
+        });
+    }
+    document.getElementById('btn-lore-new-for-char').addEventListener('click', () => {
+        const newLore = {
+            _id: uidGen('lore'),
+            _updatedAt: Date.now(),
+            name: selChar ? `${selChar.data.name} 世界书` : '新世界书',
+            description: '',
+            scanDepth: 4,
+            tokenBudget: 512,
+            recursiveScanning: true,
+            extensions: {},
+            entries: { '0': normalizeLoreEntry({ comment: '核心设定', key: ['世界观'], content: '' }, 0) },
+        };
+        state.lorebooks.unshift(newLore);
+        if (selChar) {
+            selChar._linkedLoreIds = selChar._linkedLoreIds || [];
+            selChar._linkedLoreIds = [newLore._id];
+        }
+        state.selectedLoreId = newLore._id;
+        saveState();
+        renderAll();
+        showToast('已新建世界书', 'success');
+    });
+}
+
+function wireLoreHeaderEvents(lore) {
+    document.getElementById('f-lore-name').addEventListener('input', (e) => {
+        lore.name = e.target.value;
+        saveState();
+        renderSidebar();
+    });
+    document.getElementById('f-lore-desc').addEventListener('input', (e) => {
+        lore.description = e.target.value;
+        saveState();
+        renderSidebar();
+    });
+    document.getElementById('f-lore-scandepth').addEventListener('input', (e) => {
+        lore.scanDepth = Number(e.target.value || 4);
+        saveState();
+    });
+    document.getElementById('f-lore-budget').addEventListener('input', (e) => {
+        lore.tokenBudget = Number(e.target.value || 512);
+        saveState();
+    });
+    document.getElementById('f-lore-recursive').addEventListener('change', (e) => {
+        lore.recursiveScanning = e.target.checked;
+        saveState();
+    });
+    document.querySelectorAll('[data-lore-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            state.loreTab = btn.getAttribute('data-lore-tab');
+            saveState();
+            renderMainEditor();
+            activateDblClickFields(document.getElementById('main-editor'));
+            if (window.lucide) lucide.createIcons();
+        });
+    });
+    document.getElementById('btn-lore-export-json').addEventListener('click', () => {
+        const clean = buildCleanLorebookJson(lore);
+        const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
+        const safeName = (lore.name || 'worldbook').replace(/[\\/:*?"<>|]/g, '_');
+        downloadBlob(blob, `${safeName}.json`);
+        showToast('已导出世界书 JSON', 'success');
+    });
+    document.getElementById('btn-lore-duplicate').addEventListener('click', () => {
+        const copy = JSON.parse(JSON.stringify(lore));
+        copy._id = uidGen('lore');
+        copy.name = (copy.name || '世界书') + ' (副本)';
+        state.lorebooks.unshift(copy);
+        state.selectedLoreId = copy._id;
+        saveState();
+        renderAll();
+        showToast('已复制世界书', 'success');
+    });
+    document.getElementById('btn-lore-delete').addEventListener('click', () => {
+        openModal({
+            title: '删除世界书',
+            bodyHtml: `确定要删除世界书 <strong class="text-slate-900 dark:text-white">${escapeHtml(lore.name)}</strong> 吗？`,
+            confirmText: '确认删除',
+            confirmClass: 'bg-rose-600 hover:bg-rose-500 text-white',
+            onConfirm: async () => {
+                try { await ApiService.deleteLorebook(lore); } catch (error) { showToast(error.message, 'error'); return; }
+                state.lorebooks = state.lorebooks.filter(l => l._id !== lore._id);
+                state.selectedLoreId = state.lorebooks[0]?._id || null;
+
+                renderAll();
+                showToast('世界书已删除');
+            },
+        });
+    });
+}
+
+function renderLoreEntriesTab(body, lore, entries) {
+    const filteredEntries = entries.filter(e => {
+        if (state.loreFilter === 'constant') return !e.disable && e.constant;
+        if (state.loreFilter === 'keyword') return !e.disable && !e.constant;
+        if (state.loreFilter === 'disabled') return e.disable;
+        return true;
+    });
+    const selectedEntry = entries.find(e => e.uid === state.selectedLoreEntryUid) || filteredEntries[0] || null;
+
+    body.innerHTML = `
+        <div class="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+          <!-- Entry List Column -->
+          <div class="w-full md:w-72 lg:w-80 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50 flex flex-col max-h-64 md:max-h-none">
+            <div class="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1 text-[11px]">
+                ${[
+        { id: 'all', label: '全部' },
+        { id: 'constant', label: '常驻' },
+        { id: 'keyword', label: '关键词' },
+        { id: 'disabled', label: '禁用' },
+    ].map(f => `<button type="button" data-lore-filter="${f.id}" class="px-2 py-1 rounded-md font-medium ${state.loreFilter === f.id ? 'bg-emerald-600 text-white' : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800'}">${f.label}</button>`).join('')}
+              </div>
+              <button id="btn-add-lore-entry" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white shrink-0">
+                <i data-lucide="plus" class="w-3.5 h-3.5"></i><span>条目</span>
+              </button>
+            </div>
+            <div class="flex-1 overflow-y-auto p-2 space-y-1">
+              ${filteredEntries.length === 0 ? '<div class="p-6 text-center text-xs text-slate-400">暂无条目</div>' : filteredEntries.map(e => {
+        const isSel = selectedEntry && selectedEntry.uid === e.uid;
+        const dotColor = e.disable ? 'bg-slate-400' : (e.constant ? 'bg-sky-500' : 'bg-emerald-500');
+        return `
+                  <div data-sel-entry="${e.uid}" class="cursor-pointer rounded-xl p-2.5 border transition-all ${isSel ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-500/60' : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70'}">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="w-2.5 h-2.5 rounded-full shrink-0 ${dotColor}"></span>
+                        <span class="text-xs font-semibold truncate">${escapeHtml(e.comment || '未命名条目')}</span>
+                      </div>
+                      <span class="text-[10px] font-mono text-slate-400 shrink-0">#${e.order}</span>
+                    </div>
+                    <div class="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                      <span class="truncate">${e.constant ? '常驻 (Constant)' : ((e.key || []).slice(0, 3).join(', ') || '无关键词')}</span>
+                      <span class="font-mono shrink-0">~${estimateTokens(e.content)}t</span>
+                    </div>
+                  </div>
+                `;
+    }).join('')}
+            </div>
+          </div>
+
+          <!-- Entry Detail Editor -->
+          <div class="flex-1 overflow-y-auto p-4 sm:p-6">
+            ${selectedEntry ? renderLoreEntryFormHtml(selectedEntry) : '<div class="text-center py-16 text-xs text-slate-400">请选择或新建一个世界书条目</div>'}
+          </div>
+        </div>
+      `;
+
+    document.querySelectorAll('[data-lore-filter]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            state.loreFilter = btn.getAttribute('data-lore-filter');
+            renderMainEditor();
+            activateDblClickFields(document.getElementById('main-editor'));
+            if (window.lucide) lucide.createIcons();
+        });
+    });
+
+    document.getElementById('btn-add-lore-entry').addEventListener('click', () => {
+        const maxUid = Object.values(lore.entries || {}).reduce((m, x) => Math.max(m, Number(x.uid || 0)), -1);
+        const newUid = maxUid + 1;
+        lore.entries[String(newUid)] = normalizeLoreEntry({ comment: '新世界书条目', key: [], content: '' }, newUid);
+        state.selectedLoreEntryUid = newUid;
+        state.loreFilter = 'all';
+        saveState();
+        renderAll();
+    });
+
+    document.querySelectorAll('[data-sel-entry]').forEach(el => {
+        el.addEventListener('click', () => {
+            state.selectedLoreEntryUid = Number(el.getAttribute('data-sel-entry'));
+            renderMainEditor();
+            activateDblClickFields(document.getElementById('main-editor'));
+            if (window.lucide) lucide.createIcons();
+        });
+    });
+
+    if (selectedEntry) wireLoreEntryFormEvents(lore, selectedEntry);
+}
+
+function renderLoreEntryFormHtml(e) {
+    const statusMode = e.disable ? 'disabled' : (e.constant ? 'constant' : 'keyword');
+    return `
+        <div class="w-full space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex-1 min-w-[200px]">
+              <label class="text-[11px] font-semibold text-slate-400">条目备注 / 标题 (comment)</label>
+              <input id="e-comment" type="text" value="${escapeHtml(e.comment)}" class="w-full mt-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-sm font-semibold focus:border-emerald-500 focus:outline-none" />
+            </div>
+            <div class="flex items-center gap-2 pt-4">
+              <div class="inline-flex items-center gap-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 pl-3 pr-1.5 py-1.5">
+                <span class="w-2.5 h-2.5 rounded-full shrink-0 ${statusMode === 'disabled' ? 'bg-slate-400' : (statusMode === 'constant' ? 'bg-sky-500' : 'bg-emerald-500')}"></span>
+                <select id="e-status-mode" class="bg-transparent text-xs font-medium pr-1 focus:outline-none">
+                  <option value="keyword" ${statusMode === 'keyword' ? 'selected' : ''}>关键词触发 (Normal)</option>
+                  <option value="constant" ${statusMode === 'constant' ? 'selected' : ''}>常驻 (Constant)</option>
+                  <option value="disabled" ${statusMode === 'disabled' ? 'selected' : ''}>已禁用 (Disable)</option>
+                </select>
+              </div>
+              <button id="btn-del-lore-entry" type="button" class="p-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 border border-slate-200 dark:border-slate-800" title="删除此条目">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="space-y-1.5">
+              <label for="e-key" class="text-xs font-semibold text-slate-700 dark:text-slate-200">主关键词 (key，逗号分隔)</label>
+              <input id="e-key" type="text" value="${escapeHtml((e.key || []).join(', '))}" placeholder="例如: 银翼财团, 清道夫" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-xs focus:border-emerald-500 focus:outline-none" />
+            </div>
+            <div class="space-y-1.5">
+              <label for="e-keysec" class="text-xs font-semibold text-slate-700 dark:text-slate-200">次要关键词 (keysecondary)</label>
+              <input id="e-keysec" type="text" value="${escapeHtml((e.keysecondary || []).join(', '))}" placeholder="开启 selective 时需同时命中" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-xs focus:border-emerald-500 focus:outline-none" />
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <label for="e-content" class="text-xs font-semibold text-slate-700 dark:text-slate-200">注入正文 (content)</label>
+              <span id="e-content-tokens" class="text-[11px] font-mono text-slate-400">~${estimateTokens(e.content)} tokens</span>
+            </div>
+            <div data-dbl-display="e-content" class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words cursor-text hover:border-emerald-400/70" title="双击进入编辑"><span data-dbl-text class="${!e.content ? 'text-slate-400' : ''}">${escapeHtml(e.content || '（暂无内容，双击此处进入编辑）')}</span></div>
+            <textarea id="e-content" data-dbl-input="e-content" rows="4" class="hidden w-full rounded-xl bg-white dark:bg-slate-900 border border-emerald-500 ring-2 ring-emerald-500/20 px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none resize-none overflow-hidden">${escapeHtml(e.content)}</textarea>
+          </div>
+
+          <!-- Position, Order & Timing -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+            <div class="col-span-2 sm:col-span-1 space-y-1">
+              <label class="text-[11px] text-slate-400">插入位置 (position)</label>
+              <select id="e-position" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs">
+                <option value="0" ${e.position === 0 ? 'selected' : ''}>0 · 角色定义前</option>
+                <option value="1" ${e.position === 1 ? 'selected' : ''}>1 · 角色定义后</option>
+                <option value="2" ${e.position === 2 ? 'selected' : ''}>2 · 作者注释前</option>
+                <option value="3" ${e.position === 3 ? 'selected' : ''}>3 · 作者注释后</option>
+                <option value="4" ${e.position === 4 ? 'selected' : ''}>4 · 指定深度 @D</option>
+              </select>
+            </div>
+            <div class="space-y-1">
+              <label class="text-[11px] text-slate-400">注入角色 (role)</label>
+              <select id="e-role" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs">
+                <option value="0" ${Number(e.role ?? 0) === 0 ? 'selected' : ''}>0 · System</option>
+                <option value="1" ${Number(e.role ?? 0) === 1 ? 'selected' : ''}>1 · User</option>
+                <option value="2" ${Number(e.role ?? 0) === 2 ? 'selected' : ''}>2 · Assistant</option>
+              </select>
+            </div>
+            <div class="space-y-1">
+              <label class="text-[11px] text-slate-400">优先级 (order)</label>
+              <input id="e-order" type="number" value="${e.order}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs font-mono" />
+            </div>
+            <div class="space-y-1">
+              <label class="text-[11px] text-slate-400">深度 (depth)</label>
+              <input id="e-depth" type="number" min="0" value="${e.depth}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs font-mono" />
+            </div>
+            <div class="space-y-1">
+              <label class="text-[11px] text-slate-400">概率 (%)</label>
+              <input id="e-prob" type="number" min="0" max="100" value="${e.probability}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs font-mono" />
+            </div>
+            <div class="space-y-1">
+              <label class="text-[11px] text-slate-400">粘性 (sticky)</label>
+              <input id="e-sticky" type="number" min="0" value="${Number(e.sticky ?? 0)}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs font-mono" />
+            </div>
+            <div class="space-y-1">
+              <label class="text-[11px] text-slate-400">冷却 (cooldown)</label>
+              <input id="e-cooldown" type="number" min="0" value="${Number(e.cooldown ?? 0)}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs font-mono" />
+            </div>
+            <div class="space-y-1">
+              <label class="text-[11px] text-slate-400">延迟 (delay)</label>
+              <input id="e-delay" type="number" min="0" value="${Number(e.delay ?? 0)}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs font-mono" />
+            </div>
+            <div class="col-span-2 space-y-1">
+              <label class="text-[11px] text-slate-400">选择性逻辑 (selectiveLogic)</label>
+              <select id="e-sel-logic" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs">
+                <option value="0" ${Number(e.selectiveLogic ?? 0) === 0 ? 'selected' : ''}>0 · AND ANY (命中任一次要词)</option>
+                <option value="1" ${Number(e.selectiveLogic ?? 0) === 1 ? 'selected' : ''}>1 · NOT ALL (未命中全部次要词)</option>
+                <option value="2" ${Number(e.selectiveLogic ?? 0) === 2 ? 'selected' : ''}>2 · NOT ANY (未命中任一次要词)</option>
+                <option value="3" ${Number(e.selectiveLogic ?? 0) === 3 ? 'selected' : ''}>3 · AND ALL (命中全部次要词)</option>
+              </select>
+            </div>
+            <div class="col-span-2 space-y-1">
+              <label class="text-[11px] text-slate-400">单条扫描深度覆盖 (scanDepth，留空用全局)</label>
+              <input id="e-scandepth" type="number" min="0" value="${e.scanDepth ?? ''}" placeholder="跟随全局" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs font-mono" />
+            </div>
+          </div>
+
+          <!-- Advanced Flags -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 cursor-pointer">
+              <input id="e-selective" type="checkbox" ${e.selective ? 'checked' : ''} class="rounded text-emerald-600" />
+              <span>选择性逻辑 (selective)</span>
+            </label>
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 cursor-pointer">
+              <input id="e-case" type="checkbox" ${e.caseSensitive ? 'checked' : ''} class="rounded text-emerald-600" />
+              <span>区分大小写</span>
+            </label>
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 cursor-pointer">
+              <input id="e-whole" type="checkbox" ${e.matchWholeWords ? 'checked' : ''} class="rounded text-emerald-600" />
+              <span>全词匹配</span>
+            </label>
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 cursor-pointer">
+              <input id="e-exrec" type="checkbox" ${e.excludeRecursion ? 'checked' : ''} class="rounded text-emerald-600" />
+              <span>排除递归扫描</span>
+            </label>
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 cursor-pointer">
+              <input id="e-useprob" type="checkbox" ${e.useProbability ? 'checked' : ''} class="rounded text-emerald-600" />
+              <span>启用触发概率</span>
+            </label>
+            <div class="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <span class="text-slate-400 shrink-0">分组:</span>
+              <input id="e-group" type="text" value="${escapeHtml(e.group || '')}" placeholder="group" class="w-full bg-transparent text-xs focus:outline-none" />
+            </div>
+          </div>
+        </div>
+      `;
+}
+
+function wireLoreEntryFormEvents(lore, e) {
+    document.getElementById('e-comment').addEventListener('input', (ev) => {
+        e.comment = ev.target.value;
+        saveState();
+        const item = document.querySelector(`[data-sel-entry="${e.uid}"] span.truncate`);
+        if (item) item.textContent = e.comment || '未命名条目';
+    });
+    document.getElementById('e-status-mode').addEventListener('change', (ev) => {
+        const v = ev.target.value;
+        e.disable = v === 'disabled';
+        e.constant = v === 'constant';
+        saveState();
+        renderMainEditor();
+        activateDblClickFields(document.getElementById('main-editor'));
+        if (window.lucide) lucide.createIcons();
+    });
+    document.getElementById('e-key').addEventListener('input', (ev) => {
+        e.key = ev.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        saveState();
+    });
+    document.getElementById('e-keysec').addEventListener('input', (ev) => {
+        e.keysecondary = ev.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        saveState();
+    });
+    document.getElementById('e-content').addEventListener('input', (ev) => {
+        e.content = ev.target.value;
+        saveState();
+        document.getElementById('e-content-tokens').textContent = `~${estimateTokens(e.content)} tokens`;
+    });
+    document.getElementById('e-role').addEventListener('change', (ev) => { e.role = Number(ev.target.value); saveState(); });
+    document.getElementById('e-sticky').addEventListener('input', (ev) => { e.sticky = Number(ev.target.value || 0); saveState(); });
+    document.getElementById('e-cooldown').addEventListener('input', (ev) => { e.cooldown = Number(ev.target.value || 0); saveState(); });
+    document.getElementById('e-delay').addEventListener('input', (ev) => { e.delay = Number(ev.target.value || 0); saveState(); });
+    document.getElementById('e-sel-logic').addEventListener('change', (ev) => { e.selectiveLogic = Number(ev.target.value); saveState(); });
+    document.getElementById('e-scandepth').addEventListener('input', (ev) => { e.scanDepth = ev.target.value === '' ? null : Number(ev.target.value); saveState(); });
+    document.getElementById('e-position').addEventListener('change', (ev) => {
+        e.position = Number(ev.target.value);
+        saveState();
+    });
+    document.getElementById('e-order').addEventListener('input', (ev) => {
+        e.order = Number(ev.target.value || 0);
+        saveState();
+    });
+    document.getElementById('e-depth').addEventListener('input', (ev) => {
+        e.depth = Number(ev.target.value || 4);
+        saveState();
+    });
+    document.getElementById('e-prob').addEventListener('input', (ev) => {
+        e.probability = Math.max(0, Math.min(100, Number(ev.target.value || 100)));
+        saveState();
+    });
+    document.getElementById('e-selective').addEventListener('change', (ev) => { e.selective = ev.target.checked; saveState(); });
+    document.getElementById('e-case').addEventListener('change', (ev) => { e.caseSensitive = ev.target.checked; saveState(); });
+    document.getElementById('e-whole').addEventListener('change', (ev) => { e.matchWholeWords = ev.target.checked; saveState(); });
+    document.getElementById('e-exrec').addEventListener('change', (ev) => { e.excludeRecursion = ev.target.checked; saveState(); });
+    document.getElementById('e-useprob').addEventListener('change', (ev) => { e.useProbability = ev.target.checked; saveState(); });
+    document.getElementById('e-group').addEventListener('input', (ev) => { e.group = ev.target.value; saveState(); });
+
+    document.getElementById('btn-del-lore-entry').addEventListener('click', () => {
+        delete lore.entries[String(e.uid)];
+        saveState();
+        renderAll();
+        showToast('已删除世界书条目');
+    });
+}
+
+function renderLoreSimulatorTab(body, lore) {
+    const sim = simulateLorebookTriggers(lore, state.simulatorInput);
+    const budget = Math.max(1, Number(lore.tokenBudget || 512));
+    const pct = Math.min(100, Math.round((sim.totalTokens / budget) * 100));
+    const overBudget = sim.totalTokens > budget;
+
+    body.innerHTML = `
+        <div class="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div class="w-full space-y-5">
+            <div class="space-y-2">
+              <label for="sim-input" class="text-xs font-semibold text-slate-700 dark:text-slate-200">模拟对话输入 (测试关键词匹配、选择性触发与递归扫描)</label>
+              <textarea id="sim-input" rows="4" placeholder="输入一段模拟聊天记录，实时查看哪些世界书条目会被激活..." class="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:outline-none">${escapeHtml(state.simulatorInput)}</textarea>
+            </div>
+
+            <!-- Budget Bar -->
+            <div class="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-semibold">已触发 <strong class="text-emerald-600 dark:text-emerald-400">${sim.activated.length}</strong> 个条目</span>
+                <span class="font-mono ${overBudget ? 'text-rose-500 font-semibold' : 'text-slate-500 dark:text-slate-400'}">${sim.totalTokens} / ${budget} tokens (${pct}%)</span>
+              </div>
+              <div class="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div class="h-full transition-all duration-300 ${overBudget ? 'bg-rose-500' : 'bg-emerald-500'}" style="width: ${pct}%"></div>
+              </div>
+            </div>
+
+            <!-- Activated List -->
+            <div class="space-y-2.5">
+              ${sim.activated.length === 0 ? '<div class="p-6 text-center text-xs text-slate-400 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl">当前输入未命中任何条目</div>' : sim.activated.map(item => `
+                <div class="bg-white dark:bg-slate-900 border border-emerald-500/30 rounded-xl p-4 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold ${item.entry.constant ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'}">${escapeHtml(item.reason)}</span>
+                      <span class="text-sm font-semibold">${escapeHtml(item.entry.comment)}</span>
+                    </div>
+                    <span class="text-xs font-mono text-slate-400">order: ${item.entry.order} · ~${item.tokens}t</span>
+                  </div>
+                  <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${escapeHtml(item.entry.content)}</p>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+
+    document.getElementById('sim-input').addEventListener('input', (ev) => {
+        state.simulatorInput = ev.target.value;
+        saveState();
+        // Update results without losing textarea focus
+        const simRes = simulateLorebookTriggers(lore, state.simulatorInput);
+        renderLoreSimulatorResultsOnly(body, lore, simRes);
+    });
+}
+
+function renderLoreSimulatorResultsOnly(body, lore, sim) {
+    const budget = Math.max(1, Number(lore.tokenBudget || 512));
+    const pct = Math.min(100, Math.round((sim.totalTokens / budget) * 100));
+    const overBudget = sim.totalTokens > budget;
+    const barWrap = body.querySelector('.bg-white.dark\\:bg-slate-900.p-4');
+    const listWrap = body.querySelector('.space-y-2\\.5');
+    if (barWrap) {
+        barWrap.innerHTML = `
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold">已触发 <strong class="text-emerald-600 dark:text-emerald-400">${sim.activated.length}</strong> 个条目</span>
+            <span class="font-mono ${overBudget ? 'text-rose-500 font-semibold' : 'text-slate-500 dark:text-slate-400'}">${sim.totalTokens} / ${budget} tokens (${pct}%)</span>
+          </div>
+          <div class="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div class="h-full transition-all duration-300 ${overBudget ? 'bg-rose-500' : 'bg-emerald-500'}" style="width: ${pct}%"></div>
+          </div>
+        `;
+    }
+    if (listWrap) {
+        listWrap.innerHTML = sim.activated.length === 0 ? '<div class="p-6 text-center text-xs text-slate-400 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl">当前输入未命中任何条目</div>' : sim.activated.map(item => `
+          <div class="bg-white dark:bg-slate-900 border border-emerald-500/30 rounded-xl p-4 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold ${item.entry.constant ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'}">${escapeHtml(item.reason)}</span>
+                <span class="text-sm font-semibold">${escapeHtml(item.entry.comment)}</span>
+              </div>
+              <span class="text-xs font-mono text-slate-400">order: ${item.entry.order} · ~${item.tokens}t</span>
+            </div>
+            <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${escapeHtml(item.entry.content)}</p>
+          </div>
+        `).join('');
+    }
+}
+
+function renderLoreJsonTab(body, lore) {
+    const jsonStr = JSON.stringify(buildCleanLorebookJson(lore), null, 2);
+    body.innerHTML = `
+        <div class="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div class="w-full space-y-4">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold">SillyTavern World Info JSON</h3>
+              <button id="btn-copy-lore-json" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 dark:bg-slate-700 text-white">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i><span>复制 JSON</span>
+              </button>
+            </div>
+            <pre class="p-4 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto  border border-slate-800 leading-relaxed">${escapeHtml(jsonStr)}</pre>
+          </div>
+        </div>
+      `;
+    document.getElementById('btn-copy-lore-json').addEventListener('click', () => copyToClipboard(jsonStr));
+}
+
+// =========================================================================
+// 10. Event Delegation & File Handlers
+// =========================================================================
+document.addEventListener('DOMContentLoaded', async () => {
+    if (!ApiService.isOfficial && location.hash === '#system-prompts') {
+        location.replace('/aita/characters/operations#system-prompts');
+        return;
+    }
+    if (ApiService.isOfficial) {
+        document.getElementById('studio-operations').hidden = true;
+        document.getElementById('studio-publish').hidden = true;
+    }
+    const status = document.getElementById('studio-status');
+    try {
+        await ApiService.init();
+        [...state.characters, ...state.lorebooks].forEach(markSaved);
+        status.textContent = '';
+    } catch (error) {
+        status.textContent = error.message;
+        status.setAttribute('role', 'alert');
+        return;
+    }
+    document.getElementById('studio-save').onclick = () => runStudioAction(false);
+    document.getElementById('studio-publish').onclick = () => runStudioAction(true);
+    document.getElementById('nav-chars').addEventListener('click', () => {
+        state.mode = 'characters';
+        state.searchQuery = '';
+        saveState();
+        renderAll();
+    });
+
+    document.getElementById('nav-lore').addEventListener('click', () => {
+        state.mode = 'lorebooks';
+        state.loreScopeToChar = false;
+        state.searchQuery = '';
+        saveState();
+        renderAll();
+    });
+
+    document.getElementById('btn-theme-toggle').addEventListener('click', () => {
+        state.theme = state.theme === 'dark' ? 'light' : 'dark';
+        saveState();
+        applyTheme();
+    });
+
+    document.getElementById('btn-mobile-sidebar').addEventListener('click', () => toggleMobileSidebar(true));
+    document.getElementById('btn-toggle-right-sidebar').addEventListener('click', () => {
+        state.rightSidebarOpen = !state.rightSidebarOpen;
+        saveState();
+        renderRightSidebar();
+    });
+    document.getElementById('sidebar-backdrop').addEventListener('click', () => toggleMobileSidebar(false));
+    document.getElementById('modal-close').addEventListener('click', closeModal);
+    document.getElementById('btn-toggle-tag-drawer').addEventListener('click', () => {
+        if (state.activeTagFilter) {
+            state.activeTagFilter = '';
+            state.tagDrawerOpen = false;
+        } else {
+            state.tagDrawerOpen = !state.tagDrawerOpen;
+        }
+        renderSidebar();
+        if (window.lucide) lucide.createIcons();
+    });
+    document.getElementById('btn-close-lore-drawer').addEventListener('click', closeLoreDrawer);
+    document.getElementById('lore-drawer-backdrop').addEventListener('click', closeLoreDrawer);
+    document.querySelectorAll('[data-sidebar-view]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            state.sidebarView = btn.getAttribute('data-sidebar-view');
+            saveState();
+            renderSidebar();
+            if (window.lucide) lucide.createIcons();
+        });
+    });
+
+    document.getElementById('sidebar-search').addEventListener('input', (e) => {
+        state.searchQuery = e.target.value;
+        renderSidebar();
+        if (window.lucide) lucide.createIcons();
+    });
+
+    document.getElementById('sidebar-tag-filters').addEventListener('click', (e) => {
+        const scopeBtn = e.target.closest('#btn-toggle-lore-scope');
+        if (scopeBtn) {
+            state.loreScopeToChar = !state.loreScopeToChar;
+            const selChar = getSelectedCharacter();
+            const charLores = getCharacterLorebooks(selChar);
+            if (state.loreScopeToChar && charLores.length > 0 && !charLores.some(l => l._id === state.selectedLoreId)) {
+                state.selectedLoreId = charLores[0]._id;
+            }
+            saveState();
+            renderAll();
+            return;
+        }
+        const btn = e.target.closest('[data-tag-filter]');
+        if (!btn) return;
+        const tag = btn.getAttribute('data-tag-filter');
+        state.activeTagFilter = state.activeTagFilter === tag ? '' : tag;
+        renderSidebar();
+        if (window.lucide) lucide.createIcons();
+    });
+
+    document.getElementById('sidebar-list').addEventListener('click', (e) => {
+        const charEl = e.target.closest('[data-select-char]');
+        if (charEl) {
+            state.selectedCharId = charEl.getAttribute('data-select-char');
+            const newChar = getSelectedCharacter();
+            const charLores = getCharacterLorebooks(newChar);
+            if (charLores.length > 0) {
+                state.selectedLoreId = charLores[0]._id;
+            }
+            saveState();
+            toggleMobileSidebar(false);
+            renderAll();
+            return;
+        }
+        const loreEl = e.target.closest('[data-select-lore]');
+        if (loreEl) {
+            state.selectedLoreId = loreEl.getAttribute('data-select-lore');
+            saveState();
+            toggleMobileSidebar(false);
+            renderAll();
+        }
+    });
+
+    document.getElementById('btn-create-new').addEventListener('click', () => {
+        if (state.mode === 'characters') {
+            const newChar = normalizeImportedCharacter({
+                spec: 'chara_card_v2',
+                spec_version: '2.0',
+                data: {
+                    name: '新角色',
+                    description: '',
+                    personality: '',
+                    scenario: '',
+                    first_mes: '',
+                    mes_example: '',
+                    tags: ['原创'],
+                    creator: '',
+                    character_version: '1.0.0',
+                },
+            });
+            state.characters.unshift(newChar);
+            state.selectedCharId = newChar._id;
+            state.charTab = 'basic';
+        } else {
+            const newLore = {
+                _id: uidGen('lore'),
+                _updatedAt: Date.now(),
+                name: '新世界书',
+                description: '',
+                scanDepth: 4,
+                tokenBudget: 512,
+                recursiveScanning: true,
+                extensions: {},
+                entries: {
+                    '0': normalizeLoreEntry({ comment: '核心设定', key: ['世界观'], content: '' }, 0),
+                },
+            };
+            state.lorebooks.unshift(newLore);
+            state.selectedLoreId = newLore._id;
+            state.selectedLoreEntryUid = 0;
+            state.loreTab = 'entries';
+        }
+        saveState();
+        toggleMobileSidebar(false);
+        renderAll();
+        showToast('已新建', 'success');
+    });
+
+    // File Import (PNG / JSON)
+    const fileInput = document.getElementById('file-import-input');
+    document.getElementById('btn-import-file').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        fileInput.value = '';
+        if (!file) return;
+        try {
+            if (file.name.toLowerCase().endsWith('.png')) {
+                const buf = await file.arrayBuffer();
+                const parsed = extractCharaFromPngBuffer(buf);
+                const dataUrl = await new Promise((res) => {
+                    const r = new FileReader();
+                    r.onload = () => res(r.result);
+                    r.readAsDataURL(file);
+                });
+                const char = normalizeImportedCharacter(parsed, dataUrl);
+                state.mode = 'characters';
+                char._originalFile = file;
+                state.characters.unshift(char);
+                state.selectedCharId = char._id;
+                saveState();
+                renderAll();
+                showToast(`成功从 PNG 导入角色「${char.data.name}」`, 'success');
+            } else {
+                const text = await file.text();
+                const json = JSON.parse(text);
+                if (json.entries && !json.spec && !json.first_mes) {
+                    const lore = normalizeImportedLorebook(json, file.name.replace(/\.json$/i, ''));
+                    state.mode = 'lorebooks';
+                    state.lorebooks.unshift(lore);
+                    state.selectedLoreId = lore._id;
+                    saveState();
+                    renderAll();
+                    showToast(`成功导入世界书「${lore.name}」`, 'success');
+                } else {
+                    const char = normalizeImportedCharacter(json, '');
+                    state.mode = 'characters';
+                    char._originalFile = file;
+                    state.characters.unshift(char);
+                    state.selectedCharId = char._id;
+                    saveState();
+                    renderAll();
+                    showToast(`成功导入角色卡「${char.data.name}」`, 'success');
+                }
+            }
+        } catch (err) {
+            showToast('导入失败: ' + err.message, 'error');
+        }
+    });
+
+    // Avatar Upload
+    const avatarInput = document.getElementById('avatar-upload-input');
+    avatarInput.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        avatarInput.value = '';
+        if (!file) return;
+        const char = getSelectedCharacter();
+        if (!char) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            char._avatar = reader.result;
+            char._updatedAt = Date.now();
+            saveState();
+            renderAll();
+            showToast('头像已更新', 'success');
+        };
+        reader.readAsDataURL(file);
+    });
+
+    renderAll();
+});

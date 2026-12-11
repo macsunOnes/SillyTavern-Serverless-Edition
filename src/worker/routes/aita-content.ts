@@ -248,6 +248,14 @@ async function previewDraft(context: RouteContext) {
     const opening = preview.openings[openingId];
     if (!opening) throw new HttpError(400, '请选择有效开场。');
     const history: StoryMessage[] = [{ role: 'assistant', content: storyNarrative(opening.raw) || opening.raw }];
+    if (body.history !== undefined) {
+        if (!Array.isArray(body.history) || body.history.length > 24) throw new HttpError(422, '试玩历史最多 24 条。');
+        for (const entry of body.history) {
+            const item = object(entry, '试玩历史');
+            if (item.role !== 'user' && item.role !== 'assistant') throw new HttpError(422, '试玩历史角色无效。');
+            history.push({ role: item.role, content: requireString(item.content, '试玩消息', 4000) });
+        }
+    }
     if (input) history.push({ role: 'user', content: input });
     const lore = storyLore(draft.world, history, card);
     const matched = lore.entries.map(entry => ({ index: draft.world.entries.indexOf(entry),
@@ -281,7 +289,16 @@ async function readSystemSettings(env: Env) {
 
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
-    for (const path of ['/aita/characters', '/aita/characters/', '/aita-characters.html']) {
+    for (const path of ['/aita/characters', '/aita/characters/', '/aita-tavernforge.html']) {
+        router.on('GET', path, async context => {
+            allowed(context);
+            const response = await context.env.ASSETS.fetch(new Request(new URL('/aita-tavernforge.html', context.url)));
+            const headers = new Headers(response.headers);
+            headers.set('content-security-policy', "default-src 'self'; script-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+            return new Response(response.body, { status: response.status, headers });
+        });
+    }
+    for (const path of ['/aita/characters/operations', '/aita-characters.html']) {
         router.on('GET', path, context => {
             allowed(context);
             return context.env.ASSETS.fetch(new Request(new URL('/aita-characters.html', context.url)));
