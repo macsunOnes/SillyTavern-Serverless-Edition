@@ -1,4 +1,4 @@
-/* global DOMPurify, createAitaTavernForgeAdapter, createSillyTavernApiAdapter, lucide */
+/* global mountStudioSystemSettings, DOMPurify, createAitaTavernForgeAdapter, createSillyTavernApiAdapter, lucide */
 // =========================================================================
 // 1. Sample Images & Grounded Initial State
 // =========================================================================
@@ -1114,7 +1114,8 @@ function renderRightSidebar() {
     });
 
     document.getElementById('btn-phone-api-cfg').addEventListener('click', () => {
-        location.assign(ApiService.isOfficial ? '/' : '/aita/characters/operations#system-prompts');
+        if (ApiService.isOfficial) location.assign('/');
+        else location.hash = 'system-prompts';
     });
 
     // Wire timeline node clicks & branch switching
@@ -3010,12 +3011,9 @@ function renderLoreJsonTab(body, lore) {
 // 10. Event Delegation & File Handlers
 // =========================================================================
 document.addEventListener('DOMContentLoaded', async () => {
-    if (!ApiService.isOfficial && location.hash === '#system-prompts') {
-        location.replace('/aita/characters/operations#system-prompts');
-        return;
-    }
     if (ApiService.isOfficial) {
         document.getElementById('studio-operations').hidden = true;
+        document.getElementById('studio-system-link').hidden = true;
         document.getElementById('studio-publish').hidden = true;
     }
     const status = document.getElementById('studio-status');
@@ -3028,6 +3026,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         status.setAttribute('role', 'alert');
         return;
     }
+    if (!ApiService.isOfficial) mountStudioSystemSettings(ApiService);
     document.getElementById('studio-save').onclick = () => runStudioAction(false);
     document.getElementById('studio-publish').onclick = () => runStudioAction(true);
     document.getElementById('nav-chars').addEventListener('click', () => {

@@ -8,6 +8,7 @@
   <script defer src="/vendor/aita-tavernforge/lucide.min.js"></script>
   <script defer src="/vendor/aita-tavernforge/purify.min.js"></script>
   <script defer src="/scripts/aita-tavernforge-adapter.js"></script>
+  <script defer src="/scripts/aita-tavernforge-settings.js"></script>
   <script defer src="/scripts/aita-tavernforge.js"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans antialiased flex flex-col h-screen overflow-hidden">
@@ -32,7 +33,8 @@
     <p id="studio-status" role="status" class="text-xs text-slate-600 dark:text-slate-300">载入中…</p>
     <!-- Global Actions -->
     <div class="flex items-center gap-1.5 shrink-0">
-      <a id="studio-operations" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" href="/aita/characters/operations">发布与配置</a>
+      <a id="studio-system-link" href="#system-prompts" aria-haspopup="dialog" aria-controls="system-prompts" class="p-1.5 sm:p-2 text-xs font-medium whitespace-nowrap text-indigo-600 dark:text-indigo-400">系统提示词</a>
+      <a id="studio-operations" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" href="/aita/characters/operations"><span class="hidden sm:inline">高级</span>配置</a>
       <button type="button" id="studio-save" disabled class="p-2 text-xs text-indigo-600 dark:text-indigo-400">保存</button>
       <button type="button" id="studio-publish" disabled class="px-2 py-1.5 text-xs bg-indigo-600 text-white rounded-lg disabled:opacity-50">发布</button>
       <button id="btn-toggle-right-sidebar" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20 border border-indigo-500/30 transition-colors" title="显示/隐藏右侧手机对话与时间线">
@@ -152,5 +154,65 @@
   <!-- Toast Notification Container -->
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
+            <dialog id="system-prompts" aria-labelledby="studio-system-title">
+                <div class="studio-system-heading">
+                    <h2 id="studio-system-title">系统提示词</h2>
+                    <form method="dialog"><button type="submit" aria-label="关闭系统提示词" class="studio-system-close">×</button></form>
+                </div>
+                <p>设置适用于正式环境的所有角色，保存后在下一次生成时生效。</p>
+                <p>当前剧情模型 <strong id="story-model">读取中…</strong></p>
+                <label>Qwen 系统提示词<textarea id="qwen-prompt" rows="4" maxlength="4000" placeholder="留空时沿用当前请求的系统消息" disabled></textarea></label>
+                <h3>Qwen 模型采样</h3>
+                <p class="field-note">留空沿用当前剧情请求的参数。温度未设时继承角色预设，预设也未设时使用 0.4。继承时，灰色数字仅表示 Space 的滑块参考值。</p>
+                <div class="qwen-sampling-grid">
+                    <div class="qwen-sampling-field" data-qwen-field="temperature">
+                        <label for="qwen-temperature">温度 <code>temperature</code></label>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-temperature" type="number" min="0" max="2" step="any" aria-describedby="qwen-temperature-note" disabled>
+                            <input type="range" min="0" max="2" step="0.01" value="0.8" aria-label="调整温度" aria-describedby="qwen-temperature-note" disabled>
+                        </div>
+                        <p id="qwen-temperature-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
+                        <p id="qwen-temperature-note" class="field-note">控制输出的随机程度。较低时更稳定。Space 的 0 表示每步选择概率最高的词。</p>
+                    </div>
+                    <div class="qwen-sampling-field" data-qwen-field="top_p">
+                        <label for="qwen-top-p">累计概率 <code>top_p</code></label>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-top-p" type="number" min="0.01" max="1" step="any" aria-describedby="qwen-top-p-note" disabled>
+                            <input type="range" min="0.01" max="1" step="0.01" value="0.9" aria-label="调整累计概率" aria-describedby="qwen-top-p-note" disabled>
+                        </div>
+                        <p id="qwen-top-p-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
+                        <p id="qwen-top-p-note" class="field-note">按概率从高到低保留候选，直到累计概率达到设定值。值越小，候选越少。</p>
+                    </div>
+                    <div class="qwen-sampling-field" data-qwen-field="top_k">
+                        <label for="qwen-top-k">候选数量 <code>top_k</code></label>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-top-k" type="number" min="1" max="200" step="1" aria-describedby="qwen-top-k-note" disabled>
+                            <input type="range" min="1" max="200" step="1" value="20" aria-label="调整候选数量" aria-describedby="qwen-top-k-note" disabled>
+                        </div>
+                        <p id="qwen-top-k-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
+                        <p id="qwen-top-k-note" class="field-note">每一步最多从概率最高的 K 个候选中选取。</p>
+                    </div>
+                    <div class="qwen-sampling-field" data-qwen-field="repetition_penalty">
+                        <label for="qwen-repetition-penalty">重复惩罚 <code>repetition_penalty</code></label>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-repetition-penalty" type="number" min="1" max="2" step="any" aria-describedby="qwen-repetition-penalty-note" disabled>
+                            <input type="range" min="1" max="2" step="0.01" value="1.1" aria-label="调整重复惩罚" aria-describedby="qwen-repetition-penalty-note" disabled>
+                        </div>
+                        <p id="qwen-repetition-penalty-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
+                        <p id="qwen-repetition-penalty-note" class="field-note">1 表示无惩罚。值越大，重复用词的概率通常越低。</p>
+                    </div>
+                </div>
+                <p class="field-note">仅影响使用 Qwen 的剧情回复、网页真实续写和行动建议。填写的提示词会加在原系统消息之前。「代我写」保持原设置。</p>
+                <label>玩家 Persona 提示词<textarea id="persona-prompt" rows="4" maxlength="4000" disabled></textarea></label>
+                <p class="field-note">{{user}} 为玩家名字，{{char}} 为对话角色，{{persona}} 读取当前聊天绑定的描述。未设置时留空。</p>
+                <label>行动建议提示词<textarea id="suggestion-prompt" rows="8" maxlength="4000"
+                    aria-describedby="suggestion-prompt-note" disabled></textarea></label>
+                <p class="field-note" id="suggestion-prompt-note">{{suggestionNumber}} 表示本次建议条数。</p>
+                <div class="row-actions">
+                    <button id="save-suggestion-prompt" type="button" disabled>保存系统设置</button>
+                    <button id="reload-system-prompts" type="button" hidden>重新读取</button>
+                    <span id="suggestion-prompt-status" class="field-note" role="status"></span>
+                </div>
+            </dialog>
 </body>
 </html>

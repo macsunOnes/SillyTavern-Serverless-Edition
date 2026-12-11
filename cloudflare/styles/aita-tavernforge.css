@@ -14,3 +14,35 @@
     }
 
 [hidden] { display: none !important; }
+
+#system-prompts {
+    @apply fixed inset-0 m-auto w-[calc(100%-1.25rem)] max-w-4xl max-h-[calc(100dvh-1.25rem)]
+        overflow-y-auto rounded-2xl border border-slate-200 bg-white px-4 pb-4 text-sm text-slate-900
+        shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:px-6 sm:pb-6;
+}
+
+#system-prompts::backdrop { @apply bg-slate-950/50; }
+.studio-system-heading { @apply sticky top-0 flex items-center justify-between gap-3 border-b border-slate-200 bg-white py-3 dark:border-slate-700 dark:bg-slate-900; }
+#system-prompts h2 { @apply text-lg font-semibold; }
+#system-prompts h3 { @apply mt-4 font-semibold; }
+#system-prompts p { @apply mt-1; }
+#system-prompts label { @apply mt-3 block text-xs font-semibold; }
+#system-prompts textarea, #system-prompts input[type="number"] {
+    @apply mt-1 block w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm
+        outline-indigo-500 dark:border-slate-700 dark:bg-slate-800;
+}
+#system-prompts textarea { @apply resize-y; }
+#system-prompts .field-note { @apply text-xs leading-relaxed text-slate-600 dark:text-slate-400; }
+#system-prompts .row-actions { @apply mt-4 flex flex-wrap items-center gap-3; }
+#save-suggestion-prompt, #reload-system-prompts, .studio-system-close {
+    @apply rounded-lg px-3 py-2 text-xs font-semibold focus-visible:outline-indigo-500;
+}
+#save-suggestion-prompt { @apply bg-indigo-600 text-white enabled:hover:bg-indigo-700 disabled:opacity-50; }
+#reload-system-prompts, .studio-system-close { @apply bg-slate-100 dark:bg-slate-800; }
+#system-prompts .studio-system-close { @apply px-3 py-0.5 text-xl leading-normal; }
+.qwen-sampling-grid { @apply mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2; }
+.qwen-sampling-field { @apply rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-700; }
+#system-prompts .qwen-sampling-field label { @apply mt-0; }
+.qwen-sampling-controls { @apply mt-2 grid grid-cols-[5rem_minmax(0,1fr)] items-center gap-3; }
+#system-prompts .qwen-sampling-controls input[type="number"] { @apply mt-0 tabular-nums; }
+.qwen-sampling-controls input[type="range"] { @apply w-full accent-indigo-600; }
