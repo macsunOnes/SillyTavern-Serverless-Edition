@@ -359,7 +359,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 11;
+const suggestionPromptVersion = 12;
 const suggestionHeaders = { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' };
 
 function suggestionEvent(suggestion: StorySuggestion, index: number) {
@@ -415,7 +415,7 @@ async function suggestReplies(context: RouteContext) {
                     const request = [
                         `暂停角色扮演。只给出 ${missing} 条剧情建议，每条从玩家的视角写一句话。`,
                         '变化语气和方向。有的缓和紧张，有的提高紧张感，有的出人意料，有的推进眼前情节。',
-                        '每行只写一句，用反引号包住。不要编号、标签或解释。',
+                        '每行用反引号包住「【简短动作标签】一句可直接发送的建议」。标签以 2 到 6 个字为宜。不要编号或解释。',
                     ].join('\n');
                     const messages = storyMessages(card, character.world, history, request, true, playerName, character.preset);
                     let cursor = 0;
@@ -433,7 +433,9 @@ async function suggestReplies(context: RouteContext) {
                             const match = /^<((?:suggestion|option|choice)_\d+)>(.+)<\/\1>$/u.exec(candidate)
                                 ?? /^[`"](.+)[`"]$/u.exec(candidate)
                                 ?? /^(?:[-*•]\s+|\d{1,2}[.)、．]\s*)(.+)$/u.exec(candidate);
-                            const draft = match?.at(-1)?.trim();
+                            const content = (match?.at(-1) ?? candidate).trim();
+                            const tagged = /^【([^【】]{1,16})】\s*(.+)$/u.exec(content);
+                            const draft = tagged?.[2]?.trim() ?? match?.at(-1)?.trim();
                             if (!draft) {
                                 rejectedFormat++;
                                 continue;
@@ -443,7 +445,7 @@ async function suggestReplies(context: RouteContext) {
                                 continue;
                             }
                             seen.add(draft);
-                            const suggestion = { label: '', text: draft };
+                            const suggestion = { label: tagged?.[1]?.trim() || `建议 ${drafts.length + 1}`, text: draft };
                             drafts.push(suggestion);
                             emit(suggestionEvent(suggestion, drafts.length - 1));
                             if (drafts.length >= 4) break;

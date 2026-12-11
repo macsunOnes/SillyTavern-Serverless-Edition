@@ -272,14 +272,14 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     expect(messages[2].content).toContain('进来吧');
     expect(messages[3].content).toContain('只给出 4 条剧情建议');
     expect(messages[3].content).not.toContain('我先问候。');
-    delta('无法解析的说明。\n`我在门边停下，');
+    delta('无法解析的说明。\n`【探听动静】我在门边停下，');
     delta('问她刚才听到了什么。`\n');
     expect(await reader.read()).toMatchObject({
-        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
+        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '探听动静', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    const remaining = '1. 我把灯提高，照向门外。\n- 我请她坐下来谈，想问她赵乾去了哪里。\n<suggestion_4>我决定先去井边看看。</suggestion_4>';
+    const remaining = '1. 【照亮门外】我把灯提高，照向门外。\n- 我请她坐下来谈，想问她赵乾去了哪里。\n【查看井台】我决定先去井边看看。';
     if (retry !== 'complete') {
         const ending = retry === 'interrupted' ? 'data: {"error":"upstream failure"}\n\n' : 'data: [DONE]\n\n';
         upstream.enqueue(encoder.encode(ending));
@@ -300,9 +300,9 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted'])('streams
     let tail = '';
     for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
     expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-        { type: 'suggestion', index: 1, label: '', text: '我把灯提高，照向门外。' },
-        { type: 'suggestion', index: 2, label: '', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
-        { type: 'suggestion', index: 3, label: '', text: '我决定先去井边看看。' },
+        { type: 'suggestion', index: 1, label: '照亮门外', text: '我把灯提高，照向门外。' },
+        { type: 'suggestion', index: 2, label: '建议 3', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
+        { type: 'suggestion', index: 3, label: '查看井台', text: '我决定先去井边看看。' },
         { type: 'done' },
     ]);
     await waitOnExecutionContext(context);
