@@ -2,7 +2,7 @@ import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability } from './ai';
 import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn,
-    storyDialogueSignature, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
+    storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
 import { openingCatalog, publicCharacter, resolveCharacter, storyCatalog, storyCover,
@@ -359,11 +359,11 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
 }
 
 type StorySuggestion = { label: string; text: string };
-const suggestionPromptVersion = 13;
+const suggestionPromptVersion = 17;
 const suggestionOutputFormat = '每行用反引号包住「【简短动作标签】一句可直接发送的建议」。标签以 2 到 6 个字为宜。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
-    '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句话。',
-    '变化语气和方向。有的缓和紧张，有的提高紧张感，有的出人意料，有的推进眼前情节。',
+    '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
+    '根据开场中对玩家的称呼、双方的处境和最近已发生的事，保持玩家身份。只写玩家这一侧，不代写对方的反应或决定。每条给出不同的实质推进方向，例如作出决定、取得线索、改变关系或采取下一步行动。避免原地等待、仅换措辞或重演已发生的事。',
     suggestionOutputFormat,
 ].join('\n');
 
@@ -392,15 +392,16 @@ async function suggestReplies(context: RouteContext) {
     const settings = await readStorySuggestionSettings(context.env.STORY_CATALOG ?? context.env.DB);
     const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, settings.version, playerName ?? '']);
     const row = await context.env.DB.prepare(`SELECT story.history_json, story.scene_json, story.character_id, story.release_id,
-            COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json
+            COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json, opening.raw AS opening_raw
         FROM liveavatar_story_turns story
+        LEFT JOIN liveavatar_story_transcript opening ON opening.session_id = story.id AND opening.sequence = 0
         LEFT JOIN aita_story_suggestions drafts ON drafts.session_id = story.id
             AND drafts.revision = COALESCE(NULLIF(story.action_set_id, ''), story.id)
             AND drafts.player_name = ?
         WHERE story.id = ? AND story.owner = ?`)
         .bind(suggestionCacheKey, session, owner)
         .first<{ history_json: string; scene_json: string | null; character_id: string;
-            release_id: string; revision: string; suggestions_json: string | null }>();
+            release_id: string; revision: string; opening_raw: string | null; suggestions_json: string | null }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
     if (!previous.length && row.suggestions_json) {
         const suggestions = JSON.parse(row.suggestions_json) as StorySuggestion[];
@@ -411,7 +412,27 @@ async function suggestReplies(context: RouteContext) {
     const character = await resolveCharacter(context.env, row.character_id, row.release_id);
     const card = character.card.data;
     const history = JSON.parse(row.history_json) as StoryMessage[];
-    const seen = new Set<string>();
+    // Use only the batch belonging to this account, session and committed turn.
+    const prior: string[] = previous.length && row.suggestions_json
+        ? (JSON.parse(row.suggestions_json) as StorySuggestion[]).map(item => item.text) : [];
+    const opening = withoutStoryOptions(row.opening_raw ?? history.find(m => m.role === 'assistant')?.content ?? '');
+    const playerProfile = storyLore(character.world, history, card).entries.flatMap(entry =>
+        [...(entry.content ?? '').matchAll(/【(?=[^】]*(?:主角|玩家))[^】]*】([^【]*)/gu)].map(m => m[1]!.trim().slice(0, 800))
+    ).filter(Boolean).slice(0, 2);
+    const identity = {
+        玩家在本故事中的身份: playerProfile,
+        玩家称呼: playerName ?? null, 对话角色: card.name,
+        身份依据: '玩家是开场中对话角色面对的人。示例中的玩家台词属于玩家，对话角色的台词不属于玩家。',
+        玩家示例台词: (card.mes_example ?? '').split(/\r?\n/u)
+            .filter(line => /^\s*\{\{user\}\}\s*[:：]/iu.test(line)).slice(0, 3)
+            .map(line => line.replace(/^\s*\{\{user\}\}\s*[:：]\s*/iu, '').slice(0, 240)),
+        本局所选开场: opening, 当前地点: row.scene_json ? JSON.parse(row.scene_json)[0] : null,
+    };
+    const [reference] = storyMessages({ ...card, system_prompt: '' }, character.world, history, '', true, playerName);
+    const background = reference?.content ?? '';
+    const recent = history.slice(-8).map(m => (m.role === 'user' ? '玩家' : card.name) + '：' + withoutStoryOptions(m.content).slice(0, 800)).join('\n').slice(-2600);
+    const normalize = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const seen = new Set<string>(prior.map(normalize));
     const cancel = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancel.signal, AbortSignal.timeout(65_000)]);
     const encoder = new TextEncoder();
@@ -429,7 +450,15 @@ async function suggestReplies(context: RouteContext) {
                     const configured = settings.prompt.replaceAll('{{suggestionNumber}}', String(missing));
                     const request = settings.prompt === defaultStorySuggestionPrompt ? configured
                         : `${configured}\n只给出 ${missing} 条建议。\n${suggestionOutputFormat}`;
-                    const messages = storyMessages(card, character.world, history, request, true, playerName, character.preset);
+                    const excluded = [...prior, ...drafts.map(d => d.text)];
+                    const prefix = [request, '以下是玩家身份、开场及最近对话资料。只按玩家任务作答，不代演对话角色。',
+                        JSON.stringify(identity), '避开以下同回合已展示的草稿：' + JSON.stringify(excluded),
+                        '【近期对话】', recent,
+                    ].join('\n');
+                    const messages: StoryMessage[] = [
+                        { role: 'system', content: prefix + '\n【角色与世界书资料】\n' + background.slice(0, Math.max(0, 7000 - prefix.length)) },
+                        { role: 'user', content: `替玩家本人回复${card.name}。玩家在本局的身份：${playerProfile.join(' ').slice(0, 220) || '开场中被对方称呼的人'}。只输出 ${missing} 行第一人称可直接发送的正文和标签。` },
+                    ];
                     let cursor = 0;
                     let rejectedFormat = 0;
                     let rejectedDraft = 0;
@@ -452,11 +481,11 @@ async function suggestReplies(context: RouteContext) {
                                 rejectedFormat++;
                                 continue;
                             }
-                            if (draft.length > 220 || seen.has(draft)) {
+                            if (draft.length > 220 || seen.has(normalize(draft))) {
                                 rejectedDraft++;
                                 continue;
                             }
-                            seen.add(draft);
+                            seen.add(normalize(draft));
                             const suggestion = { label: tagged?.[1]?.trim() || `建议 ${drafts.length + 1}`, text: draft };
                             drafts.push(suggestion);
                             emit(suggestionEvent(suggestion, drafts.length - 1));

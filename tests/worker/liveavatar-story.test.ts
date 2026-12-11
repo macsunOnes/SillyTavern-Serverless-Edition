@@ -271,11 +271,12 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
     const messages = run.mock.calls[0]?.[1].messages;
-    expect(messages.map((message: { role: string }) => message.role)).toEqual(['system', 'user', 'assistant', 'user']);
-    expect(messages[0].content).toContain(JSON.stringify({ player_name: '新竹' }));
-    expect(messages[2].content).toContain('进来吧');
-    expect(messages[3].content).toContain(retry === 'global prompt' ? '起草 4 条新线索' : '只给出 4 条剧情建议');
-    expect(messages[3].content).not.toContain('我先问候。');
+    expect(messages.map((m: { role: string }) => m.role)).toEqual(['system', 'user']);
+    expect(messages[0].content).toContain(retry === 'global prompt' ? '起草 4 条新线索' : '只给出 4 条剧情建议');
+    expect(messages[0].content).toContain('新竹');
+    expect(messages[0].content).toContain('进来吧');
+    expect(messages[0].content).not.toContain('我先问候。');
+    expect(messages[1].content).toContain('替玩家本人回复');
     delta('无法解析的说明。\n`【探听动静】我在门边停下，');
     delta('问她刚才听到了什么。`\n');
     expect(await reader.read()).toMatchObject({
@@ -289,14 +290,14 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
         upstream.enqueue(encoder.encode(ending));
         upstream.close();
         await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
-        expect(run.mock.calls[1]?.[1].messages.at(-1).content).toContain('只给出 3 条剧情建议');
+        expect(run.mock.calls[1]?.[1].messages[0].content).toContain('只给出 3 条剧情建议');
     }
     if (retry === 'short then interrupted') {
         delta('非标准输出，不加入本批。\n');
         upstream.enqueue(encoder.encode('data: {"error":"upstream failure"}\n\n'));
         upstream.close();
         await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
-        expect(run.mock.calls[2]?.[1].messages.at(-1).content).toContain('只给出 3 条剧情建议');
+        expect(run.mock.calls[2]?.[1].messages[0].content).toContain('只给出 3 条剧情建议');
     }
     delta(remaining);
     upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
@@ -314,6 +315,14 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     const { response: remembered } = await send('suggestions', { session, player_name: '新竹' });
     expect(await remembered.text()).toContain(tail);
     expect(run).toHaveBeenCalledTimes(modelCalls);
+    const refreshed = await send('suggestions', { session, player_name: '新竹', previous: ['刷新'] });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(modelCalls + 1));
+    expect(run.mock.calls.at(-1)?.[1].messages[0].content).toContain('我决定先去井边看看。');
+    delta('【甲】新行动一\n【乙】新行动二\n【丙】新行动三\n【丁】新行动四\n');
+    upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstream.close();
+    expect(await refreshed.response.text()).toContain('"done"');
+    await waitOnExecutionContext(refreshed.context);
     const { response: restored } = await send('resume', { session });
     expect(await restored.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
 });
