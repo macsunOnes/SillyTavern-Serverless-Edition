@@ -36,6 +36,8 @@
       "/user/files/*",
       "/scripts/extensions/third-party/*",
       "/v1/story/*",
+      "/aita",
+      "/aita/",
       "/aita/characters",
       "/aita/characters/",
       "/aita-characters.html"

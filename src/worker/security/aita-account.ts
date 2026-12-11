@@ -28,10 +28,7 @@ export async function requireAitaAccountToken(token: string | undefined, env: En
     if (!token) throw new HttpError(401, 'Sign in to aita');
     if (!env.AITA_ACCOUNTS) throw new HttpError(503, 'Aita account service is not configured');
 
-    // The account service stores the unpadded base64url SHA-256 digest of the session token.
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
-    const id = btoa(String.fromCharCode(...new Uint8Array(digest)))
-        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+    const id = await aitaSessionDigest(token);
     const row = await env.AITA_ACCOUNTS.prepare(`
         SELECT a.id, a.issuer,
             EXISTS(SELECT 1 FROM linked_identities WHERE account_id = a.id) AS linked,
@@ -49,4 +46,11 @@ export async function requireAitaAccountToken(token: string | undefined, env: En
         throw new HttpError(403, 'A registered aita account is required');
     }
     return row.id;
+}
+
+export async function aitaSessionDigest(token: string) {
+    // The account service stores the unpadded base64url SHA-256 digest of the session token.
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+    return btoa(String.fromCharCode(...new Uint8Array(digest)))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
 }

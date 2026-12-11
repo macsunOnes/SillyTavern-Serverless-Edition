@@ -1,5 +1,5 @@
 import { HttpError } from '../http';
-import { requireAitaAccountToken } from './aita-account';
+import { aitaSessionDigest, requireAitaAccountToken } from './aita-account';
 
 declare global {
     interface Env {
@@ -56,7 +56,8 @@ export function studioDataPath(path: string) {
 export async function studioResponse(request: Request, url: URL, env: Env): Promise<Response | undefined> {
     if (request.headers.get('host') !== url.host) throw new HttpError(404, 'Not found');
     if (request.method === 'GET') {
-        if (url.pathname === '/') return redirect('/aita/characters');
+        if (['/aita', '/aita/', '/aita/characters', '/aita/characters/'].includes(url.pathname)) return redirect('/');
+        if (url.pathname === '/' && !cookie(request, sessionName)) return redirect('/aita/auth/sign-in');
         if (url.pathname === '/aita/auth/sign-in') {
             return new Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>aita 角色工作台</title><h1>aita 角色工作台</h1><a href="/aita/auth/start">使用 aita Google 账号登录</a></html>', {
                 headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
@@ -96,12 +97,9 @@ export async function studioResponse(request: Request, url: URL, env: Env): Prom
             if (!session.access_token || !opaque.test(session.access_token)) throw new HttpError(401, '登录无效。');
             const adminRequest = new Request(url, { headers: { cookie: sessionName + '=' + session.access_token } });
             await requireStudioIdentity(adminRequest, env);
-            return redirect('/aita/characters', [
+            return redirect('/', [
                 setCookie(pendingName, '', 0), setCookie(sessionName, session.access_token, 86400),
             ]);
-        }
-        if (url.pathname === '/aita/characters' || url.pathname === '/aita/characters/') {
-            if (!cookie(request, sessionName)) return redirect('/aita/auth/sign-in');
         }
         if (
             /^\/(?:css|scripts)\/aita-(?:tavernforge(?:[\w-]*)|regex-preview)\.(?:css|js)$/u.test(url.pathname) ||
@@ -113,7 +111,11 @@ export async function studioResponse(request: Request, url: URL, env: Env): Prom
         throw new HttpError(403, '请求来源无效。');
     }
     if (request.method === 'POST' && url.pathname === '/aita/auth/sign-out') {
-        return redirect('/aita/auth/sign-in', [setCookie(sessionName, '', 0)]);
+        const token = cookie(request, sessionName);
+        if (token && opaque.test(token) && env.AITA_ACCOUNTS) {
+            await env.AITA_ACCOUNTS.prepare('DELETE FROM sessions WHERE id = ?').bind(await aitaSessionDigest(token)).run();
+        }
+        return redirect('/aita/auth/sign-in', [setCookie(sessionName, '', 0), setCookie(pendingName, '', 0)]);
     }
     return undefined;
 }

@@ -1,6 +1,6 @@
 # TavernForge 角色工作台
 
-角色工作台使用 `studio.aita.life/aita/characters` 作为角色编辑首页。工作台和 `story.aita.life` 共用一个 Worker。工作台通过 aita 的 Google 登录创建浏览器会话，服务端在每次管理请求中核验已验证的 Google 身份。ST 网页与 App 剧情 API 继续使用 `story.aita.life`。顶栏「系统提示词」在当前页面打开，集中管理模型、采样、Persona 和行动建议。选中角色后，在「角色配置」页签管理音色和试听、ST 正则规则、对话预设与发布历史。旧高级配置地址跳转至角色工作台。现有角色目录、App API、管理员权限及数据库绑定继续沿用。
+角色工作台使用 `studio.aita.life` 作为角色编辑首页。工作台和 `story.aita.life` 共用一个 Worker。工作台通过 aita 的 Google 登录创建浏览器会话，服务端在每次管理请求中核验已验证的 Google 身份。ST 网页与 App 剧情 API 继续使用 `story.aita.life`。顶栏「系统提示词」在当前页面打开，集中管理模型、采样、Persona 和行动建议。选中角色后，在「角色配置」页签管理音色和试听、ST 正则规则、对话预设与发布历史。旧高级配置地址跳转至角色工作台。现有角色目录、App API、管理员权限及数据库绑定继续沿用。
 
 | 工作台操作 | 服务端 |
 | --- | --- |
