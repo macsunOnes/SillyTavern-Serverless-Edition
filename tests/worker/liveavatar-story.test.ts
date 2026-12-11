@@ -6,6 +6,8 @@ import historySchema from '../../migrations/0003_liveavatar_story_history.sql?ra
 import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
 import { serveAitaStory } from '../../src/worker/aita-story';
+import { resolveCharacter } from '../../src/worker/routes/story-characters';
+import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
@@ -78,6 +80,18 @@ beforeAll(async () => {
         [{ keys: ['赵乾'], content: '赵乾的修为是炼气圆满。' }]);
     await env.DB.prepare(`INSERT INTO ai_capability_profiles
         (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
+});
+
+it('keeps existing QA stories on their pinned card while opening new stories with the published card', async () => {
+    const world = { entries: [{ keys: ['井边'], content: '旧故事的世界书。' }] };
+    const data = { name: '苏清漪', first_mes: opening, character_book: world };
+    await putState(env, 'character', '苏清漪.png', { data });
+    const bindings = { ...env, STORY_CATALOG: env.DB };
+    expect((await resolveCharacter(bindings, 'suqingyi')).release).toBe('suqingyi-new');
+    expect(await resolveCharacter(bindings, 'suqingyi', 'suqingyi-v1')).toMatchObject({
+        release: 'suqingyi-v1', card: { data }, world,
+    });
+    await expect(resolveCharacter(bindings, 'suwantang', 'suqingyi-v1')).rejects.toMatchObject({ status: 404 });
 });
 
 it('applies the current player name to each new turn while preserving the saved opening and submitted text', async () => {

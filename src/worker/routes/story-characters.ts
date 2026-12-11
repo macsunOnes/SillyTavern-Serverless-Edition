@@ -1,6 +1,7 @@
 import { HttpError } from '../http';
 import { parseTurn, type StoryCard } from './story-format';
-import type { StoryWorld } from './story-lore';
+import type { StoryWorld, StoryEntry } from './story-lore';
+import { getState, listState } from '../storage/state';
 import type { StoryPreset } from './story-preset';
 
 export interface StoryContent {
@@ -28,19 +29,52 @@ function publishedCharacter(row: StoryReleaseRow): StoryCharacter {
     return { ...JSON.parse(row.content_json) as StoryContent, id: row.character_id, release: row.release_id };
 }
 
+declare global {
+    interface Env {
+        STORY_CATALOG?: D1Database;
+    }
+}
+
+const priorReleases = [
+    { id: 'suqingyi', release: 'suqingyi-v1', file: '苏清漪.png', subtitle: '太玄宗 · 外门大师姐', scenePolicy: 'required', optionLength: 64 },
+    { id: 'suwantang', release: 'suwantang-v1', file: '苏晚棠.png', subtitle: '晏宫 · 宫廷故事', scenePolicy: 'inherit', optionLength: 14 },
+] as const;
+
+async function priorStoryCharacter(env: Env, id: unknown, release?: string): Promise<StoryCharacter | undefined> {
+    const prior = priorReleases.find(item => item.id === id && item.release === release);
+    if (!prior) return undefined;
+    const card = (await getState<{ data: StoryCard }>(env, 'character', prior.file))?.value;
+    if (!card?.data.first_mes || !card.data.name) return undefined;
+
+    let entries = card.data.character_book?.entries;
+    const name = card.data.extensions?.world;
+    if (!entries?.length && name) {
+        type WorldBook = { name?: string; entries?: Record<string, StoryEntry> };
+        const world = await getState<WorldBook>(env, 'world', name)
+            ?? (await listState<WorldBook>(env, 'world')).find(item => item.value.name === name);
+        entries = Object.values(world?.value.entries ?? {});
+    }
+    return { ...prior, card, world: { entries: entries ?? [] } };
+}
+
 export async function resolveCharacter(env: Env, id?: unknown, release?: string): Promise<StoryCharacter> {
+    const catalog = env.STORY_CATALOG ?? env.DB;
     let row: StoryReleaseRow | null;
     if (id === undefined && release === undefined) {
-        row = await env.DB.prepare(directorySql + ' ORDER BY r.character_id LIMIT 1').first<StoryReleaseRow>();
+        row = await catalog.prepare(directorySql + ' ORDER BY r.character_id LIMIT 1').first<StoryReleaseRow>();
     } else {
         if (typeof id !== 'string') throw new HttpError(404, '未找到这个角色版本。');
         row = release
-            ? await env.DB.prepare(`SELECT character_id, release_id, content_json FROM aita_character_releases
+            ? await catalog.prepare(`SELECT character_id, release_id, content_json FROM aita_character_releases
                 WHERE character_id = ? AND release_id = ?`).bind(id, release).first<StoryReleaseRow>()
-            : await env.DB.prepare(directorySql + ' WHERE r.character_id = ?').bind(id).first<StoryReleaseRow>();
+            : await catalog.prepare(directorySql + ' WHERE r.character_id = ?').bind(id).first<StoryReleaseRow>();
     }
-    if (!row) throw new HttpError(404, '未找到这个角色版本。');
-    return publishedCharacter(row);
+    if (row) return publishedCharacter(row);
+    if (env.STORY_CATALOG) {
+        const prior = await priorStoryCharacter(env, id, release);
+        if (prior) return prior;
+    }
+    throw new HttpError(404, '未找到这个角色版本。');
 }
 
 export function openingCatalog(card: StoryCard, character: Pick<StoryCharacter, 'scenePolicy'>) {
@@ -57,7 +91,7 @@ export function publicCharacter(card: StoryCard, character: StoryCharacter) {
 }
 
 export async function storyCatalog(env: Env) {
-    const { results } = await env.DB.prepare(directorySql + ' ORDER BY r.character_id').all<StoryReleaseRow>();
+    const { results } = await (env.STORY_CATALOG ?? env.DB).prepare(directorySql + ' ORDER BY r.character_id').all<StoryReleaseRow>();
     return results.map(row => {
         const character = publishedCharacter(row);
         return publicCharacter(character.card.data, character);

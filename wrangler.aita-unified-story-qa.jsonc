@@ -1,0 +1,38 @@
+{
+  "compatibility_date": "2026-08-22",
+  "preview_urls": false,
+  "keep_vars": true,
+  "name": "aita-unified-story-voice-qa",
+  "main": "./src/worker/aita-story.ts",
+  "workers_dev": false,
+  "vars": {
+    "AI_GATEWAY_ID": "sillytavern-private"
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "aita-story-clean-qa",
+      "database_id": "ba70bda5-4109-4778-a1ac-62cb7c378c6e"
+    },
+    {
+      "binding": "STORY_CATALOG",
+      "database_name": "aita-character-phase1-qa",
+      "database_id": "e22b8c54-8464-46ae-a34a-a1f0e9cc6fb0"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "CACHE",
+      "id": "4cbede80c2114c96bf1b230ed1be00e2"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "aita-character-phase1-qa"
+    }
+  ]
+}
