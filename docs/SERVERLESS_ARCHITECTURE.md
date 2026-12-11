@@ -1,5 +1,7 @@
 # Single-Worker architecture
 
+This page describes the upstream shared ST workspace. For the aita production domains, published character catalog, account-scoped stories, and account service, see [aita production architecture](aita-character-workbench/story-production-entry.md).
+
 ## Request path
 
 `sillytavern.zuens2020.work` is covered by Cloudflare Access. After Access allows the request, one Worker validates the request boundary and Access JWT. API and dynamic content paths enter the native router; ordinary GET and HEAD misses fall through to the `ASSETS` binding.
