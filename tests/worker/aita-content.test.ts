@@ -27,12 +27,36 @@ function send(path: string, body: object, method = 'POST', bindings: Env = actor
     }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext());
 }
 
+function createStoryTestAccounts() {
+    return env.DB.batch([
+        env.DB.prepare('CREATE TABLE accounts (id TEXT PRIMARY KEY, issuer TEXT NOT NULL)'),
+        env.DB.prepare('CREATE TABLE sessions (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL)'),
+        env.DB.prepare('CREATE TABLE linked_identities (account_id TEXT NOT NULL)'),
+        env.DB.prepare('CREATE TABLE contacts (account_id TEXT NOT NULL, channel TEXT NOT NULL)'),
+    ]);
+}
+
+async function storyTestAccount() {
+    const id = crypto.randomUUID();
+    const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+    const digestBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+    const digest = btoa(String.fromCharCode(...new Uint8Array(digestBytes)))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+    await env.DB.batch([
+        env.DB.prepare('INSERT INTO accounts VALUES (?, ?)').bind(id, 'https://accounts.google.com'),
+        env.DB.prepare('INSERT INTO sessions VALUES (?, ?, ?)').bind(digest, id, Math.floor(Date.now() / 1000) + 60),
+    ]);
+    return token;
+}
+
 beforeAll(async () => {
     await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema],
         ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema],
         ['0006_aita_character_publication.sql', publication], ['0009_aita_story_branches.sql', branchSchema],
         ['0010_aita_studio_draft_stories.sql', draftStories], ['0012_aita_story_achievements.sql', achievementSchema]]
         .map(([name, text]) => ({ name: name!, queries: text!.split(';').map(sql => sql.trim()).filter(Boolean) })));
+    await createStoryTestAccounts();
 });
 
 it('keeps invalid openings out of the directory and reports both missing fields', async () => {
@@ -181,10 +205,18 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
     const call = (path: string, init?: RequestInit) => worker.fetch(
         new Request(root + path, init) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext(),
     );
+    const account = await storyTestAccount();
+    function app(path: string, init?: RequestInit) {
+        const headers = new Headers(init?.headers);
+        headers.set('Host', new URL(root).host);
+        headers.set('Authorization', 'Bearer ' + account);
+        return worker.fetch(new Request(root + '/v1' + path, { ...init, headers }) as Parameters<typeof worker.fetch>[0],
+            { ...actor, AITA_ACCOUNTS: env.DB, AITA_STORY_ORIGIN: root }, createExecutionContext());
+    }
     const openingAt = (name: string) => opening.replace('院子', name);
     const names = ['御书房', '汴州灾民营'];
     const assets: { id: string; kind: string; name: string }[] = [];
-    for (const [index, kind] of ['opening_video', 'opening_video', 'scene_idle', 'scene_idle'].entries()) {
+    for (const [index, kind] of ['opening_video', 'opening_video', 'scene_idle', 'scene_idle', 'scene_idle'].entries()) {
         const bytes = fixtureVideo(index);
         const reply = await call('/api/aita-content/media/' + kind, {
             method: 'POST', body: bytes, headers: { 'x-aita-media-name': 'isolated-' + index + '.webm' },
@@ -194,11 +226,15 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
     }
     const media = {
         assets,
-        openings: { '0': { asset: assets[0]!.id, autoplay: false }, '1': { asset: assets[1]!.id, autoplay: true } },
+        openings: {
+            '0': { asset: assets[0]!.id, autoplay: false, idle_asset: assets[3]!.id },
+            '1': { asset: assets[1]!.id, autoplay: true },
+            '2': { idle_asset: assets[4]!.id },
+        },
         scenes: { [names[0]!]: assets[2]!.id, [names[1]!]: assets[3]!.id },
     };
     const card = { ...draft.card, data: { ...draft.card.data, first_mes: openingAt(names[0]!),
-        alternate_greetings: [openingAt(names[1]!)], extensions: { aita_media: media } } };
+        alternate_greetings: [openingAt(names[1]!), openingAt(names[0]!)], extensions: { aita_media: media } } };
     const { assets: library } = await (await call('/api/aita-content/media/scene_idle')).json<{ assets: unknown[] }>();
     expect(library).toEqual(expect.arrayContaining(assets.slice(2)));
     const slice = await call('/api/aita-content/media/scene_idle/' + assets[3]!.id, { headers: { Range: 'bytes=-1' } });
@@ -212,20 +248,45 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
     const { release_id } = await publish.json<{ release_id: string }>();
     const sceneVideos = Object.fromEntries(names.map((name, index) =>
         [name, '/story/scene-video/opening-media/' + release_id + '/' + assets[index + 2]!.id]));
-    for (const [index, name] of names.entries()) {
-        const video = { path: '/story/opening-video/opening-media/' + release_id + '/' + index, autoplay: index === 1 };
+    const cases = [
+        { index: 0, name: names[0]!, idle: assets[3]!.id },
+        { index: 1, name: names[1]! },
+        { index: 2, name: names[0]!, idle: assets[4]!.id },
+    ];
+    for (const { index, name, idle } of cases) {
+        const video = index === 2 ? undefined : {
+            path: '/story/opening-video/opening-media/' + release_id + '/' + index, autoplay: index === 1,
+        };
+        const idlePath = idle && '/story/scene-video/opening-media/' + release_id + '/' + idle;
+        const storyScenes = idlePath ? { ...sceneVideos, [name]: idlePath } : sceneVideos;
         const body = { character_id: 'opening-media', opening_id: String(index) };
-        const start = await call('/api/liveavatar/story/start', { method: 'POST', body: JSON.stringify(body) });
+        const start = await app('/story/start', { method: 'POST', body: JSON.stringify(body) });
         expect(start.status).toBe(200);
-        const opened = await start.json<{ session: string }>();
-        expect(opened).toMatchObject({ character: { scene_videos: sceneVideos }, turn: { scene: [name, '夜', '安静'], opening_video: video } });
-        const resumed = await call('/api/liveavatar/story/resume', { method: 'POST', body: JSON.stringify({ session: opened.session }) });
-        expect(await resumed.json()).toMatchObject({ history: [{ turn: { opening_video: video } }] });
-        const sync = await call('/api/liveavatar/story/resume', {
-            method: 'POST', body: JSON.stringify({ session: opened.session, sync: true }),
-        });
-        expect(await sync.json()).toMatchObject({ story_media: { opening_video: video, scene_videos: sceneVideos } });
+        const opened = await start.json<{ session: string; turn: { opening_video?: unknown } }>();
+        expect(opened).toMatchObject({ character: { scene_videos: sceneVideos },
+            turn: { scene: [name, '夜', '安静'] }, story_media: { scene_videos: storyScenes } });
+        expect(opened.turn.opening_video).toEqual(video);
+        for (const sync of [false, true]) {
+            const resumed = await app('/story/resume', {
+                method: 'POST', body: JSON.stringify({ session: opened.session, sync }),
+            });
+            const restored = await resumed.json<{ story_media: { opening_video?: unknown } }>();
+            expect(restored).toMatchObject({ story_media: { scene_videos: storyScenes } });
+            expect(restored.story_media.opening_video).toEqual(video);
+        }
+        if (idlePath) {
+            const ranged = await app(idlePath, { headers: { Range: 'bytes=-1' } });
+            expect(ranged.status).toBe(206);
+            const fork = await app('/story/fork', {
+                method: 'POST', body: JSON.stringify({ session: opened.session, sequence: 0 }),
+            });
+            expect(fork.status).toBe(201);
+            const { session } = await fork.json<{ session: string }>();
+            const branched = await app('/story/resume', { method: 'POST', body: JSON.stringify({ session, sync: true }) });
+            expect(await branched.json()).toMatchObject({ story_media: { scene_videos: storyScenes } });
+        }
     }
+    expect((await app('/story/opening-video/opening-media/' + release_id + '/2')).status).toBe(404);
     expect((await send('/opening-media/draft', { revision: 1, active_release: release_id }, 'DELETE')).status).toBe(200);
 });
 
@@ -407,27 +468,10 @@ it('commits and inherits story unlocks and grants a versioned achievement once p
     expect((await send('/' + character_id + '/draft', configured, 'PUT')).status).toBe(200);
     expect((await send('/' + character_id + '/publish', { revision: 1, active_release: null })).status).toBe(200);
     await env.DB.batch([
-        env.DB.prepare('CREATE TABLE accounts (id TEXT PRIMARY KEY, issuer TEXT NOT NULL)'),
-        env.DB.prepare('CREATE TABLE sessions (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL)'),
-        env.DB.prepare('CREATE TABLE linked_identities (account_id TEXT NOT NULL)'),
-        env.DB.prepare('CREATE TABLE contacts (account_id TEXT NOT NULL, channel TEXT NOT NULL)'),
         env.DB.prepare(`INSERT OR REPLACE INTO ai_capability_profiles
             (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`),
     ]);
-    async function account() {
-        const id = crypto.randomUUID();
-        const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
-            .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
-        const digestBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
-        const digest = btoa(String.fromCharCode(...new Uint8Array(digestBytes)))
-            .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
-        await env.DB.batch([
-            env.DB.prepare('INSERT INTO accounts VALUES (?, ?)').bind(id, 'https://accounts.google.com'),
-            env.DB.prepare('INSERT INTO sessions VALUES (?, ?, ?)').bind(digest, id, Math.floor(Date.now() / 1000) + 60),
-        ]);
-        return token;
-    }
-    const [owner, other] = await Promise.all([account(), account()]);
+    const [owner, other] = await Promise.all([storyTestAccount(), storyTestAccount()]);
     let modelReply = '';
     const run = vi.fn(async () => new Response(
         `data: ${JSON.stringify({ choices: [{ delta: { content: modelReply } }] })}\n\ndata: [DONE]\n\n`,

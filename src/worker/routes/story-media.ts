@@ -13,14 +13,15 @@ export interface StoryMediaAsset {
     name: string;
 }
 
-export interface StoryOpeningVideo {
-    asset: string;
-    autoplay: boolean;
+export interface StoryOpeningMedia {
+    asset?: string;
+    autoplay?: boolean;
+    idle_asset?: string;
 }
 
 export interface StoryMedia {
     assets: StoryMediaAsset[];
-    openings: Record<string, StoryOpeningVideo>;
+    openings: Record<string, StoryOpeningMedia>;
     scenes?: Record<string, string>;
     nodes?: StoryNode[];
     achievements?: StoryAchievement[];
@@ -63,17 +64,27 @@ export function parseStoryMedia(value: unknown, openingCount: number): StoryMedi
     });
     const keys = new Set(assets.map(asset => assetKey(asset.kind, asset.id)));
     if (keys.size !== assets.length) throw new HttpError(422, '同一类型的素材不能重复登记。');
-    const openings: Record<string, StoryOpeningVideo> = {};
+    const openings: Record<string, StoryOpeningMedia> = {};
     for (const [index, raw] of Object.entries(record(input.openings ?? {}))) {
         if (!/^(0|[1-9]\d*)$/u.test(index) || Number(index) >= openingCount) {
             throw new HttpError(422, '开场视频引用了不存在的开场。');
         }
         const item = record(raw);
-        const asset = mediaId(item.asset);
-        if (!keys.has(assetKey('opening_video', asset)) || typeof item.autoplay !== 'boolean') {
-            throw new HttpError(422, '请为开场选择已登记的视频及播放方式。');
+        const opening: StoryOpeningMedia = {};
+        if (item.asset !== undefined || item.autoplay !== undefined) {
+            const asset = mediaId(item.asset);
+            if (!keys.has(assetKey('opening_video', asset)) || typeof item.autoplay !== 'boolean') {
+                throw new HttpError(422, '请为开场选择已登记的视频及播放方式。');
+            }
+            opening.asset = asset;
+            opening.autoplay = item.autoplay;
         }
-        openings[index] = { asset, autoplay: item.autoplay };
+        if (item.idle_asset !== undefined) {
+            const idle = mediaId(item.idle_asset);
+            if (!keys.has(assetKey('scene_idle', idle))) throw new HttpError(422, '请为开场选择已登记的待机视频。');
+            opening.idle_asset = idle;
+        }
+        if (opening.asset || opening.idle_asset) openings[index] = opening;
     }
     const scenes = Object.fromEntries(Object.entries(record(input.scenes ?? {})).map(([name, raw]) => {
         if (!name.trim() || name.length > 80 || name !== name.trim()) throw new HttpError(422, '待机场景名称无效。');
