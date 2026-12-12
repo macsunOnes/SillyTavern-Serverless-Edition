@@ -1,4 +1,4 @@
-globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry, applyPlaytestRegex }) {
+globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry, applyPlaytestRegex, findSharedWorldBook }) {
     const root = '/api/aita-content';
 
     async function request(path, body, method = body === undefined ? 'GET' : 'POST', headers = {}) {
@@ -183,7 +183,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 })),
             ]);
             for (const character of characters) {
-                const world = lorebooks.find(book => book._stFileId === character.data.extensions?.world);
+                const world = findSharedWorldBook(character.data.extensions?.world, lorebooks);
                 if (world) character._linkedLoreIds = [world._id];
                 else character.data.character_book = structuredClone(character._aita.draft.world);
             }
