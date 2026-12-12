@@ -123,7 +123,8 @@ export class StorySpeech {
     }>();
     private finalGroups: StoryBlock[][] = [];
 
-    constructor(private readonly env: Env, private readonly emit: VoiceEvent, private readonly voice?: string) {}
+    constructor(private readonly env: Env, private readonly emit: VoiceEvent, private readonly voice?: string,
+        private readonly archiveEnabled = false) {}
 
     feed(blocks: StoryBlock[], final = false): void {
         const groups: StoryBlock[][] = [];
@@ -151,7 +152,7 @@ export class StorySpeech {
                 if (this.cancelSignal.signal.aborted) return;
                 try {
                     const chunks: Uint8Array<ArrayBuffer>[] = [];
-                    const capture = this.env.AITA_STORY_VOICE ? (chunk: Uint8Array<ArrayBuffer>) => chunks.push(chunk) : undefined;
+                    const capture = this.archiveEnabled ? (chunk: Uint8Array<ArrayBuffer>) => chunks.push(chunk) : undefined;
                     await synthesize(this.env, text, emit, this.cancelSignal.signal, this.voice, capture);
                     if (!this.cancelSignal.signal.aborted && chunks.length) this.completed.set(segment, { text, chunks });
                     emit({ type: 'voice.end' });

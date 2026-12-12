@@ -604,9 +604,9 @@ it('forks Su Qingyi from a committed turn and restores independently continued s
         { headers: { 'Content-Type': 'text/event-stream' } },
     ));
     const voiceEnv = { ...env, AITA_STORY_VOICE: env.BUCKET };
-    async function call(path: string, payload: object | null, owner = 'studio-test-owner') {
+    async function call(path: string, payload: object | null, owner = 'studio-test-owner', range?: string) {
         const url = new URL('https://studio.aita.test/v1/story/' + path);
-        const request = new Request(url, { method: payload ? 'POST' : 'GET', headers: { 'content-type': 'application/json' },
+        const request = new Request(url, { method: payload ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...(range && { range }) },
             body: payload ? JSON.stringify(payload) : null });
         const task = createExecutionContext();
         let response: Response;
@@ -641,7 +641,9 @@ it('forks Su Qingyi from a committed turn and restores independently continued s
     expect(manifest.segments).toEqual([{ sequence: 1, segment: 0, audio_id: expect.any(String), blocks }]);
     const audioPath = 'voice/' + fork.session + '/' + manifest.segments[0].audio_id;
     expect(await call(audioPath, null)).toEqual({ status: 200, data: 'audio-fixture' });
-    expect((await call(audioPath, null, 'other-owner')).status).toBe(404);
+    expect(await call(audioPath, null, undefined, 'bytes=0-4')).toEqual({ status: 206, data: 'audio' });
+    expect((await call(audioPath, null, undefined, 'bytes=90-')).status).toBe(416);
+    expect((await call(audioPath, null, 'other-owner', 'bytes=0-4')).status).toBe(404);
     expect((await call('voice/manifest', { session: fork.session }, 'other-owner')).status).toBe(404);
 
     expect((await call('say', { session: fork.session, text: '分支留下请师姐教剑。' })).data).toContain('"type":"final"');

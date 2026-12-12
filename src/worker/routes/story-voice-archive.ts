@@ -63,11 +63,32 @@ async function audio(context: RouteContext) {
     const row = await env.DB.prepare(`SELECT 1 ${ownedVoice} AND voice.audio_id = ? LIMIT 1`)
         .bind(params.session, context.identity.diagnosticId, params.audio).first();
     if (!row) throw new HttpError(404, '没有找到这段语音。');
-    const object = await bucket.get(prefix + params.audio);
+    const key = prefix + params.audio;
+    const headers = new Headers({
+        'content-type': 'audio/mpeg', 'cache-control': 'private, no-store', 'accept-ranges': 'bytes',
+    });
+    const requestedRange = context.request.headers.get('range');
+    if (requestedRange) {
+        const metadata = await bucket.head(key);
+        if (!metadata) throw new HttpError(404, '没有找到这段语音。');
+        const match = /^bytes=(\d*)-(\d*)$/u.exec(requestedRange);
+        const start = match?.[1] ? Number(match[1]) : Math.max(0, metadata.size - Number(match?.[2]));
+        const end = match?.[1] && match[2] ? Math.min(metadata.size - 1, Number(match[2])) : metadata.size - 1;
+        if (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+            headers.set('content-range', `bytes */${metadata.size}`);
+            return new Response(null, { status: 416, headers });
+        }
+        const length = end - start + 1;
+        const object = await bucket.get(key, { range: { offset: start, length } });
+        if (!object) throw new HttpError(404, '没有找到这段语音。');
+        headers.set('content-length', String(length));
+        headers.set('content-range', `bytes ${start}-${end}/${metadata.size}`);
+        return new Response(object.body, { status: 206, headers });
+    }
+    const object = await bucket.get(key);
     if (!object) throw new HttpError(404, '没有找到这段语音。');
-    return new Response(object.body, { headers: {
-        'content-type': 'audio/mpeg', 'cache-control': 'private, no-store', 'content-length': String(object.size),
-    } });
+    headers.set('content-length', String(object.size));
+    return new Response(object.body, { headers });
 }
 
 export function registerStoryVoiceArchive(router: Router, path: string) {

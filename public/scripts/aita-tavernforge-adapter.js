@@ -282,6 +282,9 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
         forkPublishedStory(session, sequence, playerName) {
             return request('/v1/story/fork', { session, sequence, player_name: playerName });
         },
+        publishedVoiceManifest(session) {
+            return request('/v1/story/voice/manifest', { session });
+        },
         resumePublishedStory(char, session) {
             return request('/v1/story/resume', { character_id: char._id, session });
         },

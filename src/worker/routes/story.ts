@@ -385,7 +385,9 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         if (voice) emit({ type: 'voice.reset' });
                         emit({ type: 'preview', blocks: [], retry: true });
                     }
-                    speech = voice ? new StorySpeech(context.env, emit, story.character.voice) : undefined;
+                    const archiveEnabled = Boolean(context.env.AITA_STORY_VOICE)
+                        && context.url.pathname.startsWith('/v1/story/');
+                    speech = voice ? new StorySpeech(context.env, emit, story.character.voice, archiveEnabled) : undefined;
                     const thisSpeech = speech;
                     signal.addEventListener('abort', () => thisSpeech?.cancel(), { once: true });
                     let previous = '';
