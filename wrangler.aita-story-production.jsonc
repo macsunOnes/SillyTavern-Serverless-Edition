@@ -88,6 +88,10 @@
     {
       "binding": "AITA_CONTENT_MEDIA",
       "bucket_name": "aita-character-phase1-qa"
+    },
+    {
+      "binding": "AITA_STORY_VOICE",
+      "bucket_name": "aita-story-voice-private"
     }
   ],
   "vectorize": [

@@ -14,6 +14,8 @@ import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/s
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
 import { boundStoryPersona, registerStoryRoutes, renderPersonaPrompt } from '../../src/worker/routes/story';
 import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
+import voiceSchema from '../../migrations/0011_aita_story_voice.sql?raw';
+import { archiveStoryVoice } from '../../src/worker/routes/story-voice-archive';
 import branchSchema from '../../migrations/0009_aita_story_branches.sql?raw';
 import suggestionSchema from '../../migrations/0007_aita_story_suggestions.sql?raw';
 import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
@@ -77,7 +79,7 @@ it('uses the stored status only when continuing a story without a valid update',
 });
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema], ['0008_aita_story_st_chat.sql', linkSchema], ['0009_aita_story_branches.sql', branchSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema], ['0008_aita_story_st_chat.sql', linkSchema], ['0009_aita_story_branches.sql', branchSchema], ['0011_aita_story_voice.sql', voiceSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await publishFixture('suqingyi', { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。' },
@@ -601,14 +603,15 @@ it('forks Su Qingyi from a committed turn and restores independently continued s
         `data: ${JSON.stringify({ choices: [{ delta: { content: reply.replace('赵乾炼气圆满。', '师弟，这是第 ' + ++n + ' 条续写。') } }] })}\n\ndata: [DONE]\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } },
     ));
-    async function call(path: string, payload: object, owner = 'studio-test-owner') {
+    const voiceEnv = { ...env, AITA_STORY_VOICE: env.BUCKET };
+    async function call(path: string, payload: object | null, owner = 'studio-test-owner', range?: string) {
         const url = new URL('https://studio.aita.test/v1/story/' + path);
-        const request = new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload) });
+        const request = new Request(url, { method: payload ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...(range && { range }) },
+            body: payload ? JSON.stringify(payload) : null });
         const task = createExecutionContext();
         let response: Response;
         try {
-            response = (await router.dispatch({ url, request, env: { ...env, AI: { run } as unknown as Ai },
+            response = (await router.dispatch({ url, request, env: { ...voiceEnv, AI: { run } as unknown as Ai },
                 execution: task, identity: { subject: owner, diagnosticId: owner, expiresAt: 0 } }))!;
         } catch (error) {
             if (!(error instanceof HttpError)) throw error;
@@ -629,6 +632,20 @@ it('forks Su Qingyi from a committed turn and restores independently continued s
     const fork = JSON.parse(created.data);
     expect(fork).toMatchObject({ main_chat: original.session, fork_sequence: 1 });
     expect(fork.session).not.toBe(original.session);
+
+    expect(JSON.parse((await call('voice/manifest', { session: fork.session })).data)).toEqual({ segments: [] });
+    const blocks = [{ speaker: '苏清漪', text: '历史语音' }];
+    await archiveStoryVoice(voiceEnv, original.session, 1, 0, blocks, [new TextEncoder().encode('audio-fixture')]);
+    await archiveStoryVoice(voiceEnv, original.session, 1, 0, blocks, [new TextEncoder().encode('different')]);
+    const manifest = JSON.parse((await call('voice/manifest', { session: fork.session })).data);
+    expect(manifest.segments).toEqual([{ sequence: 1, segment: 0, audio_id: expect.any(String), blocks }]);
+    const audioPath = 'voice/' + fork.session + '/' + manifest.segments[0].audio_id;
+    expect(await call(audioPath, null)).toEqual({ status: 200, data: 'audio-fixture' });
+    expect(await call(audioPath, null, undefined, 'bytes=0-4')).toEqual({ status: 206, data: 'audio' });
+    expect((await call(audioPath, null, undefined, 'bytes=90-')).status).toBe(416);
+    expect((await call(audioPath, null, 'other-owner', 'bytes=0-4')).status).toBe(404);
+    expect((await call('voice/manifest', { session: fork.session }, 'other-owner')).status).toBe(404);
+
     expect((await call('say', { session: fork.session, text: '分支留下请师姐教剑。' })).data).toContain('"type":"final"');
     expect((await call('say', { session: original.session, text: '主线继续查记录。' })).data).toContain('"type":"final"');
 

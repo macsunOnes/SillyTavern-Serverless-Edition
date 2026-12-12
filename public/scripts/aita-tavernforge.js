@@ -1091,7 +1091,7 @@ function storyPreviewBlocks(turn, avatar, characterName) {
 }
 
 function renderVoiceSegments(segments, avatar, characterName) {
-    return segments.map(({ blocks, url }) => {
+    return segments.map(({ blocks, url, archived }) => {
         const transcript = storyPreviewBlocks({ blocks }, avatar, characterName);
         if (!url) return transcript + '<p class="story-preview-narration">这段语音未生成</p>';
         return `<div class="story-voice-segment">
@@ -1102,7 +1102,7 @@ function renderVoiceSegments(segments, avatar, characterName) {
                 </button>
                 <button type="button" class="story-voice-transcribe" aria-expanded="false">转文字</button>
             </div>
-            <audio preload="metadata" src="${url}"></audio>
+            <audio preload="${archived ? 'none' : 'metadata'}" src="${escapeHtml(url)}"></audio>
             <div class="story-voice-transcript" hidden>${transcript}</div>
         </div>`;
     }).join('');
@@ -1139,6 +1139,51 @@ function bindPlaytestVoice(scope, aside = scope) {
             transcribe.textContent = transcript.hidden ? '转文字' : '收起文字';
         };
     }
+}
+
+function restorePublishedVoice(aside, session, nodes, avatar, characterName) {
+    const messages = aside.querySelector('.story-preview-messages');
+    if (!messages) return;
+    const rows = new Map([...messages.querySelectorAll('[data-archived-voice]')]
+        .map(row => [row.dataset.archivedVoice, row]));
+    if (!rows.size) return;
+
+    async function refresh() {
+        if (!messages.isConnected) return;
+        try {
+            const { segments } = await ApiService.publishedVoiceManifest(session);
+            if (!messages.isConnected) return;
+            const byTurn = new Map();
+            for (const segment of segments) {
+                if (!byTurn.has(segment.sequence)) byTurn.set(segment.sequence, []);
+                byTurn.get(segment.sequence).push(segment);
+            }
+            for (const node of nodes) {
+                const row = rows.get(String(node.storySequence));
+                const archived = byTurn.get(node.storySequence);
+                if (!row || !archived?.length || playtestAudio.has(node.id)) continue;
+                const signature = archived.map(segment => segment.audio_id).join(',');
+                if (row.dataset.voiceSignature === signature) continue;
+                const playing = [...row.querySelectorAll('audio')].some(audio => !audio.paused);
+                if (playing) continue;
+                row.dataset.voiceSignature = signature;
+                const voice = archived.map(segment => ({
+                    blocks: segment.blocks,
+                    archived: true,
+                    url: '/v1/story/voice/' + encodeURIComponent(session) + '/' + encodeURIComponent(segment.audio_id),
+                }));
+                const expected = Math.min(8, Math.max(1, node.storyTurn.blocks.filter(block => block.speaker).length));
+                row.innerHTML = renderVoiceSegments(voice, avatar, characterName) +
+                    (voice.length < expected ? storyPreviewBlocks(node.storyTurn, avatar, characterName) : '');
+                bindPlaytestVoice(row, aside);
+            }
+        } catch {
+            // The story text stays readable when archival is disabled or temporarily unavailable.
+        }
+    }
+
+    void refresh();
+    for (const delay of [4000, 15000, 35000]) setTimeout(refresh, delay);
 }
 
 function bindStoryAssistance(aside, char, branch, input, visibleNodes, showKeyboard) {
@@ -1542,8 +1587,14 @@ function renderRightSidebar() {
             if (isUser) return `<div class="story-preview-user">${escapeHtml(node.content)}</div>`;
             const segments = playtestAudio.get(node.id);
             if (segments) return `<div data-voice-node="${node.id}">${renderVoiceSegments(segments, avatarHtml, char.data.name)}</div>`;
-            if (node.storyTurn) return storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name) +
-                (node.audioUnavailable ? '<p class="story-preview-narration">本轮语音生成失败</p>' : '');
+            if (node.storyTurn) {
+                const text = storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name) +
+                    (node.audioUnavailable ? '<p class="story-preview-narration">本轮语音生成失败</p>' : '');
+                if (branch.publishedSession && node.storySequence > 0) {
+                    return `<div data-archived-voice="${node.storySequence}">${text}</div>`;
+                }
+                return text;
+            }
             if (node === opening) return '<div data-story-preview-opening class="story-preview-narration">正在加载开场…</div>';
         }
         return `
@@ -1685,6 +1736,9 @@ function renderRightSidebar() {
     if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
 
     bindPlaytestStories(aside, char, tree, branch, gIdx);
+    if (!ApiService.isOfficial && branch.publishedSession) {
+        restorePublishedVoice(aside, branch.publishedSession, visibleNodes, avatarHtml, char.data.name);
+    }
     document.getElementById('btn-phone-reset-chat')?.addEventListener('click', () => {
         for (const branch of Object.values(tree.branches)) {
             for (const node of branch.nodes) {
