@@ -1,5 +1,7 @@
 # 角色素材与开场视频
 
+本文记录统一 WebM 后的目标规格。现有草稿实现仍接受 MP4，切换按 [视频架构与播放组件](story-video-architecture.md) 的顺序实施。
+
 Studio 的「角色素材」页负责入库、预览和更新角色的素材绑定。封面沿用角色现有配置，素材库可预览、上传或选用已有的 Vlog、头像、卡牌、场景待机和开场视频。同一类型的相同文件共用一个 SHA-256 引用，重复上传不会覆盖已入库对象。更新视频时上传新版，修改绑定并发布。移出角色只解除草稿引用，原文件可继续供其他角色及已发布版本使用。
 
 在「开场白与对话」为主开场和各备用开场选视频，指定手动或新故事自动播放。在「角色素材」按开场地点选择循环待机。新故事按选择的开场播放，恢复历史保留手动重播。自动播放以静音开始，手动重播可以听到片中声音。跳过、播完或加载失败后恢复当前场景的待机。缺少场景待机时回到原有待机或封面。
@@ -14,22 +16,22 @@ Studio 的「角色素材」页负责入库、预览和更新角色的素材绑�
 
 | 素材用途 | Studio 接收格式 | 限制 |
 | --- | --- | --- |
-| 开场视频、Vlog | MP4，H.264 Baseline／Main／High，有声用 AAC-LC | 单文件最大 24 MiB。启用快速开始，让 `moov` 位于首个媒体数据块之前。 |
-| 场景待机 | MP4，H.264 Baseline／Main／High | 单文件最大 24 MiB，移除音轨并启用快速开始。既有取景和循环规格按场景交付约定。 |
+| 开场视频、Vlog、节点视频和成就视频 | WebM，VP8，有声用 Opus | 单文件最大 24 MiB。节点和成就按各自阶段开放上传与绑定。 |
+| 场景待机 | WebM，VP8 | 单文件最大 24 MiB，移除音轨。取景和循环规格按场景交付约定。 |
 | 头像、卡牌 | JPEG 或 PNG | 单文件最大 5 MiB。 |
 | 角色封面 | JPEG | Studio 保存时沿用角色封面的 JPEG 转换和入库流程。 |
 
-建议导出 8 位 `yuv420p`，保留符合场景构图的源画幅。服务端校验容器和轨道信息，成片验收还应覆盖客户端首帧、画音和循环。现有 MOV 引用可继续读取。苏清漪的包内原片已经是无音轨 H.264，可保留原画幅和帧率，只换 MP4 容器。
+导出使用 8 位 `yuv420p`，保留符合场景构图的源画幅和帧率。服务端校验容器与轨道，成片验收覆盖客户端首帧、画音和循环。苏清漪的包内原片为无音轨 H.264，按原画幅与帧率编码成 VP8 后入库。已发布的旧素材继续按原版本读取。
 
-Android 原生媒体框架和新版 iOS Safari 支持 WebM。当前 iOS App 使用 AVFoundation 播放剧情视频，角色预制视频统一交付 MP4。原直播回复归档继续用既有 WebM 回放链路。 [Android 支持格式](https://developer.android.com/media/platform/supported-formats) · [iOS Safari 的 WebM 支持](https://webkit.org/blog/15063/webkit-features-in-safari-17-4/) · [Apple 对 AVFoundation 的说明](https://developer.apple.com/forums/thread/793064)
+Studio 使用浏览器内置的 `<video>` 预览 WebM。iOS App 的 WebM 文件播放由现有回放所用的 WebKit 承担，Android 采用平台媒体解码。 [Android 支持格式](https://developer.android.com/media/platform/supported-formats) · [iOS Safari 的 WebM 支持](https://webkit.org/blog/15063/webkit-features-in-safari-17-4/#media)
 
 ```sh
-# 将已符合 H.264 规格的原待机片封装为 MP4，保留编码和画面
-ffmpeg -i idle.mov -map 0:v:0 -c:v copy -an -movflags +faststart idle.mp4
+# 待机转 WebM，保留原画幅和帧率
+ffmpeg -i idle.mov -map 0:v:0 -c:v libvpx -pix_fmt yuv420p -crf 10 -b:v 0 -an idle.webm
 
-# 转换有声开场片
-ffmpeg -i opening.webm -map 0:v:0 -map '0:a:0?' -c:v libx264 -pix_fmt yuv420p \
-  -c:a aac -profile:a aac_low -movflags +faststart opening.mp4
+# 开场转 WebM，保留源文件里的音轨
+ffmpeg -i opening.mp4 -map 0:v:0 -map '0:a:0?' -c:v libvpx -pix_fmt yuv420p \
+  -crf 10 -b:v 0 -c:a libopus opening.webm
 ```
 
 ## 验收顺序
