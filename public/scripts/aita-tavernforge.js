@@ -3072,11 +3072,11 @@ function updateCharTotalTokens(char) {
 }
 
 const characterMediaKinds = {
-    vlog: ['Vlog', 'video/mp4,.mp4'], avatar: ['头像', 'image/jpeg,image/png'], card: ['卡牌', 'image/jpeg,image/png'],
-    scene_idle: ['场景待机', 'video/mp4,.mp4'], opening_video: ['开场视频', 'video/mp4,.mp4'],
+    vlog: ['Vlog', 'video/webm,.webm'], avatar: ['头像', 'image/jpeg,image/png'], card: ['卡牌', 'image/jpeg,image/png'],
+    scene_idle: ['场景待机', 'video/webm,.webm'], opening_video: ['开场视频', 'video/webm,.webm'],
 };
 
-const characterVideoUploadHelp = 'MP4 · H.264 · 有声使用 AAC-LC · 快速开始 · 最大 24 MiB';
+const characterVideoUploadHelp = 'WebM · VP8 · 有声使用 Opus · 最大 24 MiB';
 
 function ensureCharacterMedia(char) {
     const extensions = char.data.extensions ??= {};
@@ -3202,7 +3202,7 @@ function renderCharacterMedia(body, char) {
         library.hidden = true;
         const image = characterMediaKinds[kind.value][1].startsWith('image/');
         format.textContent = image ? 'JPEG 或 PNG · 最大 5 MiB'
-            : kind.value === 'scene_idle' ? 'MP4 · H.264 · 无音轨 · 快速开始 · 最大 24 MiB'
+            : kind.value === 'scene_idle' ? 'WebM · VP8 · 无音轨 · 最大 24 MiB'
                 : characterVideoUploadHelp;
     };
     kind.onchange();

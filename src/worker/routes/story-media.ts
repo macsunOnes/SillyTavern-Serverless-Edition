@@ -137,7 +137,7 @@ export async function uploadStoryMedia(context: RouteContext) {
     const bytes = await new Blob(parts).arrayBuffer();
     const image = imageKinds.has(kind);
     if (!image) checkCharacterVideo(bytes, kind === 'scene_idle');
-    const mime = image ? detectedImageMime(new Uint8Array(bytes)) : 'video/mp4';
+    const mime = image ? detectedImageMime(new Uint8Array(bytes)) : 'video/webm';
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     const id = [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, '0')).join('');
     const object = await context.env.BUCKET.put(assetKey(kind, id), bytes, {

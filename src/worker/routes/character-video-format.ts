@@ -1,105 +1,112 @@
 import { HttpError } from '../http';
 
-type Box = { type: string; start: number; end: number };
-
-const mp4Brands = new Set(['isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'iso7', 'iso8', 'iso9', 'mp41', 'mp42', 'avc1', 'M4V ']);
-const avcProfiles = new Set([66, 77, 100]); // Baseline, Main, High.
+const element = {
+    header: 0x1a45dfa3, docType: 0x4282, segment: 0x18538067, tracks: 0x1654ae6b,
+    track: 0xae, type: 0x83, codec: 0x86, cluster: 0x1f43b675,
+    simpleBlock: 0xa3, blockGroup: 0xa0, block: 0xa1,
+} as const;
+type WebMElement = { id: number; start: number; end: number };
 
 function invalidVideo(): never {
-    throw new HttpError(422, '请上传可播放的 MP4（H.264 视频）。有声素材请使用 AAC-LC 音轨。');
+    throw new HttpError(422, '请上传完整的 WebM 文件，视频使用 VP8，有声文件使用 Opus。');
 }
 
-function code(data: DataView, offset: number) {
-    return String.fromCharCode(...[0, 1, 2, 3].map(index => data.getUint8(offset + index)));
+function vint(bytes: Uint8Array, start: number, end: number, isId: boolean) {
+    const first = bytes[start] ?? 0;
+    let marker = 128;
+    let width = 1;
+    while (marker && (first & marker) === 0) {
+        marker >>= 1;
+        width++;
+    }
+    const next = start + width;
+    if (!marker || next > end || (isId && width > 4)) invalidVideo();
+    let value = isId ? first : first & (marker - 1);
+    let unknown = !isId && value === marker - 1;
+    for (let offset = start + 1; offset < next; offset++) {
+        const byte = bytes[offset]!;
+        value = value * 256 + byte;
+        unknown &&= byte === 255;
+    }
+    return { value, next, unknown };
 }
 
-function* boxes(data: DataView, offset: number, end: number): Generator<Box, void> {
-    while (offset < end) {
-        if (end - offset < 8) invalidVideo();
-        const type = code(data, offset + 4);
-        let size = data.getUint32(offset);
-        const header = size === 1 ? 16 : 8;
-        if (end - offset < header) invalidVideo();
-        if (size === 1) size = Number(data.getBigUint64(offset + 8));
-        if (size === 0) size = end - offset;
-        if (!Number.isSafeInteger(size) || size < header || size > end - offset) invalidVideo();
-        yield { type, start: offset + header, end: offset + size };
-        offset += size;
+function* elements(bytes: Uint8Array, start: number, end: number, allowSegment = false): Generator<WebMElement, void> {
+    while (start < end) {
+        const id = vint(bytes, start, end, true);
+        const size = vint(bytes, id.next, end, false);
+        if (size.unknown && (!allowSegment || id.value !== element.segment)) invalidVideo();
+        const next = size.unknown ? end : size.next + size.value;
+        if (!Number.isSafeInteger(next) || next > end) invalidVideo();
+        yield { id: id.value, start: size.next, end: next };
+        start = next;
     }
 }
 
-function child(data: DataView, parent: Box, type: string): Box {
-    for (const box of boxes(data, parent.start, parent.end)) {
-        if (box.type === type) return box;
-    }
-    return invalidVideo();
-}
-
-function descriptor(data: DataView, start: number, end: number, tag: number) {
-    if (start >= end || data.getUint8(start++) !== tag) invalidVideo();
-    let size = 0;
-    for (let count = 0; count < 4 && start < end; count++) {
-        const byte = data.getUint8(start++);
-        size = size * 128 + (byte & 127);
-        if ((byte & 128) === 0 && size <= end - start) return { start, end: start + size };
-    }
-    return invalidVideo();
-}
-
-function checkAudio(data: DataView, entry: Box) {
-    if (entry.type !== 'mp4a' || entry.end - entry.start < 28 || data.getUint16(entry.start + 8) !== 0) invalidVideo();
-    const esds = child(data, { ...entry, start: entry.start + 28 }, 'esds');
-    const stream = descriptor(data, esds.start + 4, esds.end, 3);
-    if (stream.end - stream.start < 3) invalidVideo();
-    const flags = data.getUint8(stream.start + 2);
-    let offset = stream.start + 3 + ((flags & 0x80) ? 2 : 0);
-    if (flags & 0x40) {
-        if (offset >= stream.end) invalidVideo();
-        offset += data.getUint8(offset) + 1;
-    }
-    const decoder = descriptor(data, offset + ((flags & 0x20) ? 2 : 0), stream.end, 4);
-    if (decoder.end - decoder.start < 13 || data.getUint8(decoder.start) !== 0x40) invalidVideo();
-    const config = descriptor(data, decoder.start + 13, decoder.end, 5);
-    if (config.end - config.start < 2 || data.getUint8(config.start) >> 3 !== 2) invalidVideo();
-}
-
-export function checkCharacterVideo(bytes: ArrayBuffer, silent: boolean) {
-    const data = new DataView(bytes);
-    const top = boxes(data, 0, data.byteLength);
-    const file = top.next().value;
-    if (!file || file.type !== 'ftyp' || file.end - file.start < 8 || !mp4Brands.has(code(data, file.start))) invalidVideo();
-    let movie: Box | undefined;
-    let hasPayload = false;
-    for (const box of top) {
-        if (box.type === 'moov') movie = box;
-        if (box.type === 'mdat' && box.end > box.start) {
-            if (!movie) throw new HttpError(422, '请重新导出 MP4，并启用「快速开始」以便边载入边播放。');
-            hasPayload = true;
-        }
-    }
-    if (!movie || !hasPayload) invalidVideo();
+function mediaTracks(bytes: Uint8Array, tracks: WebMElement, silent: boolean) {
     let videoCount = 0;
     let audioCount = 0;
-    for (const track of boxes(data, movie.start, movie.end)) {
-        if (track.type !== 'trak') continue;
-        const media = child(data, track, 'mdia');
-        const handler = child(data, media, 'hdlr');
-        if (handler.end - handler.start < 12) invalidVideo();
-        const kind = code(data, handler.start + 8);
-        if (kind !== 'vide' && kind !== 'soun') continue;
-        const description = child(data, child(data, child(data, media, 'minf'), 'stbl'), 'stsd');
-        const entries = boxes(data, description.start + 8, description.end);
-        const entry = entries.next().value;
-        if (!entry || !entries.next().done || data.getUint32(description.start + 4) !== 1) invalidVideo();
-        if (kind === 'soun') {
-            if (silent) throw new HttpError(422, '场景待机视频请移除音轨后再上传。');
-            if (++audioCount > 1) invalidVideo();
-            checkAudio(data, entry);
-            continue;
+    const decoder = new TextDecoder();
+    for (const track of elements(bytes, tracks.start, tracks.end)) {
+        if (track.id !== element.track) continue;
+        let type: number | undefined;
+        let codec: string | undefined;
+        for (const field of elements(bytes, track.start, track.end)) {
+            if (field.id === element.type) {
+                if (type !== undefined || field.end - field.start !== 1) invalidVideo();
+                type = bytes[field.start];
+            }
+            if (field.id === element.codec) {
+                if (codec !== undefined || field.end - field.start > 32) invalidVideo();
+                codec = decoder.decode(bytes.subarray(field.start, field.end));
+            }
         }
-        if (++videoCount > 1 || (entry.type !== 'avc1' && entry.type !== 'avc3') || entry.end - entry.start < 78) invalidVideo();
-        const config = child(data, { ...entry, start: entry.start + 78 }, 'avcC');
-        if (config.end - config.start < 7 || data.getUint8(config.start) !== 1 || !avcProfiles.has(data.getUint8(config.start + 1))) invalidVideo();
+        if (type === 1) {
+            if (codec !== 'V_VP8' || ++videoCount > 1) invalidVideo();
+        } else if (type === 2) {
+            if (silent) throw new HttpError(422, '场景待机视频请移除音轨后再上传。');
+            if (codec !== 'A_OPUS' || ++audioCount > 1) invalidVideo();
+        } else invalidVideo();
     }
-    if (videoCount !== 1) invalidVideo();
+    return videoCount === 1;
+}
+
+function hasBlock(bytes: Uint8Array, cluster: WebMElement) {
+    for (const item of elements(bytes, cluster.start, cluster.end)) {
+        if (item.id === element.simpleBlock && item.end - item.start > 4) return true;
+        if (item.id !== element.blockGroup) continue;
+        for (const block of elements(bytes, item.start, item.end)) {
+            if (block.id === element.block && block.end - block.start > 4) return true;
+        }
+    }
+    return false;
+}
+
+export function checkCharacterVideo(buffer: ArrayBuffer, silent: boolean) {
+    const bytes = new Uint8Array(buffer);
+    const file = elements(bytes, 0, bytes.length, true);
+    const header = file.next().value;
+    if (!header || header.id !== element.header) invalidVideo();
+    let webm = false;
+    for (const field of elements(bytes, header.start, header.end)) {
+        if (field.id === element.docType && field.end - field.start === 4 &&
+            new TextDecoder().decode(bytes.subarray(field.start, field.end)) === 'webm') webm = true;
+    }
+    if (!webm) invalidVideo();
+    let segment: WebMElement | undefined;
+    for (const item of file) {
+        if (item.id !== element.segment) continue;
+        if (segment) invalidVideo();
+        segment = item;
+    }
+    if (!segment) invalidVideo();
+    let tracks = false;
+    let frames = false;
+    for (const item of elements(bytes, segment.start, segment.end)) {
+        if (item.id === element.tracks) {
+            if (tracks || !mediaTracks(bytes, item, silent)) invalidVideo();
+            tracks = true;
+        } else if (item.id === element.cluster && !frames) frames = hasBlock(bytes, item);
+    }
+    if (!tracks || !frames) invalidVideo();
 }

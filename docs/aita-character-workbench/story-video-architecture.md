@@ -50,4 +50,4 @@ flowchart LR
 3. 验证缓冲、断网、切前后台、连续换场、首帧过渡、音频抢占和历史多段回放。出现旧事件回调时要确认当前画面继续对应所选角色和场景。
 4. 先交付能播放 WebM 的 App 候选，再发布依赖 WebM 的角色版本。已有 MP4／MOV 的固定版本和包内素材保留读回路径，随素材有序换为 WebM。新正式角色视频采用 WebM，原回复 WebM 仍可直接重播。发布前回读角色版本和对象摘要，并用实际素材在 Studio 和移动端验收。
 
-现有 Studio 草稿 PR 的 MP4 验证属于上一轮 R2 链路证据。统一 WebM 的上传校验、iOS 组件接入和移动端验收待实施。节点触发和成就发放继续按各自阶段交付。 [Studio 素材规范](story-media.md) · [验收议题](https://github.com/macsunOnes/aita/issues/119)
+Studio 和 iOS 的 WebM 接入在草稿 PR 中验收。角色素材正式发布前要复测实际素材及真机。节点触发和成就发放按各自阶段推进。 [Studio 素材规范](story-media.md) · [验收议题](https://github.com/macsunOnes/aita/issues/119)
