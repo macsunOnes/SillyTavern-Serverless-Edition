@@ -58,7 +58,7 @@ async function startStory({ env, identity, request }: RouteContext) {
             VALUES (?, 0, ?, ?)`).bind(id, opening.raw, JSON.stringify(turn)),
     ]);
     return json({ session: id, character: publicCharacter(card, character), turn, revision: actionSetId, sequence: 0,
-        story_media: { opening_video: video, scene_videos: publishedSceneVideos(character) } });
+        story_media: { opening_video: video, scene_videos: publishedSceneVideos(character, opening.id, turn.scene[0]) } });
 }
 
 async function acquireStory(context: RouteContext, id: string): Promise<ActiveStory> {
@@ -252,7 +252,10 @@ async function resumeStory(context: RouteContext) {
             : clientTurn(parseTurn(row.raw, card.name, false, character), session),
     }));
     const options: string[] = [];
+    const opening = history[0]?.turn;
     return json({ session, character: publicCharacter(card, character), history, options,
+        story_media: { opening_video: opening?.opening_video,
+            scene_videos: publishedSceneVideos(character, opening?.opening_id, opening?.scene?.[0]) },
         main_chat: latest.main_chat, fork_sequence: latest.fork_sequence,
         actions: actionSet(options, latest.action_set_id || session) });
 }
@@ -274,8 +277,8 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
     const known = body.known_revision === undefined ? null : requireString(body.known_revision, 'known_revision', 36);
     const rows = await context.env.DB.prepare(`WITH head AS (
         SELECT id, COALESCE(NULLIF(action_set_id, ''), id) AS revision, character_id, release_id, options_json,
-            (SELECT json_extract(turn_json, '$.opening_video') FROM liveavatar_story_transcript
-                WHERE session_id = s.id AND sequence = 0) AS opening_video,
+            (SELECT turn_json FROM liveavatar_story_transcript
+                WHERE session_id = s.id AND sequence = 0) AS opening_json,
             (SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = s.id) AS latest_sequence
         FROM liveavatar_story_turns AS s WHERE id = ?1 AND owner = ?2
     )
@@ -288,7 +291,7 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
             ORDER BY sequence DESC LIMIT 13
         )
     ORDER BY transcript.sequence ASC`).bind(session, context.identity.diagnosticId, before, known, after).all<{
-        revision: string; character_id: string; release_id: string; options_json: string; opening_video: string | null;
+        revision: string; character_id: string; release_id: string; options_json: string; opening_json: string | null;
         latest_sequence: number | null; sequence: number | null; choice: string | null;
         raw: string | null; turn_json: string | null;
     }>();
@@ -314,10 +317,11 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
             : clientTurn(parseTurn(row.raw ?? '', card!.name, false, character), session),
     }));
     const options: string[] = [];
+    const opening = head.opening_json ? JSON.parse(head.opening_json) : undefined;
     return json({ ...sync, mode: before !== null ? 'page' : isDelta ? 'delta' : 'snapshot',
         history, options, actions: actionSet(options, head.revision),
-        story_media: { opening_video: head.opening_video ? JSON.parse(head.opening_video) : undefined,
-            scene_videos: publishedSceneVideos(character) },
+        story_media: { opening_video: opening?.opening_video,
+            scene_videos: publishedSceneVideos(character, opening?.opening_id, opening?.scene?.[0]) },
         has_more: available.length > storyPageSize });
 }
 
@@ -869,13 +873,15 @@ export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/st
             if (!/^(0|[1-9]\d*)$/u.test(params.opening ?? '')) throw new HttpError(404, '找不到此开场视频。');
             const character = await resolveCharacter(context.env, params.id, params.release);
             const video = character.card.data.extensions?.aita_media?.openings?.[params.opening!];
-            if (!video) throw new HttpError(404, '找不到此开场视频。');
+            if (!video?.asset) throw new HttpError(404, '找不到此开场视频。');
             return readStoryMedia(context.env.BUCKET, context.request, 'opening_video', video.asset);
         });
         router.on('GET', prefix + '/scene-video/:id/:release/:asset', async context => {
             const { id, release, asset } = context.params;
             const character = await resolveCharacter(context.env, id, release);
-            if (!asset || !Object.values(character.card.data.extensions?.aita_media?.scenes ?? {}).includes(asset)) {
+            const media = character.card.data.extensions?.aita_media;
+            if (!asset || (!Object.values(media?.scenes ?? {}).includes(asset)
+                && !Object.values(media?.openings ?? {}).some(opening => opening.idle_asset === asset))) {
                 throw new HttpError(404, '找不到此场景待机。');
             }
             return readStoryMedia(context.env.BUCKET, context.request, 'scene_idle', asset);

@@ -1397,7 +1397,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         saveState();
         renderRightSidebar();
     }
-    function fromHistory(session, title, history, character, parent) {
+    function fromHistory(session, title, history, storyMedia, character, parent) {
         const nodes = [];
         for (const [sequence, { choice, turn }] of history.entries()) {
             if (choice) nodes.push({ id: uidGen('node'), turn: nodes.length + 1, role: 'user', content: choice, triggeredLore: [] });
@@ -1405,8 +1405,8 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
                 content: turn.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n') });
         }
         const id = uidGen('branch');
-        const created = { id, name: title || '故事', openingId, publishedSession: session, main_chat: parent,
-            sceneVideos: character?.scene_videos, nodes };
+        const created = { id, name: title || '故事', openingId: history[0]?.turn?.opening_id ?? openingId,
+            publishedSession: session, main_chat: parent, sceneVideos: storyMedia?.scene_videos ?? character?.scene_videos, nodes };
         tree.branches[id] = created;
         return created;
     }
@@ -1454,7 +1454,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
                 addOption(date ? `${name} · ${date}` : name, local?.id === branch.id, async () => {
                     if (local) return select(local);
                     const opened = await ApiService.resumePublishedStory(char, session);
-                    select(fromHistory(session, name, opened.history, opened.character, opened.main_chat));
+                    select(fromHistory(session, name, opened.history, opened.story_media, opened.character, opened.main_chat));
                 });
             }
         } catch (error) {
@@ -1481,7 +1481,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         try {
             if (char._aita?.active_release) {
                 const opened = await ApiService.startPublishedStory(char, openingId, state.userName);
-                const story = fromHistory(opened.session, '新故事', [{ turn: opened.turn }], opened.character);
+                const story = fromHistory(opened.session, '新故事', [{ turn: opened.turn }], opened.story_media, opened.character);
                 story.pendingOpeningVideo = true;
                 select(story);
             } else {
@@ -1603,7 +1603,11 @@ function openingSceneName(greeting) {
 function showPlaytestSceneIdle(aside, char, branch, location) {
     const player = aside.querySelector('[data-story-scene-video]');
     if (!player) return;
-    const asset = char.data.extensions?.aita_media?.scenes?.[location];
+    const media = char.data.extensions?.aita_media;
+    const index = branch.openingId ?? state.chatTrees[char._id]?.greetingIdx ?? 0;
+    const greeting = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][index];
+    const openingIdle = openingSceneName(greeting) === location ? media?.openings?.[index]?.idle_asset : undefined;
+    const asset = openingIdle ?? media?.scenes?.[location];
     const released = branch.sceneVideos?.[location];
     const path = branch.publishedSession
         ? (typeof released === 'string' && released.startsWith('/story/scene-video/') ? '/v1' + released : '')
@@ -1663,7 +1667,7 @@ function renderRightSidebar() {
     const releasedVideo = branch.publishedSession && opening?.storyTurn?.opening_video;
     const openingVideo = !appPreview ? undefined : branch.publishedSession
         ? (releasedVideo && /^\/story\/opening-video\//u.test(releasedVideo.path) ? { ...releasedVideo, path: '/v1' + releasedVideo.path } : undefined)
-        : (draftVideo ? { path: ApiService.characterMediaPath('opening_video', draftVideo.asset), autoplay: draftVideo.autoplay } : undefined);
+        : (draftVideo?.asset ? { path: ApiService.characterMediaPath('opening_video', draftVideo.asset), autoplay: draftVideo.autoplay } : undefined);
 
     aside.querySelectorAll('.story-voice-segment audio').forEach(audio => audio.pause());
     aside.querySelectorAll('video').forEach(video => video.pause());
@@ -2425,12 +2429,13 @@ function renderCharacterEditor(container, char) {
     const promptTokens = estimateTokens(d.system_prompt) + estimateTokens(d.post_history_instructions);
     const totalTokens = coreTokens + promptTokens;
 
+    if (state.charTab === 'media') state.charTab = 'unlocks';
     const tabs = [
         { id: 'basic', label: '基础设定', icon: 'user' },
         { id: 'dialogue', label: '开场白与对话', icon: 'message-square' },
         { id: 'prompts', label: '提示词与元数据', icon: 'terminal' },
         { id: 'book', label: `角色世界书 (${getCharacterTotalBookEntries(char).total})`, icon: 'book' },
-        ...(!ApiService.isOfficial ? [{ id: 'media', label: '角色素材', icon: 'images' }] : []),
+        ...(!ApiService.isOfficial ? [{ id: 'unlocks', label: '剧情解锁', icon: 'lock-open' }] : []),
         ...(!ApiService.isOfficial ? [{ id: 'settings', label: '角色配置', icon: 'sliders-horizontal' }] : []),
         { id: 'export', label: 'JSON & 导出', icon: 'download' },
     ];
@@ -2444,7 +2449,7 @@ function renderCharacterEditor(container, char) {
         <div class="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 pt-4 pb-0 shrink-0">
           <div class="flex flex-wrap items-center justify-between gap-3 pb-4">
             <div class="flex items-center gap-3.5 min-w-0">
-              <div class="relative group cursor-pointer shrink-0" id="btn-change-avatar" title="点击更换头像">
+              <div class="relative group cursor-pointer shrink-0" id="btn-change-avatar" title="${ApiService.isOfficial ? '点击更换头像' : '点击更换封面'}">
                 ${avatarImg}
                 <div class="absolute inset-0 rounded-2xl bg-slate-950/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
                   <i data-lucide="camera" class="w-5 h-5"></i>
@@ -2521,7 +2526,7 @@ function renderCharacterEditor(container, char) {
     else if (state.charTab === 'dialogue') renderCharDialogueTab(body, char);
     else if (state.charTab === 'prompts') renderCharPromptsTab(body, char);
     else if (state.charTab === 'book') renderCharBookTab(body, char);
-    else if (state.charTab === 'media' && !ApiService.isOfficial) renderCharacterMedia(body, char);
+    else if (state.charTab === 'unlocks' && !ApiService.isOfficial) renderCharacterUnlocksTab(body, char);
     else if (state.charTab === 'export') renderCharExportTab(body, char);
 
     wireCharHeaderEvents(char);
@@ -3046,6 +3051,14 @@ function renderCharBasicTab(body, char) {
             </div>
           </div>` : ''}
 
+          ${ApiService.isOfficial ? '' : `<div class="${mediaSlotsClass}">
+            <section class="space-y-1.5">
+              <h4 class="text-xs font-semibold text-slate-700 dark:text-slate-200">角色封面</h4>
+              <div data-cover-slot></div>
+            </section>
+            <div data-basic-media></div>
+          </div>`}
+
           <!-- Tags -->
           <div class="space-y-2">
             <label class="text-xs font-semibold text-slate-700 dark:text-slate-200">标签 (tags)</label>
@@ -3065,6 +3078,8 @@ function renderCharBasicTab(body, char) {
           ${fieldTextarea('f-char-scen', '场景设定 (scenario)', d.scenario, '描述当前对话发生的地点、时间与双方关系背景。', 3)}
         </div>
       `;
+
+    if (!ApiService.isOfficial) renderBasicMedia(body, char);
 
     const bindField = (id, key) => {
         const el = document.getElementById(id);
@@ -3142,7 +3157,6 @@ function renderStoryNodeEditor(body, char) {
     const media = char.data.extensions?.aita_media;
     const nodes = media?.nodes ?? [];
     const achievements = media?.achievements ?? [];
-    const videos = (media?.assets ?? []).filter(asset => asset.kind === 'node_video');
     const greetings = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])];
     const panel = document.createElement('section');
     panel.className = 'rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 text-xs';
@@ -3159,6 +3173,7 @@ function renderStoryNodeEditor(body, char) {
         ? escapeHtml('进入 ' + node.trigger.scene) : '好感达到 ' + node.trigger.threshold}</span>
             ${node.achievement_id ? `<span class="text-slate-500">${escapeHtml(achievements.find(item => item.id === node.achievement_id)?.name ?? '')}</span>` : ''}
         </div>`).join('')}
+        <div data-node-media></div>
         <form hidden class="space-y-3">
             <div class="flex flex-wrap items-center gap-3">
                 <label>节点名称 <input name="node_name" class="${control}" required maxlength="80"></label>
@@ -3175,9 +3190,7 @@ function renderStoryNodeEditor(body, char) {
                 <label>好感阈值 <input type="number" name="threshold" class="${control}" min="1" max="100" step="1"></label>
             </div>
             <div class="flex flex-wrap items-center gap-3">
-                <label>解锁视频 <select name="video" class="${control}"><option value="">无</option>
-                    ${videos.map(asset => `<option value="${escapeHtml(asset.id)}">${escapeHtml(asset.name)}</option>`).join('')}
-                </select></label>
+                <label>解锁视频 <select name="video" class="${control}"></select></label>
                 <label><input type="checkbox" name="autoplay"> 达成时自动播放</label>
                 <label>关联成就 <select name="achievement" class="${control}"><option value="">无</option>
                     ${achievements.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('')}
@@ -3202,6 +3215,13 @@ function renderStoryNodeEditor(body, char) {
         }
         fields.autoplay.disabled = !fields.video.value;
     }
+    function refreshVideos() {
+        const assets = char.data.extensions?.aita_media?.assets.filter(asset => asset.kind === 'node_video') ?? [];
+        updateMediaSelect(fields.video, assets);
+        updateFields();
+    }
+    renderMediaCollection(panel.querySelector('[data-node-media]'), char, ['node_video'], refreshVideos);
+    refreshVideos();
     function edit(node) {
         editing = node;
         form.hidden = false;
@@ -3227,7 +3247,7 @@ function renderStoryNodeEditor(body, char) {
         try {
             await flushCharacterSave(char);
             saveState();
-            if (panel.isConnected) renderCharacterMedia(body, char);
+            if (panel.isConnected) renderCharacterUnlocksTab(body, char);
         } catch (error) {
             target.nodes = original;
             status.textContent = error.message;
@@ -3260,8 +3280,6 @@ function renderStoryNodeEditor(body, char) {
 function renderAchievementEditor(body, char) {
     const media = char.data.extensions?.aita_media;
     const achievements = media?.achievements ?? [];
-    const rewardAssets = (media?.assets ?? []).filter(asset => storyRewardKinds.has(asset.kind));
-    const badges = (media?.assets ?? []).filter(asset => asset.kind === 'achievement_badge');
     const panel = document.createElement('section');
     panel.className = 'rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 text-xs';
     const control = 'rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs';
@@ -3279,20 +3297,16 @@ function renderAchievementEditor(body, char) {
                 <span class="text-slate-500">${item.rewards.length} 件奖励</span>
             </div>`;
     }).join('')}
+        <div data-achievement-media></div>
         <form hidden class="space-y-3">
             <div class="flex flex-wrap items-center gap-3">
                 <label>成就名称 <input name="achievement_name" class="${control}" maxlength="80" required></label>
-                <label>展示图 <select name="badge" class="${control}"><option value="">无</option>
-                    ${badges.map(asset => `<option value="${escapeHtml(asset.id)}">${escapeHtml(asset.name)}</option>`).join('')}
-                </select></label>
+                <label>展示图 <select name="badge" class="${control}"></select></label>
             </div>
             <label class="block">成就说明 <textarea name="description" maxlength="400" rows="2" class="${control} w-full"></textarea></label>
             <fieldset class="max-h-60 overflow-y-auto space-y-2">
                 <legend>专属奖励</legend>
-                ${rewardAssets.map((asset, index) => `<div class="flex flex-wrap items-center gap-3" data-achievement-reward="${index}">
-                    <label><input type="checkbox"> ${escapeHtml(characterMediaKinds[asset.kind][0] + ' · ' + asset.name)}</label>
-                    <label>奖励名称 <input type="text" class="${control}" maxlength="80" disabled></label>
-                </div>`).join('') || '<p class="text-slate-500">可在素材库添加专属视频、语音或收藏卡。</p>'}
+                <div data-achievement-rewards class="space-y-2"></div>
             </fieldset>
             <div class="flex items-center gap-3">
                 <button type="submit" class="text-indigo-600 dark:text-indigo-400">保存成就</button>
@@ -3306,14 +3320,37 @@ function renderAchievementEditor(body, char) {
     const remove = form.querySelector('[data-delete-achievement]');
     const status = form.querySelector('[role="status"]');
     let editing = null;
-    const rows = [...form.querySelectorAll('[data-achievement-reward]')].map((row, index) => {
-        const [checkbox, name] = row.querySelectorAll('input');
-        checkbox.onchange = () => {
-            name.required = checkbox.checked;
-            name.disabled = !checkbox.checked;
-        };
-        return { checkbox, name, asset: rewardAssets[index] };
-    });
+    let rows = [];
+    function refreshRewards() {
+        const assets = char.data.extensions?.aita_media?.assets ?? [];
+        updateMediaSelect(form.elements.badge, assets.filter(asset => asset.kind === 'achievement_badge'));
+        const previous = new Map(rows.map(row => [row.asset.kind + '/' + row.asset.id, row]));
+        const list = form.querySelector('[data-achievement-rewards]');
+        list.replaceChildren();
+        rows = assets.filter(asset => storyRewardKinds.has(asset.kind)).map(asset => {
+            const key = asset.kind + '/' + asset.id;
+            const existing = previous.get(key);
+            if (existing) {
+                list.append(existing.row);
+                return existing;
+            }
+            const row = document.createElement('div');
+            row.className = 'flex flex-wrap items-center gap-3';
+            row.innerHTML = `<label><input type="checkbox"> ${escapeHtml(characterMediaKinds[asset.kind][0] + ' · ' + asset.name)}</label>
+                <label>奖励名称 <input type="text" class="${control}" maxlength="80" disabled></label>`;
+            const [checkbox, name] = row.querySelectorAll('input');
+            name.value = asset.name.slice(0, 80);
+            checkbox.onchange = () => {
+                name.required = checkbox.checked;
+                name.disabled = !checkbox.checked;
+            };
+            list.append(row);
+            return { row, checkbox, name, asset };
+        });
+    }
+    renderMediaCollection(panel.querySelector('[data-achievement-media]'), char,
+        ['achievement_badge', ...storyRewardKinds], refreshRewards);
+    refreshRewards();
     function edit(item) {
         editing = item;
         form.hidden = false;
@@ -3339,7 +3376,7 @@ function renderAchievementEditor(body, char) {
         try {
             await flushCharacterSave(char);
             saveState();
-            if (panel.isConnected) renderCharacterMedia(body, char);
+            if (panel.isConnected) renderCharacterUnlocksTab(body, char);
         } catch (error) {
             target.achievements = original;
             status.textContent = error.message;
@@ -3374,226 +3411,307 @@ function renderAchievementEditor(body, char) {
     };
 }
 
-function renderCharacterMedia(body, char) {
-    const media = char.data.extensions?.aita_media;
-    const assets = media?.assets ?? [];
-    const idleAssets = assets.filter(asset => asset.kind === 'scene_idle');
-    const locations = [...new Set([char.data.first_mes, ...(char.data.alternate_greetings ?? [])].map(openingSceneName).filter(Boolean))];
-    body.innerHTML = `
-        <div class="space-y-5">
-          <section class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
-            <h3 class="text-xs font-semibold text-slate-700 dark:text-slate-200">角色封面</h3>
-            ${char._avatar ? `<img alt="当前角色封面" src="${escapeHtml(char._avatar)}" class="w-16 h-16 rounded-lg object-cover" />` : ''}
-            <button type="button" id="media-change-cover" class="text-xs text-indigo-600 dark:text-indigo-400">${char._avatar ? '更换封面' : '上传封面'}</button>
-          </section>
-          <section class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
-            <div class="flex flex-wrap items-center gap-3">
-              <label class="text-xs font-semibold text-slate-700 dark:text-slate-200">素材类型
-                <select id="character-media-kind" class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs">
-                  ${Object.entries(characterMediaKinds).map(([kind, [name]]) => `<option value="${kind}">${name}</option>`).join('')}
-                </select>
-              </label>
-              <button type="button" id="character-media-choose" class="px-2 py-1.5 text-xs bg-indigo-600 text-white rounded-lg disabled:opacity-50">上传素材</button>
-              <button type="button" id="character-media-existing" class="text-xs text-indigo-600 dark:text-indigo-400">选择已有素材</button>
-              <input type="file" id="character-media-file" hidden />
-              <span id="character-media-status" class="text-xs text-slate-500" role="status"></span>
-            </div>
-            <p id="character-media-format" class="text-xs text-slate-500"></p>
-            <div id="character-media-library" class="space-y-2" hidden></div>
-            ${assets.length ? `<div class="divide-y divide-slate-200 dark:divide-slate-800">${assets.map((asset, index) => `
-              <div class="py-2 flex flex-wrap items-center gap-3 text-xs">
-                <span class="text-slate-500">${escapeHtml(characterMediaKinds[asset.kind]?.[0] ?? asset.kind)}</span>
-                <span class="flex-1 text-slate-700 dark:text-slate-200 break-words">${escapeHtml(asset.name)}</span>
-                <button type="button" data-preview-media="${index}" class="text-indigo-600 dark:text-indigo-400">预览</button>
-                <button type="button" data-unlink-media="${index}" class="text-rose-500">移出角色</button>
-              </div>`).join('')}</div>` : '<p class="text-xs text-slate-500">暂无素材</p>'}
-            <div id="character-media-preview"></div>
-          </section>
-          ${idleAssets.length && locations.length ? `<section class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
-             <h3 class="text-xs font-semibold text-slate-700 dark:text-slate-200">场景待机绑定</h3>
-             ${locations.map(location => `<label class="flex flex-wrap gap-2 items-center text-xs text-slate-700 dark:text-slate-200">
-               <span>${escapeHtml(location)}</span>
-               <select data-media-scene="${escapeHtml(location)}" class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs">
-                 <option value="">使用原待机或封面</option>
-                 ${idleAssets.map(asset => `<option value="${escapeHtml(asset.id)}" ${media.scenes?.[location] === asset.id ? 'selected' : ''}>${escapeHtml(asset.name)}</option>`).join('')}
-               </select>
-             </label>`).join('')}
-          </section>` : ''}
-        </div>`;
-    renderStoryNodeEditor(body, char);
-    renderAchievementEditor(body, char);
-    const kind = body.querySelector('#character-media-kind');
-    const file = body.querySelector('#character-media-file');
-    const choose = body.querySelector('#character-media-choose');
-    const status = body.querySelector('#character-media-status');
-    const format = body.querySelector('#character-media-format');
-    const library = body.querySelector('#character-media-library');
-    const chooseExisting = body.querySelector('#character-media-existing');
-    async function attachAsset(asset) {
-        const target = ensureCharacterMedia(char);
-        if (target.assets.some(item => item.kind === asset.kind && item.id === asset.id)) {
-            status.textContent = '此素材已添加。';
-            return;
+const mediaLinkClass = 'text-xs text-indigo-600 dark:text-indigo-400 disabled:opacity-50';
+const mediaSlotsClass = 'flex flex-wrap items-start gap-3';
+const mediaSlotClass = 'relative flex h-32 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-500 focus-visible:outline-indigo-500';
+
+function mediaTile(title, label, asset, cover) {
+    const image = cover || (asset && characterMediaKinds[asset.kind][1].startsWith('image/')
+        ? ApiService.characterMediaPath(asset.kind, asset.id) : '');
+    return `<button type="button" class="${mediaSlotClass}${asset || cover ? '' : ' border-dashed'}"
+        aria-label="${escapeHtml(label)}" title="${escapeHtml(title)}">${image
+    ? `<img src="${escapeHtml(image)}" alt="" class="absolute inset-0 h-full w-full object-cover" loading="lazy">`
+    : `<span aria-hidden="true" class="text-xl text-indigo-600 dark:text-indigo-400">${asset ? '▷' : '+'}</span>`}</button>`;
+}
+
+function showMediaPicker(kind, label, selected, apply, clear) {
+    const [, accept] = characterMediaKinds[kind];
+    const image = accept.startsWith('image/');
+    const audio = kind === 'reward_voice';
+    const format = image ? 'JPEG 或 PNG · 最大 5 MiB' : audio ? 'MP3 · 最大 8 MiB'
+        : kind === 'scene_idle' ? 'WebM · VP8 · 无音轨 · 最大 24 MiB' : characterVideoUploadHelp;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'w-[min(32rem,90vw)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 text-slate-900 dark:text-slate-100 backdrop:bg-slate-950/50';
+    dialog.setAttribute('aria-label', label);
+    dialog.innerHTML = `
+      <div class="space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold">${escapeHtml(label)}</h3>
+          <button type="button" data-media-close class="${mediaLinkClass}">关闭</button>
+        </div>
+        <div data-media-preview></div>
+        <div class="flex flex-wrap gap-3">
+          <button type="button" data-media-upload class="${mediaLinkClass}">上传文件</button>
+          <button type="button" data-media-library class="${mediaLinkClass}">选择已有素材</button>
+          ${clear ? '<button type="button" data-media-clear class="text-xs text-rose-500">移除</button>' : ''}
+          <input type="file" accept="${accept}" hidden>
+        </div>
+        <p class="text-xs text-slate-500">${format}</p>
+        <div data-media-results class="space-y-2"></div>
+        <p role="status" class="text-xs text-slate-500"></p>
+      </div>`;
+    const file = dialog.querySelector('input');
+    const status = dialog.querySelector('[role="status"]');
+    const results = dialog.querySelector('[data-media-results]');
+    if (selected) {
+        const player = document.createElement(image ? 'img' : audio ? 'audio' : 'video');
+        player.className = 'max-w-full max-h-72 rounded-lg';
+        if (image) player.alt = selected.name;
+        else {
+            player.controls = true;
+            player.preload = 'metadata';
+            player.playsInline = !audio;
+            player.setAttribute('aria-label', selected.name);
         }
-        if (target.assets.length >= 64) throw new Error('每个角色最多登记 64 份素材。');
-        target.assets.push(asset);
+        player.src = ApiService.characterMediaPath(kind, selected.id);
+        dialog.querySelector('[data-media-preview]').append(player);
+    }
+    let busy = false;
+    async function change(run) {
+        if (busy) return;
+        busy = true;
+        const controls = [...dialog.querySelectorAll('button:not(:disabled), select:not(:disabled)')];
+        controls.forEach(control => { control.disabled = true; });
+        status.textContent = '正在保存…';
         try {
-            await flushCharacterSave(char);
+            await run();
+            dialog.close();
         } catch (error) {
-            target.assets = target.assets.filter(item => item !== asset);
-            throw error;
-        }
-        if (body.isConnected && getSelectedCharacter()?._id === char._id && state.charTab === 'media') {
-            const selectedKind = kind.value;
-            renderCharacterMedia(body, char);
-            const nextKind = body.querySelector('#character-media-kind');
-            nextKind.value = selectedKind;
-            nextKind.onchange();
-            body.querySelector('#character-media-status').textContent = '素材已入库，角色草稿已保存。';
+            status.textContent = error.message;
+        } finally {
+            busy = false;
+            controls.forEach(control => { control.disabled = false; });
         }
     }
-    async function loadLibrary(selectedKind, cursor = '') {
-        chooseExisting.disabled = true;
-        library.hidden = false;
-        library.textContent = '正在读取素材…';
+    async function load(cursor = '') {
+        if (busy) return;
+        const button = dialog.querySelector('[data-media-library]');
+        button.disabled = true;
+        results.textContent = '正在读取素材…';
         try {
-            const available = await ApiService.listCharacterMedia(selectedKind, cursor);
-            if (kind.value !== selectedKind || !library.isConnected) return;
-            library.replaceChildren();
-            const picker = document.createElement('select');
-            picker.setAttribute('aria-label', '已有素材');
-            picker.className = kind.className;
-            for (const asset of available.assets) picker.add(new Option(asset.name, asset.id));
-            if (picker.options.length) {
-                const add = document.createElement('button');
-                add.type = 'button';
-                add.className = 'text-xs text-indigo-600 dark:text-indigo-400';
-                add.textContent = '添加到角色';
-                add.onclick = async () => {
-                    add.disabled = true;
-                    try {
-                        const asset = available.assets.find(item => item.id === picker.value);
-                        if (asset) await attachAsset(asset);
-                    } catch (error) { status.textContent = error.message; } finally { add.disabled = false; }
-                };
-                library.append(picker, ' ', add);
-            } else library.textContent = '此类型暂无已有素材。';
+            const available = await ApiService.listCharacterMedia(kind, cursor);
+            results.replaceChildren();
+            if (available.assets.length) {
+                const picker = document.createElement('select');
+                picker.className = 'max-w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs';
+                picker.setAttribute('aria-label', '已有素材');
+                available.assets.forEach(asset => picker.add(new Option(asset.name, asset.id)));
+                const choose = document.createElement('button');
+                choose.type = 'button';
+                choose.className = mediaLinkClass;
+                choose.textContent = '使用选中素材';
+                choose.onclick = () => void change(() => apply(available.assets[picker.selectedIndex]));
+                results.append(picker, ' ', choose);
+            } else results.textContent = '此类型暂无已有素材。';
             if (available.cursor) {
                 const next = document.createElement('button');
                 next.type = 'button';
-                next.className = 'text-xs text-indigo-600 dark:text-indigo-400';
+                next.className = mediaLinkClass;
                 next.textContent = '下一页';
-                next.onclick = () => void loadLibrary(selectedKind, available.cursor);
-                library.append(' ', next);
+                next.onclick = () => void load(available.cursor);
+                results.append(' ', next);
             }
-        } catch (error) { library.textContent = error.message; } finally { chooseExisting.disabled = false; }
+        } catch (error) { results.textContent = error.message; } finally { button.disabled = false; }
     }
-    chooseExisting.onclick = () => void loadLibrary(kind.value);
-    kind.onchange = () => {
-        library.hidden = true;
-        const image = characterMediaKinds[kind.value][1].startsWith('image/');
-        format.textContent = image ? 'JPEG 或 PNG · 最大 5 MiB'
-            : kind.value === 'reward_voice' ? 'MP3 · 最大 8 MiB'
-                : kind.value === 'scene_idle' ? 'WebM · VP8 · 无音轨 · 最大 24 MiB'
-                    : characterVideoUploadHelp;
-    };
-    kind.onchange();
-    body.querySelector('#media-change-cover').onclick = () => document.getElementById('avatar-upload-input').click();
-    choose.onclick = () => {
-        file.accept = characterMediaKinds[kind.value][1];
-        file.click();
-    };
-    file.onchange = async () => {
+    dialog.querySelector('[data-media-close]').onclick = () => dialog.close();
+    dialog.querySelector('[data-media-upload]').onclick = () => file.click();
+    dialog.querySelector('[data-media-library]').onclick = () => void load();
+    if (clear) dialog.querySelector('[data-media-clear]').onclick = () => void change(clear);
+    file.onchange = () => {
         const selection = file.files[0];
-        if (!selection) return;
+        if (selection) void change(async () => apply(await ApiService.uploadCharacterMedia(kind, selection)));
         file.value = '';
-        choose.disabled = true;
-        kind.disabled = true;
-        status.textContent = '上传中…';
-        try {
-            if ((char.data.extensions?.aita_media?.assets?.length ?? 0) >= 64) throw new Error('每个角色最多登记 64 份素材。');
-            const asset = await ApiService.uploadCharacterMedia(kind.value, selection);
-            await attachAsset(asset);
-        } catch (error) {
-            status.textContent = error.message;
-            showToast(error.message, 'error');
-        } finally {
-            choose.disabled = false;
-            kind.disabled = false;
-        }
     };
-    body.querySelectorAll('[data-media-scene]').forEach(select => {
-        select.onchange = () => {
-            const target = ensureCharacterMedia(char);
-            const scenes = new Map(Object.entries(target.scenes ?? {}));
-            if (select.value) scenes.set(select.dataset.mediaScene, select.value);
-            else scenes.delete(select.dataset.mediaScene);
-            target.scenes = Object.fromEntries(scenes);
-            saveState();
-            renderRightSidebar();
-        };
-    });
-    body.querySelectorAll('[data-preview-media]').forEach(button => {
-        button.onclick = () => {
-            const asset = assets[Number(button.dataset.previewMedia)];
-            const type = characterMediaKinds[asset.kind]?.[1] ?? '';
-            const preview = body.querySelector('#character-media-preview');
-            const player = document.createElement(type.startsWith('image/') ? 'img' : type.startsWith('audio/') ? 'audio' : 'video');
-            player.className = 'max-w-full rounded-lg';
-            player.setAttribute('aria-label', asset.name);
-            if (player instanceof HTMLImageElement) player.alt = asset.name;
-            else {
-                player.controls = true;
-                player.preload = 'metadata';
-                if (player instanceof HTMLVideoElement) player.playsInline = true;
-            }
-            player.src = ApiService.characterMediaPath(asset.kind, asset.id);
-            preview.replaceChildren(player);
-        };
-    });
-    body.querySelectorAll('[data-unlink-media]').forEach(button => {
-        button.onclick = () => {
-            const index = Number(button.dataset.unlinkMedia);
-            const asset = assets[index];
-            if (asset.kind === 'opening_video' && Object.values(media.openings).some(opening => opening.asset === asset.id)) {
-                status.textContent = '请先在开场白与对话中取消该视频的绑定。';
-                return;
-            }
-            if (asset.kind === 'scene_idle' && Object.values(media.scenes ?? {}).includes(asset.id)) {
-                status.textContent = '请先取消场景待机绑定。';
-                return;
-            }
-            if (asset.kind === 'node_video' && media.nodes?.some(node => node.video?.asset === asset.id)) {
-                status.textContent = '请先取消剧情节点的视频绑定。';
-                return;
-            }
-            if (media.achievements?.some(item => (asset.kind === 'achievement_badge' && item.badge === asset.id)
-                || item.rewards.some(reward => reward.kind === asset.kind && reward.asset === asset.id))) {
-                status.textContent = '请先解除成就对该素材的引用。';
-                return;
-            }
-            media.assets.splice(index, 1);
-            saveState();
-            renderCharacterMedia(body, char);
-        };
-    });
+    dialog.oncancel = event => { if (busy) event.preventDefault(); };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
 }
 
-function openingMediaFields(char, opening) {
-    if (ApiService.isOfficial) return '';
+function mediaAssetIsUsed(media, { kind, id }) {
+    if (kind === 'opening_video') return Object.values(media.openings).some(opening => opening.asset === id);
+    if (kind === 'scene_idle') return Object.values(media.scenes ?? {}).includes(id)
+        || Object.values(media.openings).some(opening => opening.idle_asset === id);
+    if (kind === 'node_video') return media.nodes?.some(node => node.video?.asset === id);
+    return media.achievements?.some(item => (kind === 'achievement_badge' && item.badge === id)
+        || item.rewards.some(reward => reward.kind === kind && reward.asset === id));
+}
+
+async function editCharacterMedia(char, edit) {
+    const extensions = char.data.extensions ??= {};
+    const previous = extensions.aita_media;
+    const next = structuredClone(previous ?? { assets: [], openings: {} });
+    edit(next);
+    if (next.assets.length > 64) throw new Error('每个角色最多登记 64 份素材。');
+    extensions.aita_media = next;
+    try {
+        await flushCharacterSave(char);
+        saveState();
+    } catch (error) {
+        if (previous) extensions.aita_media = previous;
+        else delete extensions.aita_media;
+        throw error;
+    }
+}
+
+function registerMediaAsset(media, asset) {
+    if (!media.assets.some(item => item.kind === asset.kind && item.id === asset.id)) media.assets.push(asset);
+}
+
+function updateMediaSelect(select, assets) {
+    const selected = select.value;
+    select.replaceChildren(new Option('无', ''), ...assets.map(asset => new Option(asset.name, asset.id)));
+    if (assets.some(asset => asset.id === selected)) select.value = selected;
+}
+
+function renderMediaCollection(host, char, kinds, onchange = () => {}) {
+    host.className = mediaSlotsClass;
+    host.replaceChildren();
+    for (const kind of kinds) {
+        const [label] = characterMediaKinds[kind];
+        const group = document.createElement('section');
+        group.className = 'space-y-1.5';
+        group.setAttribute('aria-label', label);
+        const assets = char.data.extensions?.aita_media?.assets.filter(asset => asset.kind === kind) ?? [];
+        group.innerHTML = `<h4 class="text-xs font-semibold text-slate-700 dark:text-slate-200">${label}</h4>
+          <div class="${mediaSlotsClass}">${assets.map(asset => `<div class="space-y-1">
+            ${mediaTile(asset.name, '预览' + label + ' ' + asset.name, asset)}
+            <p class="w-24 truncate text-xs text-slate-500" title="${escapeHtml(asset.name)}">${escapeHtml(asset.name)}</p>
+          </div>`).join('')}
+          ${mediaTile('添加' + label, '添加' + label)}</div>`;
+        const refresh = () => {
+            if (host.isConnected) {
+                renderMediaCollection(host, char, kinds, onchange);
+                onchange();
+            }
+        };
+        const add = async asset => {
+            await editCharacterMedia(char, media => registerMediaAsset(media, asset));
+            refresh();
+        };
+        group.querySelectorAll('button').forEach((button, index) => {
+            const asset = assets[index];
+            const remove = asset && (async () => {
+                await editCharacterMedia(char, media => {
+                    if (mediaAssetIsUsed(media, asset)) throw new Error('请先解除该素材的绑定。');
+                    media.assets = media.assets.filter(item => item.kind !== kind || item.id !== asset.id);
+                });
+                refresh();
+            });
+            button.onclick = () => showMediaPicker(kind, asset?.name ?? '添加' + label, asset, add, remove);
+        });
+        host.append(group);
+    }
+}
+
+function renderBasicMedia(body, char) {
+    const cover = body.querySelector('[data-cover-slot]');
+    cover.innerHTML = mediaTile('角色封面', char._avatar ? '更换角色封面' : '添加角色封面', undefined, char._avatar);
+    cover.querySelector('button').onclick = () => document.getElementById('avatar-upload-input').click();
+    renderMediaCollection(body.querySelector('[data-basic-media]'), char, ['avatar', 'vlog', 'card']);
+}
+
+function renderCharacterUnlocksTab(body, char) {
+    body.innerHTML = '<div class="space-y-5"></div>';
+    renderStoryNodeEditor(body, char);
+    renderAchievementEditor(body, char);
+}
+
+function renderOpeningMedia(row, char) {
+    const index = Number(row.dataset.openingMedia);
     const media = char.data.extensions?.aita_media;
-    const videos = (media?.assets ?? []).filter(asset => asset.kind === 'opening_video');
-    if (!videos.length) return '';
-    const selected = media.openings?.[opening];
-    const selectClass = 'rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs';
-    return `<div class="flex flex-wrap gap-3 items-center text-xs text-slate-700 dark:text-slate-200" data-opening-media="${opening}">
-      <label>开场视频 <select data-opening-media-asset class="${selectClass}"><option value="">无</option>
-      ${videos.map(asset => `<option value="${escapeHtml(asset.id)}" ${asset.id === selected?.asset ? 'selected' : ''}>${escapeHtml(asset.name)}</option>`).join('')}
-      </select></label>
-      <label>播放方式 <select data-opening-media-mode class="${selectClass}" ${selected ? '' : 'disabled'}>
-        <option value="manual">手动播放</option><option value="auto" ${selected?.autoplay ? 'selected' : ''}>新故事自动播放</option>
-      </select></label>
-    </div>`;
+    const binding = media?.openings?.[index];
+    const greeting = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][index];
+    const inherited = media?.scenes?.[openingSceneName(greeting)];
+    row.className = mediaSlotsClass;
+    row.innerHTML = '';
+    for (const [kind, field, label] of [['scene_idle', 'idle_asset', '循环待机视频'], ['opening_video', 'asset', '开场视频']]) {
+        const id = binding?.[field];
+        const asset = media?.assets.find(item => item.kind === kind && item.id === (id ?? (kind === 'scene_idle' ? inherited : undefined)));
+        const group = document.createElement('section');
+        group.className = 'space-y-1.5';
+        group.setAttribute('aria-label', label);
+        group.innerHTML = `<h4 class="text-xs font-semibold text-slate-700 dark:text-slate-200">${label}</h4>
+          ${mediaTile(asset?.name ?? label, (asset ? '更换' : '添加') + label, asset)}
+          ${asset ? `<p class="w-24 truncate text-xs text-slate-500" title="${escapeHtml(asset.name)}">${!id ? '继承 · ' : ''}${escapeHtml(asset.name)}</p>` : ''}
+          ${field === 'asset' && id ? `<label class="block text-xs text-slate-500">播放方式
+            <select class="block max-w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1 py-1 text-xs">
+              <option value="manual">手动播放</option>
+              <option value="auto" ${binding.autoplay ? 'selected' : ''}>自动播放</option>
+            </select></label>` : ''}`;
+        const mode = group.querySelector('select');
+        async function update(selected, autoplay = mode?.value === 'auto') {
+            await editCharacterMedia(char, target => {
+                const opening = target.openings[index] ??= {};
+                const previousId = opening[field];
+                if (selected) {
+                    registerMediaAsset(target, selected);
+                    opening[field] = selected.id;
+                    if (field === 'asset') opening.autoplay = autoplay;
+                } else {
+                    delete opening[field];
+                    if (field === 'asset') delete opening.autoplay;
+                    if (!opening.asset && !opening.idle_asset) delete target.openings[index];
+                }
+                if (previousId && previousId !== selected?.id && !mediaAssetIsUsed(target, { kind, id: previousId })) {
+                    target.assets = target.assets.filter(item => item.kind !== kind || item.id !== previousId);
+                }
+            });
+            if (row.isConnected) {
+                renderOpeningMedia(row, char);
+                renderRightSidebar();
+            }
+        }
+        group.querySelector('button').onclick = () => showMediaPicker(kind, label, asset, update,
+            id ? () => update(undefined) : undefined);
+        if (mode) mode.onchange = async () => {
+            mode.disabled = true;
+            try { await update(asset); } catch (error) {
+                mode.value = binding.autoplay ? 'auto' : 'manual';
+                showToast(error.message, 'error');
+            } finally { mode.disabled = false; }
+        };
+        row.append(group);
+    }
+}
+
+function renderSharedIdleMedia(host, char) {
+    const media = char.data.extensions?.aita_media;
+    const locations = new Set([char.data.first_mes, ...(char.data.alternate_greetings ?? [])].map(openingSceneName).filter(Boolean));
+    Object.keys(media?.scenes ?? {}).forEach(location => locations.add(location));
+    if (!locations.size) return;
+    host.innerHTML = `<details class="space-y-2">
+      <summary class="cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200">按地点共用的待机视频</summary>
+      <div class="${mediaSlotsClass}"></div></details>`;
+    const slots = host.querySelector('div');
+    for (const location of locations) {
+        const id = media?.scenes?.[location];
+        const asset = media?.assets.find(item => item.kind === 'scene_idle' && item.id === id);
+        const group = document.createElement('section');
+        group.className = 'space-y-1.5';
+        group.innerHTML = `<h4 class="text-xs text-slate-700 dark:text-slate-200">${escapeHtml(location)}</h4>
+          ${mediaTile(asset?.name ?? location, (asset ? '更换' : '添加') + location + '共用待机', asset)}`;
+        const update = async selected => {
+            await editCharacterMedia(char, target => {
+                if (selected) {
+                    registerMediaAsset(target, selected);
+                    target.scenes = { ...target.scenes, [location]: selected.id };
+                } else delete target.scenes[location];
+                if (id && !mediaAssetIsUsed(target, { kind: 'scene_idle', id })) {
+                    target.assets = target.assets.filter(item => item.kind !== 'scene_idle' || item.id !== id);
+                }
+            });
+            if (host.isConnected) {
+                host.replaceChildren();
+                renderSharedIdleMedia(host, char);
+                if (host.firstElementChild) host.firstElementChild.open = true;
+                host.parentElement.querySelectorAll('[data-opening-media]').forEach(row => renderOpeningMedia(row, char));
+                renderRightSidebar();
+            }
+        };
+        group.querySelector('button').onclick = () => showMediaPicker('scene_idle', location, asset, update, id ? () => update(undefined) : undefined);
+        slots.append(group);
+    }
 }
 
 function renderCharDialogueTab(body, char) {
@@ -3602,7 +3720,7 @@ function renderCharDialogueTab(body, char) {
     body.innerHTML = `
         <div class="w-full space-y-6">
           ${fieldTextarea('f-char-first', '主开场白 (first_mes)', d.first_mes, '对话开始时角色发送的第一条消息。', 6)}
-          ${openingMediaFields(char, 0)}
+          ${ApiService.isOfficial ? '' : '<div data-opening-media="0"></div>'}
 
           <!-- Alternate Greetings -->
           <div class="space-y-3">
@@ -3629,11 +3747,13 @@ function renderCharDialogueTab(body, char) {
                   </div>
                   <div data-dbl-display="alt-g-${i}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words cursor-text hover:border-indigo-400/70" title="双击进入编辑"><span data-dbl-text class="${!g ? 'text-slate-400' : ''}">${escapeHtml(g || '（暂无内容，双击此处进入编辑）')}</span></div>
                   <textarea id="alt-g-${i}" data-dbl-input="alt-g-${i}" data-alt-idx="${i}" rows="3" class="hidden w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-indigo-500 ring-2 ring-indigo-500/20 px-3 py-2 text-sm leading-relaxed focus:outline-none resize-none overflow-hidden">${escapeHtml(g)}</textarea>
-                  ${openingMediaFields(char, i + 1)}
+                  ${ApiService.isOfficial ? '' : `<div data-opening-media="${i + 1}"></div>`}
                 </div>
               `).join('')}
             </div>
           </div>
+
+          ${ApiService.isOfficial ? '' : '<div data-shared-idle></div>'}
 
           <!-- Example Dialogue -->
           <div class="space-y-2">
@@ -3649,20 +3769,10 @@ function renderCharDialogueTab(body, char) {
       `;
 
     const firstEl = document.getElementById('f-char-first');
-    body.querySelectorAll('[data-opening-media]').forEach(row => {
-        const asset = row.querySelector('[data-opening-media-asset]');
-        const mode = row.querySelector('[data-opening-media-mode]');
-        row.onchange = () => {
-            const { openings } = ensureCharacterMedia(char);
-            if (asset.value) openings[row.dataset.openingMedia] = { asset: asset.value, autoplay: mode.value === 'auto' };
-            else {
-                delete openings[row.dataset.openingMedia];
-                mode.value = 'manual';
-            }
-            mode.disabled = !asset.value;
-            saveState();
-        };
-    });
+    if (!ApiService.isOfficial) {
+        body.querySelectorAll('[data-opening-media]').forEach(row => renderOpeningMedia(row, char));
+        renderSharedIdleMedia(body.querySelector('[data-shared-idle]'), char);
+    }
     firstEl.addEventListener('input', () => {
         char.data.first_mes = firstEl.value;
         saveState();
@@ -5068,7 +5178,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             char._updatedAt = Date.now();
             saveState();
             renderAll();
-            showToast('头像已更新', 'success');
+            showToast(ApiService.isOfficial ? '头像已更新' : '封面已更新', 'success');
         };
         reader.readAsDataURL(file);
     });
