@@ -2,6 +2,7 @@ import { HttpError } from '../http';
 import { evaluateStoryLore, loreNumber, lorePosition, loreRole, loreSetting, loreTokenEstimate, storyPlainPattern,
     type StoryEntry, type StoryWorld } from './story-lore';
 import { resolvedPresetPrompts, type StoryPreset } from './story-preset';
+import type { StoryMedia } from './story-media';
 export type { StoryEntry } from './story-lore';
 
 export interface StoryBlock { text: string; speaker?: string; voice_cue?: string }
@@ -21,6 +22,7 @@ export interface StoryCard {
     creator_notes?: string;
     extensions?: {
         world?: string;
+        aita_media?: StoryMedia;
         depth_prompt?: { prompt?: string; depth?: number; role?: number | string };
         regex_scripts?: Array<{ aita_display?: boolean; disabled?: boolean; findRegex?: string; replaceString?: string }>;
     };
@@ -113,6 +115,20 @@ export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock
         if (tail) blocks.push({ text: tail });
     }
     return blocks;
+}
+
+// Some complete model replies use a bare > where the first or last metadata line needs a closing tag.
+export function normalizeStoryReplyTags(raw: string): string {
+    return raw
+        .replace(/^(\s*<场景>)([^<>\r\n]+)>[ \t]*(?=\r?\n)/u, (line, opening: string, fields: string) =>
+            completeStoryTagFields(fields) ? opening + fields + '</场景>' : line)
+        .replace(/(^|\n)([ \t]*<状态>)([^<>\r\n]+)>[ \t]*(?=\s*$)/u, (line, boundary: string, opening: string, fields: string) =>
+            completeStoryTagFields(fields) ? boundary + opening + fields + '</状态>' : line);
+}
+
+function completeStoryTagFields(body: string): boolean {
+    const values = body.split(/[|｜]/u);
+    return values.length === 3 && values.every(value => Boolean(value.trim()));
 }
 
 export function fields(raw: string, tag: '场景' | '状态'): string[] {

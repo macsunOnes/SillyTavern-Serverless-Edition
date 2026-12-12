@@ -210,6 +210,17 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             delete char._originalFile;
         },
+        uploadCharacterMedia(kind, file) {
+            return request(root + '/media/' + encodeURIComponent(kind), new Blob([file], { type: file.type }), 'POST', {
+                'content-type': file.type || 'application/octet-stream', 'x-aita-media-name': encodeURIComponent(file.name),
+            });
+        },
+        characterMediaPath(kind, id) {
+            return root + '/media/' + encodeURIComponent(kind) + '/' + encodeURIComponent(id);
+        },
+        listCharacterMedia(kind, cursor = '') {
+            return request(root + '/media/' + encodeURIComponent(kind) + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+        },
         async publishCharacter(char) {
             const { revision, active_release } = char._aita;
             const release = await request(rolePath(char) + '/publish', { revision, active_release });
@@ -319,11 +330,18 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             const history = nodes.slice(0, -1).slice(-24).map(node => ({
                 role: node.role === 'user' ? 'user' : 'assistant', content: node.content.slice(0, 4000),
             }));
+            const priorTurns = branch.nodes.slice(0, -1).flatMap(node => node.storyTurn ? [node.storyTurn] : []);
+            const prior = priorTurns.at(-1);
+            const nodePreview = char.data.extensions?.aita_media?.nodes?.length ? {
+                scene: prior?.scene, ...prior?.status,
+                seen_ids: [...new Set(priorTurns.flatMap(turn => (turn.node_unlocks ?? []).map(node => node.id)))],
+            } : undefined;
             const response = await fetch(root + '/preview', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
                     ...draftPayload(char), opening_id: String(openingId), input, history, run: true, stream: true, voice_reply: voice,
+                    node_preview: nodePreview,
                     ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
                 }),
             });

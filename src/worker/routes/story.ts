@@ -1,15 +1,20 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
-import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn,
+import { actionSet, blocksFor, clientTurn, expandStoryNames, normalizeStoryReplyTags, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
-import { openingCatalog, publicCharacter, resolveCharacter, storyCatalog, storyCover,
+import { openingCatalog, publicCharacter, publishedOpeningVideo, publishedSceneVideos, resolveCharacter, storyCatalog, storyCover,
     type StoryCharacter, type StoryContent } from './story-characters';
 import { archiveStoryVoice, registerStoryVoiceArchive } from './story-voice-archive';
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
 import { storySampling, type StoryPreset } from './story-preset';
+import { readStoryMedia } from './story-media';
+import { registerStoryAchievements, stageAchievementGrants } from './story-achievements';
+import { storyNodeId, storyNodeUnlocks, type StoryNodeUnlock } from './story-nodes';
+
+type StorySnapshot = ReturnType<typeof clientTurn> & { node_unlocks?: StoryNodeUnlock[] };
 
 interface ActiveStory {
     id: string;
@@ -34,7 +39,10 @@ async function startStory({ env, identity, request }: RouteContext) {
     const actionSetId = crypto.randomUUID();
     const playerName = storyPlayerName(body.player_name);
     const opened = openingTurn(opening.raw, card.name, character, playerName, card.nickname);
-    const turn = clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId);
+    const video = publishedOpeningVideo(character, opening.id);
+    const turn = { ...clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId),
+        opening_id: opening.id,
+        ...(video && { opening_video: video }) };
     const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
     const id = crypto.randomUUID();
     const now = Date.now();
@@ -49,7 +57,8 @@ async function startStory({ env, identity, request }: RouteContext) {
         env.DB.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, raw, turn_json)
             VALUES (?, 0, ?, ?)`).bind(id, opening.raw, JSON.stringify(turn)),
     ]);
-    return json({ session: id, character: publicCharacter(card, character), turn, revision: actionSetId, sequence: 0 });
+    return json({ session: id, character: publicCharacter(card, character), turn, revision: actionSetId, sequence: 0,
+        story_media: { opening_video: video, scene_videos: publishedSceneVideos(character) } });
 }
 
 async function acquireStory(context: RouteContext, id: string): Promise<ActiveStory> {
@@ -82,7 +91,7 @@ async function releaseStory(env: Env, story: Pick<ActiveStory, 'id' | 'lease'>) 
 }
 
 async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], options: string[], shown: string[],
-    actionSetId: string, completed?: { choice: string; raw: string; turn: ReturnType<typeof clientTurn> }) {
+    actionSetId: string, completed?: { choice: string; raw: string; turn: StorySnapshot }) {
     const update = env.DB.prepare(`UPDATE liveavatar_story_turns SET history_json = ?, options_json = ?,
         shown_json = ?, action_set_id = ?, scene_json = COALESCE(?, scene_json),
         title = CASE WHEN title = '' THEN COALESCE(?, '') ELSE title END,
@@ -96,9 +105,39 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
         SELECT id, COALESCE((SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = id), -1) + 1, ?, ?, ?
         FROM liveavatar_story_turns WHERE id = ? AND lease = ? RETURNING sequence`)
         .bind(completed.choice, completed.raw, JSON.stringify(completed.turn), story.id, story.lease));
-    const [result, inserted] = await env.DB.batch<{ sequence: number }>(statements);
+    const grants = stageAchievementGrants(env, story, story.character.card.data.extensions?.aita_media?.achievements,
+        completed?.turn.node_unlocks, Date.now());
+    if (grants) statements.push(grants);
+    const [result, inserted, awarded] = await env.DB.batch<{ sequence?: number; achievement_id?: string }>(statements);
     if (!result?.meta.changes) throw new HttpError(409, '故事已更新，请再试一次。');
-    return inserted?.results[0]?.sequence;
+    return { sequence: inserted?.results[0]?.sequence, achievements: awarded?.results.map(row => row.achievement_id) ?? [] };
+}
+
+async function storyNodeHistory(env: Env, session: string) {
+    const result = await env.DB.batch<{ node_id?: string; opening_id?: string | null }>([
+        env.DB.prepare(`SELECT json_extract(turn_json, '$.opening_id') AS opening_id
+            FROM liveavatar_story_transcript WHERE session_id = ? AND sequence = 0`).bind(session),
+        env.DB.prepare(`SELECT DISTINCT json_extract(unlock.value, '$.id') AS node_id
+            FROM liveavatar_story_transcript AS transcript, json_each(transcript.turn_json, '$.node_unlocks') AS unlock
+            WHERE transcript.session_id = ?`).bind(session),
+    ]);
+    return { openingId: result[0]?.results[0]?.opening_id,
+        seen: new Set(result[1]?.results.flatMap(row => row.node_id ? [row.node_id] : [])) };
+}
+
+async function readUnlockedNodeVideo(context: RouteContext) {
+    const { session, node } = context.params;
+    if (!session || !node || !storyNodeId.test(node)) throw new HttpError(404, '找不到此节点视频。');
+    const story = await context.env.DB.prepare(`SELECT character_id, release_id FROM liveavatar_story_turns AS story
+        WHERE story.id = ? AND story.owner = ? AND EXISTS (
+            SELECT 1 FROM liveavatar_story_transcript AS transcript, json_each(transcript.turn_json, '$.node_unlocks') AS unlock
+            WHERE transcript.session_id = story.id AND json_extract(unlock.value, '$.id') = ?
+        )`).bind(session, context.identity.diagnosticId, node).first<{ character_id: string; release_id: string }>();
+    if (!story) throw new HttpError(404, '找不到此节点视频。');
+    const character = await resolveCharacter(context.env, story.character_id, story.release_id);
+    const video = character.card.data.extensions?.aita_media?.nodes?.find(item => item.id === node)?.video;
+    if (!video) throw new HttpError(404, '找不到此节点视频。');
+    return readStoryMedia(context.env.BUCKET, context.request, 'node_video', video.asset);
 }
 
 async function forkStory(context: RouteContext) {
@@ -235,6 +274,8 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
     const known = body.known_revision === undefined ? null : requireString(body.known_revision, 'known_revision', 36);
     const rows = await context.env.DB.prepare(`WITH head AS (
         SELECT id, COALESCE(NULLIF(action_set_id, ''), id) AS revision, character_id, release_id, options_json,
+            (SELECT json_extract(turn_json, '$.opening_video') FROM liveavatar_story_transcript
+                WHERE session_id = s.id AND sequence = 0) AS opening_video,
             (SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = s.id) AS latest_sequence
         FROM liveavatar_story_turns AS s WHERE id = ?1 AND owner = ?2
     )
@@ -247,7 +288,7 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
             ORDER BY sequence DESC LIMIT 13
         )
     ORDER BY transcript.sequence ASC`).bind(session, context.identity.diagnosticId, before, known, after).all<{
-        revision: string; character_id: string; release_id: string; options_json: string;
+        revision: string; character_id: string; release_id: string; options_json: string; opening_video: string | null;
         latest_sequence: number | null; sequence: number | null; choice: string | null;
         raw: string | null; turn_json: string | null;
     }>();
@@ -275,6 +316,8 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
     const options: string[] = [];
     return json({ ...sync, mode: before !== null ? 'page' : isDelta ? 'delta' : 'snapshot',
         history, options, actions: actionSet(options, head.revision),
+        story_media: { opening_video: head.opening_video ? JSON.parse(head.opening_video) : undefined,
+            scene_videos: publishedSceneVideos(character) },
         has_more: available.length > storyPageSize });
 }
 
@@ -373,8 +416,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     : message);
                 const lastTurn = await context.env.DB.prepare(`SELECT turn_json FROM liveavatar_story_transcript
                     WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ turn_json: string }>();
-                const previousStatus = lastTurn?.turn_json
-                    ? (JSON.parse(lastTurn.turn_json) as { status?: StoryStatus }).status : undefined;
+                const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> : {};
+                const previousStatus = previousTurn.status;
                 emit({ type: 'preview', blocks: [] });
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
@@ -417,7 +460,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         speech?.feed(display);
                         emit({ type: 'preview', blocks: display });
                     }, story.character.preset);
-                    const continuation = withoutStoryPlayerDialogue(raw, card.name, playerInput);
+                    const continuation = normalizeStoryReplyTags(withoutStoryPlayerDialogue(raw, card.name, playerInput));
                     let parsed: StoryTurn;
                     stage = 'format';
                     try {
@@ -435,15 +478,20 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const content = withoutStoryOptions(withoutVoiceCues(continuation));
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn({ ...parsed, blocks: storyDisplayBlocks(parsed.blocks, card) }, actionSetId);
-                    const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block) };
+                    const rules = card.extensions?.aita_media?.nodes;
+                    const nodeHistory = rules?.length ? await storyNodeHistory(context.env, story.id) : undefined;
+                    const unlocks = nodeHistory && storyNodeUnlocks(rules, nodeHistory.openingId, previousTurn, parsed, nodeHistory.seen);
+                    const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block),
+                        ...(unlocks?.length && { node_unlocks: unlocks }) };
                     stage = 'save';
-                    const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
+                    const { sequence, achievements } = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
                         actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
                     saved = true;
                     console.info('Story continuation saved', { session: story.id, sequence, attempt,
                         archivedSceneFallback: format !== story.character });
                     speech?.feed(storyDisplayBlocks(parsed.blocks, card), true);
-                    emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId });
+                    emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId,
+                        ...(achievements.length && { achievement_unlocks: achievements }) });
                     await speech?.finish();
                     if (sequence !== undefined) {
                         await speech?.archive((segment, blocks, chunks) =>
@@ -812,7 +860,27 @@ async function storyRequest(context: RouteContext) {
 }
 
 export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/story') {
-    if (prefix === '/v1/story') registerStoryVoiceArchive(router, prefix);
+    if (prefix === '/v1/story') {
+        registerStoryVoiceArchive(router, prefix);
+        registerStoryAchievements(router, prefix);
+        router.on('GET', prefix + '/node-video/:session/:node', readUnlockedNodeVideo);
+        router.on('GET', prefix + '/opening-video/:id/:release/:opening', async context => {
+            const params = context.params;
+            if (!/^(0|[1-9]\d*)$/u.test(params.opening ?? '')) throw new HttpError(404, '找不到此开场视频。');
+            const character = await resolveCharacter(context.env, params.id, params.release);
+            const video = character.card.data.extensions?.aita_media?.openings?.[params.opening!];
+            if (!video) throw new HttpError(404, '找不到此开场视频。');
+            return readStoryMedia(context.env.BUCKET, context.request, 'opening_video', video.asset);
+        });
+        router.on('GET', prefix + '/scene-video/:id/:release/:asset', async context => {
+            const { id, release, asset } = context.params;
+            const character = await resolveCharacter(context.env, id, release);
+            if (!asset || !Object.values(character.card.data.extensions?.aita_media?.scenes ?? {}).includes(asset)) {
+                throw new HttpError(404, '找不到此场景待机。');
+            }
+            return readStoryMedia(context.env.BUCKET, context.request, 'scene_idle', asset);
+        });
+    }
     router.on('GET', prefix + '/portrait/:id/:release', async context => {
         const character = await resolveCharacter(context.env, context.params.id, context.params.release);
         return storyCover(context.env, character.cover);

@@ -1,7 +1,12 @@
 import { applyD1Migrations, createExecutionContext, env } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
+import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
+import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
+import characterSchema from '../../migrations/0004_liveavatar_story_characters.sql?raw';
+import branchSchema from '../../migrations/0009_aita_story_branches.sql?raw';
 import draftStories from '../../migrations/0010_aita_studio_draft_stories.sql?raw';
+import achievementSchema from '../../migrations/0012_aita_story_achievements.sql?raw';
 import publication from '../../migrations/0006_aita_character_publication.sql?raw';
 import worker from '../../src/worker/index';
 import { storyCatalog } from '../../src/worker/routes/story-characters';
@@ -23,7 +28,10 @@ function send(path: string, body: object, method = 'POST', bindings: Env = actor
 }
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0006_aita_character_publication.sql', publication], ['0010_aita_studio_draft_stories.sql', draftStories]]
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema],
+        ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema],
+        ['0006_aita_character_publication.sql', publication], ['0009_aita_story_branches.sql', branchSchema],
+        ['0010_aita_studio_draft_stories.sql', draftStories], ['0012_aita_story_achievements.sql', achievementSchema]]
         .map(([name, text]) => ({ name: name!, queries: text!.split(';').map(sql => sql.trim()).filter(Boolean) })));
 });
 
@@ -125,6 +133,100 @@ it('holds cover and preset in the published snapshot without exposing draft conf
     const persisted = await env.DB.prepare('SELECT content_json FROM aita_character_releases WHERE release_id = ?')
         .bind(published.release_id).first<{ content_json: string }>();
     expect(JSON.parse(persisted!.content_json).preset).toEqual({ name: '短回复', max_tokens: 400, temperature: 0.2 });
+});
+
+function fixtureVideo(marker: number, codec = 'V_VP8', audioCodec?: string) {
+    const ebml = (id: number[], ...children: Uint8Array[]) => {
+        const payload = children.flatMap(part => [...part]);
+        if (payload.length >= 127) throw new Error('Fixture exceeds its one-byte EBML length');
+        return new Uint8Array([...id, 128 + payload.length, ...payload]);
+    };
+    const string = (text: string) => new TextEncoder().encode(text);
+    const track = (type: number, id: string) =>
+        ebml([0xae], ebml([0x83], new Uint8Array([type])), ebml([0x86], string(id)));
+    const tracks = ebml([0x16, 0x54, 0xae, 0x6b], track(1, codec), ...(audioCodec ? [track(2, audioCodec)] : []));
+    const cluster = ebml([0x1f, 0x43, 0xb6, 0x75], ebml([0xa3], new Uint8Array([0x81, 0, 0, 0x80, marker])));
+    return new Uint8Array([
+        ...ebml([0x1a, 0x45, 0xdf, 0xa3], ebml([0x42, 0x82], string('webm'))),
+        ...ebml([0x18, 0x53, 0x80, 0x67], tracks, cluster),
+    ]);
+}
+
+it('accepts compatible video uploads without overwriting stored object metadata', async () => {
+    const upload = (name: string, bytes: Uint8Array<ArrayBuffer>, bindings: Env = actor, kind = 'vlog') => worker.fetch(
+        new Request(root + '/api/aita-content/media/' + kind, {
+            method: 'POST', body: bytes, headers: { 'x-aita-media-name': name },
+        }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext(),
+    );
+    const clip = fixtureVideo(33, 'V_VP8', 'A_OPUS');
+    expect((await upload('clip.webm', clip, { ...env, AITA_CONTENT_PUBLISHERS: '', AITA_CONTENT_EDITORS: '' })).status).toBe(403);
+    expect((await upload('invalid.webm', new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, ...new Uint8Array(20)]))).status).toBe(422);
+    expect((await upload('vp9.webm', fixtureVideo(33, 'V_VP9'))).status).toBe(422);
+    expect((await upload('vorbis.webm', fixtureVideo(33, 'V_VP8', 'A_VORBIS'))).status).toBe(422);
+    expect((await upload('sound-idle.webm', clip, actor, 'scene_idle')).status).toBe(422);
+    expect((await upload('truncated.webm', clip.slice(0, -1))).status).toBe(422);
+
+    const original = await upload('vlog.webm', clip);
+    expect(original.status).toBe(201);
+    const { id } = await original.json<{ id: string }>();
+    const duplicate = await upload('renamed.webm', clip);
+    expect(duplicate.status).toBe(200);
+    expect(await duplicate.json()).toMatchObject({ id });
+    const object = await env.BUCKET.head('aita-character-media/vlog/' + id);
+    expect(object?.httpMetadata?.contentType).toBe('video/webm');
+    expect(object?.customMetadata?.name).toBe('vlog.webm');
+});
+
+it('publishes distinct opening and idle bindings, and retains them in the pinned story', async () => {
+    const call = (path: string, init?: RequestInit) => worker.fetch(
+        new Request(root + path, init) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext(),
+    );
+    const openingAt = (name: string) => opening.replace('院子', name);
+    const names = ['御书房', '汴州灾民营'];
+    const assets: { id: string; kind: string; name: string }[] = [];
+    for (const [index, kind] of ['opening_video', 'opening_video', 'scene_idle', 'scene_idle'].entries()) {
+        const bytes = fixtureVideo(index);
+        const reply = await call('/api/aita-content/media/' + kind, {
+            method: 'POST', body: bytes, headers: { 'x-aita-media-name': 'isolated-' + index + '.webm' },
+        });
+        expect(reply.status).toBe(201);
+        assets.push(await reply.json<{ id: string; kind: string; name: string }>());
+    }
+    const media = {
+        assets,
+        openings: { '0': { asset: assets[0]!.id, autoplay: false }, '1': { asset: assets[1]!.id, autoplay: true } },
+        scenes: { [names[0]!]: assets[2]!.id, [names[1]!]: assets[3]!.id },
+    };
+    const card = { ...draft.card, data: { ...draft.card.data, first_mes: openingAt(names[0]!),
+        alternate_greetings: [openingAt(names[1]!)], extensions: { aita_media: media } } };
+    const { assets: library } = await (await call('/api/aita-content/media/scene_idle')).json<{ assets: unknown[] }>();
+    expect(library).toEqual(expect.arrayContaining(assets.slice(2)));
+    const slice = await call('/api/aita-content/media/scene_idle/' + assets[3]!.id, { headers: { Range: 'bytes=-1' } });
+    expect(slice.status).toBe(206);
+    const length = fixtureVideo(3).byteLength;
+    expect(slice.headers.get('Content-Range')).toBe(`bytes ${length - 1}-${length - 1}/${length}`);
+    expect([...new Uint8Array(await slice.arrayBuffer())]).toEqual([3]);
+    expect((await send('/opening-media/draft', { ...draft, card }, 'PUT')).status).toBe(200);
+    const publish = await send('/opening-media/publish', { revision: 1, active_release: null });
+    expect(publish.status).toBe(200);
+    const { release_id } = await publish.json<{ release_id: string }>();
+    const sceneVideos = Object.fromEntries(names.map((name, index) =>
+        [name, '/story/scene-video/opening-media/' + release_id + '/' + assets[index + 2]!.id]));
+    for (const [index, name] of names.entries()) {
+        const video = { path: '/story/opening-video/opening-media/' + release_id + '/' + index, autoplay: index === 1 };
+        const body = { character_id: 'opening-media', opening_id: String(index) };
+        const start = await call('/api/liveavatar/story/start', { method: 'POST', body: JSON.stringify(body) });
+        expect(start.status).toBe(200);
+        const opened = await start.json<{ session: string }>();
+        expect(opened).toMatchObject({ character: { scene_videos: sceneVideos }, turn: { scene: [name, '夜', '安静'], opening_video: video } });
+        const resumed = await call('/api/liveavatar/story/resume', { method: 'POST', body: JSON.stringify({ session: opened.session }) });
+        expect(await resumed.json()).toMatchObject({ history: [{ turn: { opening_video: video } }] });
+        const sync = await call('/api/liveavatar/story/resume', {
+            method: 'POST', body: JSON.stringify({ session: opened.session, sync: true }),
+        });
+        expect(await sync.json()).toMatchObject({ story_media: { opening_video: video, scene_videos: sceneVideos } });
+    }
+    expect((await send('/opening-media/draft', { revision: 1, active_release: release_id }, 'DELETE')).status).toBe(200);
 });
 
 it('loads the default Choices prompt and version-checks global edits', async () => {
@@ -262,4 +364,188 @@ it('saves draft story branches through fresh requests without sharing histories'
     expect(await (await read('')).json()).toMatchObject({ stories: expect.arrayContaining([
         expect.objectContaining({ id: 'main' }), expect.objectContaining({ id: branch.id, main_chat: 'main' }),
     ]) });
+});
+
+it('commits and inherits story unlocks and grants a versioned achievement once per account', async () => {
+    const origin = 'https://story.aita.test';
+    const character_id = 'suwantang-unlock';
+    const study = '御书房';
+    const camp = '汴州灾民营';
+    const clip = fixtureVideo(72);
+    const upload = await worker.fetch(new Request(root + '/api/aita-content/media/node_video', {
+        method: 'POST', body: clip, headers: { 'x-aita-media-name': 'camp.webm' },
+    }) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    expect(upload.status).toBe(201);
+    const asset = await upload.json<{ id: string; kind: string; name: string }>();
+    const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0);
+    const mp3 = Uint8Array.of(0xff, 0xfb, 0x90, 0x64, 0, 0, 0, 0, 0, 0, 0, 0);
+    async function uploadReward(kind: string, bytes: Uint8Array<ArrayBuffer>, expectedStatus = 201) {
+        const response = await worker.fetch(new Request(root + '/api/aita-content/media/' + kind, {
+            method: 'POST', body: bytes, headers: { 'x-aita-media-name': 'fixture' },
+        }) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+        expect(response.status).toBe(expectedStatus);
+        return response.json<{ id: string; kind: string; name: string }>();
+    }
+    const badge = await uploadReward('achievement_badge', png);
+    await uploadReward('reward_voice', png, 422);
+    const rewards = [await uploadReward('reward_video', clip), await uploadReward('reward_voice', mp3), await uploadReward('reward_card', png)];
+    const award = { id: 'camp-merit', name: '赈济之功', description: '初至灾民营或获得苏晚棠信任', badge: badge.id,
+        rewards: rewards.map(reward => ({ kind: reward.kind, name: reward.kind, asset: reward.id })) };
+    const greeting = (scene: string) => `<场景>${scene}|夜|安静</场景>
+<状态>39|平静|等陛下答复。</状态>
+苏晚棠：「陛下，请看这封折子。」`;
+    const nodes = [
+        { id: 'camp-arrival', name: '初至灾民营', trigger: { type: 'enter_scene', scene: camp },
+            video: { asset: asset.id, autoplay: true }, achievement_id: award.id },
+        { id: 'court-trust', name: '愿意托付', opening_id: '0', trigger: { type: 'affinity_crosses', threshold: 40 }, achievement_id: award.id },
+    ];
+    const configured = { ...draft, card: { ...draft.card, data: { name: '苏晚棠', first_mes: greeting(study),
+        alternate_greetings: [greeting(camp)], extensions: { aita_media: { assets: [asset, badge, ...rewards], nodes, achievements: [award] } } } } };
+    const invalid = structuredClone(configured);
+    invalid.card.data.extensions.aita_media.nodes[0]!.achievement_id = 'unknown';
+    expect((await send('/' + character_id + '/draft', invalid, 'PUT')).status).toBe(422);
+    expect((await send('/' + character_id + '/draft', configured, 'PUT')).status).toBe(200);
+    expect((await send('/' + character_id + '/publish', { revision: 1, active_release: null })).status).toBe(200);
+    await env.DB.batch([
+        env.DB.prepare('CREATE TABLE accounts (id TEXT PRIMARY KEY, issuer TEXT NOT NULL)'),
+        env.DB.prepare('CREATE TABLE sessions (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL)'),
+        env.DB.prepare('CREATE TABLE linked_identities (account_id TEXT NOT NULL)'),
+        env.DB.prepare('CREATE TABLE contacts (account_id TEXT NOT NULL, channel TEXT NOT NULL)'),
+        env.DB.prepare(`INSERT OR REPLACE INTO ai_capability_profiles
+            (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`),
+    ]);
+    async function account() {
+        const id = crypto.randomUUID();
+        const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+            .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+        const digestBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+        const digest = btoa(String.fromCharCode(...new Uint8Array(digestBytes)))
+            .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+        await env.DB.batch([
+            env.DB.prepare('INSERT INTO accounts VALUES (?, ?)').bind(id, 'https://accounts.google.com'),
+            env.DB.prepare('INSERT INTO sessions VALUES (?, ?, ?)').bind(digest, id, Math.floor(Date.now() / 1000) + 60),
+        ]);
+        return token;
+    }
+    const [owner, other] = await Promise.all([account(), account()]);
+    let modelReply = '';
+    const run = vi.fn(async () => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: modelReply } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const bindings = { ...actor, AITA_ACCOUNTS: env.DB, AITA_STORY_ORIGIN: origin, AI: { run } as unknown as Ai };
+    function app(path: string, body?: object, token = owner, range?: string) {
+        const headers = new Headers({ Host: new URL(origin).host, Authorization: 'Bearer ' + token });
+        if (body) headers.set('Content-Type', 'application/json');
+        if (range) headers.set('Range', range);
+        return worker.fetch(new Request(origin + '/v1/story/' + path, { headers,
+            ...(body && { method: 'POST', body: JSON.stringify(body) }) }) as Parameters<typeof worker.fetch>[0],
+        bindings, createExecutionContext());
+    }
+    async function open(opening_id = '0') {
+        const response = await app('start', { character_id, opening_id });
+        expect(response.status).toBe(200);
+        const story = await response.json<{ session: string; turn: { node_unlocks?: unknown[] } }>();
+        expect(story.turn.node_unlocks).toBeUndefined();
+        return story.session;
+    }
+    async function finish(session: string, scene: string, affinity: number, dialogue: string, abbreviatedTags = false) {
+        modelReply = `<场景>${scene}|夜|灯亮${abbreviatedTags ? '>' : '</场景>'}\n苏晚棠：「${dialogue}」\n<状态>${affinity}|平静|再看看。${abbreviatedTags ? '>' : '</状态>'}`;
+        const response = await app('say', { session, text: '接着说。' });
+        expect(response.status).toBe(200);
+        const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+        expect(events.at(-1)?.type).toBe('final');
+        return events.at(-1);
+    }
+    const catalog = 'achievements/' + character_id;
+    const achievement = catalog + '/' + award.id;
+    expect(await (await app(catalog)).json()).toMatchObject({
+        achievements: [{ name: award.name, status: 'locked', rewards: [], badge_path: '/story/' + achievement + '/badge' }],
+    });
+    expect((await app(achievement + '/badge')).status).toBe(200);
+    expect((await app(achievement + '/claim', {})).status).toBe(404);
+    expect((await app(achievement + '/reward/0')).status).toBe(404);
+    const session = await open();
+    const campStart = await open('1');
+    const video = (id: string) => 'node-video/' + id + '/camp-arrival';
+    expect((await app(video(session))).status).toBe(404);
+    expect((await finish(campStart, camp, 40, '营里备了热粥。')).turn.node_unlocks).toBeUndefined();
+    const mention = await finish(session, study, 39, '汴州灾民营的事还要禀明陛下。');
+    expect(mention.turn.node_unlocks).toBeUndefined();
+    const reached = await finish(session, camp, 40, '陛下，请看帐外排队的百姓。', true);
+    expect(reached.turn.node_unlocks).toEqual([
+        { id: 'camp-arrival', name: '初至灾民营', video: { autoplay: true }, achievement_id: award.id },
+        { id: 'court-trust', name: '愿意托付', achievement_id: award.id },
+    ]);
+    expect(reached.achievement_unlocks).toEqual([award.id]);
+    expect((await app(achievement + '/reward/0')).status).toBe(404);
+    expect(await (await app(catalog)).json()).toMatchObject({
+        achievements: [{ status: 'claimable', awarded_at: expect.any(Number), rewards: [] }],
+    });
+    // A fresh device uses a second session token issued for the same account.
+    const secondToken = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+    const digestOf = async (token: string) => btoa(String.fromCharCode(...new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+    await env.DB.prepare(`INSERT INTO sessions SELECT ?, account_id, expires_at FROM sessions WHERE id = ?`)
+        .bind(await digestOf(secondToken), await digestOf(owner)).run();
+    const firstClaim = await app(achievement + '/claim', {}, secondToken);
+    expect(firstClaim.status).toBe(200);
+    const claimed = await firstClaim.json<{ claimed_at: number; rewards: unknown[] }>();
+    expect(claimed.rewards).toHaveLength(3);
+    expect(await (await app(achievement + '/claim', {})).json()).toEqual(claimed);
+    expect((await app(achievement + '/claim', {}, other)).status).toBe(404);
+    for (const [index, [bytes, mime]] of ([[clip, 'video/webm'], [mp3, 'audio/mpeg'], [png, 'image/png']] as const).entries()) {
+        const path = achievement + '/reward/' + index;
+        expect((await app(path, undefined, other)).status).toBe(404);
+        const fetched = await app(path, undefined, secondToken, 'bytes=-1');
+        expect(fetched.status).toBe(206);
+        expect(fetched.headers.get('Content-Type')).toBe(mime);
+        expect(fetched.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await fetched.arrayBuffer()).toEqual(bytes.slice(-1).buffer);
+    }
+    expect(await (await app('resume', { session, sync: true })).json()).toMatchObject({
+        history: expect.arrayContaining([{ sequence: reached.sequence, choice: '接着说。', turn: reached.turn }]),
+    });
+    const received = await app(video(session), undefined, owner, 'bytes=-1');
+    expect(received.status).toBe(206);
+    expect(received.headers.get('Content-Type')).toBe('video/webm');
+    expect(received.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await received.arrayBuffer()).toEqual(clip.slice(-1).buffer);
+    expect((await app(video(session), undefined, other)).status).toBe(404);
+    await finish(session, study, 39, '奏折还留在桌上。');
+    expect((await finish(session, camp, 41, '请随我去粮仓。')).turn.node_unlocks).toBeUndefined();
+
+    const before = await (await app('fork', { session, sequence: 0 })).json<{ session: string }>();
+    const after = await (await app('fork', { session, sequence: reached.sequence })).json<{ session: string }>();
+    expect((await app(video(before.session))).status).toBe(404);
+    expect((await app(video(after.session))).status).toBe(200);
+    const branchArrival = await finish(before.session, camp, 40, '这里是安置伤员的帐篷。');
+    expect(branchArrival.turn.node_unlocks).toHaveLength(2);
+    expect(branchArrival.achievement_unlocks).toBeUndefined();
+    expect((await finish(after.session, camp, 42, '名单已经送到了。')).turn.node_unlocks).toBeUndefined();
+
+    const preview = await send('/preview', { ...configured, opening_id: '0', input: '带我去灾民营。', run: true,
+        node_preview: { scene: [study, '夜', '安静'], affinity: 39, mood: '平静', thought: '静候。', seen_ids: ['court-trust'] },
+    }, 'POST', bindings);
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ reply: { node_unlocks: [reached.turn.node_unlocks[0]] } });
+    const current = await env.DB.prepare('SELECT release_id FROM aita_character_directory WHERE character_id = ?')
+        .bind(character_id).first<{ release_id: string }>();
+    const changed = structuredClone(configured);
+    changed.revision = 1;
+    changed.card.data.extensions.aita_media.achievements[0]!.name = '新版荣誉';
+    changed.card.data.extensions.aita_media.achievements[0]!.rewards = [];
+    expect((await send('/' + character_id + '/draft', changed, 'PUT')).status).toBe(200);
+    expect((await send('/' + character_id + '/publish', { revision: 2, active_release: current!.release_id })).status).toBe(200);
+    expect(await (await app(catalog)).json()).toMatchObject({ achievements: [claimed] });
+    expect(await (await app(catalog, undefined, other)).json()).toMatchObject({
+        achievements: [{ name: '新版荣誉', status: 'locked', rewards: [] }],
+    });
+    const published = await env.DB.prepare('SELECT release_id FROM aita_character_directory WHERE character_id = ?')
+        .bind(character_id).first<{ release_id: string }>();
+    expect((await send('/' + character_id + '/draft', { revision: 2, active_release: published!.release_id }, 'DELETE')).status).toBe(200);
+    expect(await (await app(catalog, undefined, secondToken)).json()).toMatchObject({ achievements: [claimed] });
+    expect((await app(achievement + '/reward/0', undefined, secondToken)).status).toBe(200);
 });
