@@ -150,6 +150,30 @@ async function forkStory(context: RouteContext) {
 
 async function listStories({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
+    if (body.scope === 'account') {
+        const { results } = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt,
+            character_id, release_id, main_chat, fork_sequence
+            FROM liveavatar_story_turns WHERE owner = ? ORDER BY updated_at DESC, id ASC`)
+            .bind(identity.diagnosticId).all<{ character_id: string; release_id: string; session: string }>();
+        const catalog = env.STORY_CATALOG ?? env.DB;
+        const releases = [...new Set(results.map(row => row.release_id).filter(Boolean))];
+        const cardsByRelease = new Map<string, { name: string | null; cover: string | null }>();
+        for (let offset = 0; offset < releases.length; offset += 100) {
+            const batch = releases.slice(offset, offset + 100);
+            const { results: cards } = await catalog.prepare(`SELECT character_id, release_id,
+                json_extract(content_json, '$.card.data.name') AS name,
+                json_extract(content_json, '$.cover') AS cover FROM aita_character_releases
+                WHERE release_id IN (${batch.map(() => '?').join(', ')})`)
+                .bind(...batch).all<{ character_id: string; release_id: string; name: string | null; cover: string | null }>();
+            for (const card of cards) cardsByRelease.set(JSON.stringify([card.character_id, card.release_id]), card);
+        }
+        const sessions = results.map(row => {
+            const card = cardsByRelease.get(JSON.stringify([row.character_id, row.release_id]));
+            return { ...row, character_name: card?.name ?? undefined,
+                portrait_path: card?.cover ? `/story/portrait/${row.character_id}/${row.release_id}` : undefined };
+        });
+        return json({ sessions });
+    }
     const provided = body.character_id;
     const id = typeof provided === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/u.test(provided)
         ? provided : (await resolveCharacter(env, provided)).id;
@@ -327,6 +351,9 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
     const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(125_000)]);
     const encoder = new TextEncoder();
     let speech: StorySpeech | undefined;
+    let stage = 'history';
+    let attempt = 0;
+    let saved = false;
     const stream = new ReadableStream<Uint8Array>({
         start(controller) {
             const emit = (event: Record<string, unknown>) => {
@@ -347,6 +374,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
                     const retry = budget === 1024;
+                    attempt++;
                     if (retry) {
                         speech?.cancel();
                         if (voice) emit({ type: 'voice.reset' });
@@ -359,6 +387,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     let nextUpdate = 0;
                     const instruction = storyReplyInstruction(card, story.character, story.scene, previousStatus, playerName, voice, retry);
                     const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory, instruction, false, playerName, story.character.preset);
+                    stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
                         const blocks = blocksFor(withoutStoryPlayerDialogue(text, card.name, playerInput), card.name, voice);
@@ -374,6 +403,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     }, story.character.preset);
                     const continuation = withoutStoryPlayerDialogue(raw, card.name, playerInput);
                     let parsed: StoryTurn;
+                    stage = 'format';
                     try {
                         parsed = parseTurn(continuation, card.name, voice, story.character, story.scene, previousStatus);
                         if (lastDialogue && storyDialogueSignature(parsed.blocks) === lastDialogue) {
@@ -390,8 +420,11 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn({ ...parsed, blocks: storyDisplayBlocks(parsed.blocks, card) }, actionSetId);
                     const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block) };
+                    stage = 'save';
                     const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
                         actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
+                    saved = true;
+                    console.info('Story continuation saved', { session: story.id, sequence, attempt });
                     speech?.feed(storyDisplayBlocks(parsed.blocks, card), true);
                     emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId });
                     await speech?.finish();
@@ -399,8 +432,15 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 }
             };
             context.execution.waitUntil(complete()
-                .catch(error => emit({ type: 'error', error: error instanceof HttpError ? error.message : '云端剧情暂不可用。' }))
+                .catch(error => {
+                    if (!signal.aborted) {
+                        console.warn('Story continuation failed', { session: story.id, stage, attempt, saved,
+                            status: error instanceof HttpError ? error.status : undefined });
+                    }
+                    emit({ type: 'error', error: error instanceof HttpError ? error.message : '云端剧情暂不可用。' });
+                })
                 .finally(async () => {
+                    if (signal.aborted && !saved) console.warn('Story continuation interrupted', { session: story.id, stage, attempt });
                     speech?.cancel();
                     try {
                         await releaseStory(context.env, story);

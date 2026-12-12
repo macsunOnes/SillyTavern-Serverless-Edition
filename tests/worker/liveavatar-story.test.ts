@@ -128,10 +128,18 @@ it('removes a test character from the catalog while its existing story stays pla
     expect((await storyCatalog(env)).map(character => character.id)).not.toContain(character_id);
     expect((await send(story + 'start', { character_id })).status).toBe(404);
     expect(await (await send(story + 'list', { character_id })).json()).toMatchObject({ sessions: [{ session }] });
+    expect(await (await send(story + 'list', { scope: 'account' })).json()).toMatchObject({
+        sessions: expect.arrayContaining([{ session, character_id, release_id, character_name: '苏清漪',
+            title: '', updatedAt: expect.any(Number), main_chat: null, fork_sequence: null }]),
+    });
     const resumed = await send(story + 'resume', { session, character_id });
     expect(await resumed.json()).toMatchObject({ session, character: { release_id } });
     const continuation = await send(story + 'say', { session, text: '赵乾现在是什么修为？' });
     expect(await continuation.text()).toContain('"type":"final"');
+    expect(await (await send(story + 'resume', { session, sync: true })).json()).toMatchObject({
+        latest_sequence: 1, history: [expect.objectContaining({ sequence: 0 }),
+            expect.objectContaining({ sequence: 1, choice: '赵乾现在是什么修为？' })],
+    });
 });
 
 it('applies the current player name to each new turn while preserving the saved opening and submitted text', async () => {
@@ -573,6 +581,11 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     expect(await env.DB.prepare('SELECT owner FROM liveavatar_story_turns WHERE id = ?').bind(session).first()).toBeNull();
     expect((await send('/v1/story/resume', owner.token, { session })).status).toBe(200);
     expect((await send('/v1/story/resume', other.token, { session }, { 'X-Aita-Account-ID': owner.id })).status).toBe(404);
+    const ownerHistory = await send('/v1/story/list', owner.token, { scope: 'account' });
+    expect(ownerHistory.headers.get('Cache-Control')).toBe('no-store');
+    expect(await ownerHistory.json()).toMatchObject({ sessions: [{ session, character_name: '苏清漪' }] });
+    const otherHistory = await send('/v1/story/list', other.token, { scope: 'account' }, { 'X-Aita-Account-ID': owner.id });
+    expect(await otherHistory.json()).toEqual({ sessions: [] });
     expect((await send('/api/aita-content/choices', owner.token)).status).toBe(403);
     expect((await send('/aita-characters.html', owner.token)).status).toBe(403);
 });
