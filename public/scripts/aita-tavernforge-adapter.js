@@ -332,6 +332,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
                     ...draftPayload(char), opening_id: String(openingId), input, history, run: true, stream: true, voice_reply: voice,
+                    progression: branch.nodes.slice(0, -1).findLast(node => node.role === 'char')?.storyTurn?.progression,
                     ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
                 }),
             });
