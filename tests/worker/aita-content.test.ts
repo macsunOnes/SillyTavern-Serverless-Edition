@@ -37,6 +37,33 @@ it('keeps invalid openings out of the directory and reports both missing fields'
     expect(await storyCatalog(env)).toEqual([]);
 });
 
+it('strictly reads the current shared world book without a missing-file placeholder', async () => {
+    function world(action: string, payload: object) {
+        return worker.fetch(new Request(root + '/api/worldinfo/' + action, {
+            method: 'POST', body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' },
+        }) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    }
+    const file = 'world-for-new-role';
+    expect((await world('get', { name: file, required: true })).status).toBe(404);
+    expect(await (await world('get', { name: file })).json()).toEqual({ entries: {} });
+    expect((await world('get', { name: 'Eldoria', required: true })).status).toBe(200);
+
+    const data = { name: '最新世界书', entries: { 0: { content: '城门入夜后关闭。' } } };
+    expect((await world('edit', { name: file, data })).status).toBe(200);
+    const loaded = await (await world('get', { name: file, required: true })).json<typeof data>();
+    expect(loaded).toEqual(data);
+    const card = { ...draft.card, data: { ...draft.card.data, extensions: { world: file } } };
+    expect((await send('/new-with-world/draft', { ...draft, card, world: loaded }, 'PUT')).status).toBe(200);
+    const response = await worker.fetch(new Request(root + '/api/aita-content/new-with-world/draft') as
+        Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    expect(await response.json()).toMatchObject({
+        draft: {
+            card: { data: { extensions: { world: file } } },
+            world: { name: data.name, entries: [{ content: '城门入夜后关闭。' }] },
+        },
+    });
+});
+
 it('allows deleting a test world book only after draft and active release links are removed', async () => {
     const name = 'test-linked-book';
     const bindings = { ...actor, AITA_CONTENT: env.DB };

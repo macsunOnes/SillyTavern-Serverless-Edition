@@ -108,8 +108,7 @@ function openModal({ title, bodyHtml, confirmText = '确认', confirmClass = 'bg
         okBtn.className = `px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${confirmClass}`;
         okBtn.textContent = confirmText;
         okBtn.addEventListener('click', () => {
-            onConfirm();
-            closeModal();
+            if (onConfirm() !== false) closeModal();
         });
         footer.appendChild(okBtn);
     }
@@ -1893,6 +1892,157 @@ function getSelectedCharacter() {
 
 function getSelectedLorebook() {
     return state.lorebooks.find(l => l._id === state.selectedLoreId) || state.lorebooks[0] || null;
+}
+
+function createBlankCharacter(name) {
+    return normalizeImportedCharacter({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name, description: '', personality: '', scenario: '', first_mes: '', mes_example: '',
+            tags: ['原创'], creator: '', character_version: '1.0.0',
+        },
+    });
+}
+
+function selectCreatedCharacter(char, book) {
+    state.mode = 'characters';
+    state.characters.unshift(char);
+    state.selectedCharId = char._id;
+    if (book) state.selectedLoreId = book._id;
+    state.charTab = 'basic';
+    saveState();
+    toggleMobileSidebar(false);
+    renderAll();
+}
+
+function openCreateStudioCharacter() {
+    const available = state.lorebooks.filter(book => book._stFileId);
+    const blank = normalizeImportedLorebook({ entries: {} });
+    const char = createBlankCharacter('新角色');
+    let selection = 0;
+
+    openModal({
+        title: '新建角色',
+        bodyHtml: `
+          <div class="grid gap-3">
+            <label for="new-char-name" class="font-medium">角色名称</label>
+            <input id="new-char-name" class="w-full rounded-lg border px-3 py-2 bg-transparent" maxlength="120" value="新角色">
+            <label for="new-char-world" class="font-medium">世界书</label>
+            <select id="new-char-world" class="w-full rounded-lg border px-3 py-2 bg-white dark:bg-slate-800">
+              <option value="">创建并绑定专属空白世界书</option>
+              ${available.map(book => `<option value="${escapeHtml(book._id)}">${escapeHtml(book.name)}</option>`).join('')}
+            </select>
+            <div id="new-char-world-preview" class="max-h-48 overflow-auto grid gap-2 text-xs" aria-live="polite"></div>
+            <p id="new-char-error" class="text-xs text-rose-600" role="alert"></p>
+          </div>`,
+        confirmText: '创建角色',
+        onConfirm: () => {
+            void submit();
+            return false;
+        },
+    });
+
+    const name = document.getElementById('new-char-name');
+    const choice = document.getElementById('new-char-world');
+    const preview = document.getElementById('new-char-world-preview');
+    const errorText = document.getElementById('new-char-error');
+    const controls = [name, choice, ...document.querySelectorAll('#modal-close, #modal-footer button')];
+    const originalBook = () => available.find(book => book._id === choice.value);
+
+    function showWorldbook(book) {
+        preview.replaceChildren();
+        const entries = Object.values(book.entries).filter(entry => !entry.disable);
+        const count = document.createElement('p');
+        count.textContent = '已读取 ' + book.name + ' · ' + entries.length + ' 条启用条目';
+        preview.append(count);
+        for (const entry of entries) {
+            const details = document.createElement('details');
+            const title = document.createElement('summary');
+            title.textContent = entry.comment || '未命名条目';
+            const content = document.createElement('p');
+            content.className = 'mt-1 whitespace-pre-wrap break-words';
+            content.textContent = entry.content;
+            details.append(title, content);
+            preview.append(details);
+        }
+    }
+
+    async function previewSelection() {
+        const version = ++selection;
+        const book = originalBook();
+        errorText.textContent = '';
+        preview.textContent = book ? '正在读取世界书…' : '';
+        if (!book) return;
+        try {
+            const current = await ApiService.readLorebook(book);
+            if (version === selection) showWorldbook(current);
+        } catch (error) {
+            if (version === selection) {
+                preview.textContent = '';
+                errorText.textContent = error.message;
+            }
+        }
+    }
+
+    async function submit() {
+        const value = name.value.trim();
+        if (!value) {
+            errorText.textContent = '请填写角色名称。';
+            name.focus();
+            return;
+        }
+        controls.forEach(control => { control.disabled = true; });
+        ++selection;
+        errorText.textContent = '';
+        const previous = originalBook();
+        let book;
+        try {
+            if (previous) {
+                book = await ApiService.readLorebook(previous);
+                showWorldbook(book);
+            } else {
+                book = blank;
+                book.name = value + ' · 世界书';
+                await ApiService.saveLorebook(book);
+            }
+            char.data.name = value;
+            char.data.extensions.world = book._stFileId;
+            char._linkedLoreIds = [book._id];
+            try {
+                await ApiService.saveCharacter(char, [book]);
+            } catch (failure) {
+                const saved = await ApiService.readCharacterDraft(char).catch(() => null);
+                if (saved?.draft.card.data.extensions?.world !== book._stFileId) throw failure;
+                char._aita = saved;
+            }
+            if (!previous) {
+                state.lorebooks.unshift(book);
+                markSaved(book);
+            } else if (savedRecords.get(previous._id) === recordFingerprint(previous)) {
+                const index = state.lorebooks.indexOf(previous);
+                if (index !== -1) state.lorebooks[index] = book;
+                markSaved(book);
+            }
+            markSaved(char);
+            closeModal();
+            selectCreatedCharacter(char, book);
+            showToast('已创建角色并绑定世界书', 'success');
+        } catch (failure) {
+            errorText.textContent = failure.message;
+            // The delete route refuses to remove a book already bound to a saved draft.
+            if (!previous && blank._stFileId) {
+                await ApiService.deleteLorebook(blank).catch(() => {
+                    errorText.textContent += ' 专属书的清理状态待确认，可重试创建或刷新后核对。';
+                });
+            }
+        } finally {
+            controls.forEach(control => { control.disabled = false; });
+        }
+    }
+
+    choice.addEventListener('change', previewSelection);
+    name.focus();
 }
 
 function renderAll() {
@@ -4315,24 +4465,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     document.getElementById('btn-create-new').addEventListener('click', () => {
         if (state.mode === 'characters') {
-            const newChar = normalizeImportedCharacter({
-                spec: 'chara_card_v2',
-                spec_version: '2.0',
-                data: {
-                    name: '新角色',
-                    description: '',
-                    personality: '',
-                    scenario: '',
-                    first_mes: '',
-                    mes_example: '',
-                    tags: ['原创'],
-                    creator: '',
-                    character_version: '1.0.0',
-                },
-            });
-            state.characters.unshift(newChar);
-            state.selectedCharId = newChar._id;
-            state.charTab = 'basic';
+            if (!ApiService.isOfficial) {
+                openCreateStudioCharacter();
+                return;
+            }
+            const newChar = createBlankCharacter('新角色');
+            selectCreatedCharacter(newChar);
+            showToast('已新建', 'success');
+            return;
         } else {
             const newLore = {
                 _id: uidGen('lore'),
