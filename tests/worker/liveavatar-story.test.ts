@@ -10,7 +10,7 @@ import { Router } from '../../src/worker/router';
 import { resolveCharacter, storyCatalog } from '../../src/worker/routes/story-characters';
 import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
-import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
+import { normalizeStoryReplyTags, parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
 import { boundStoryPersona, registerStoryRoutes, renderPersonaPrompt } from '../../src/worker/routes/story';
 import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
@@ -86,6 +86,20 @@ beforeAll(async () => {
         [{ keys: ['赵乾'], content: '赵乾的修为是炼气圆满。' }]);
     await env.DB.prepare(`INSERT INTO ai_capability_profiles
         (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
+});
+
+it('repairs complete model metadata only on the leading scene and trailing state lines', () => {
+    const reply = '<场景>汴州灾民营｜深秋晨｜寒风卷尘>\r\n苏晚棠：「陛下，请看粮册。」\r\n<状态>32｜紧张｜账目对不上。>';
+    const normalized = normalizeStoryReplyTags(reply);
+    expect(parseTurn(normalized, '苏晚棠', false, { scenePolicy: 'required' })).toMatchObject({
+        scene: ['汴州灾民营', '深秋晨', '寒风卷尘'], status: { affinity: 32, mood: '紧张', thought: '账目对不上。' },
+    });
+    for (const other of [
+        '她对陛下一礼。\n<场景>汴州灾民营|清晨|寒风>',
+        '<场景>汴州灾民营|清晨>',
+        '<场景>汴州灾民营|清晨|寒风>她递过粮册。',
+        '她对陛下一礼。\n<状态>32|紧张|账目对不上。>\n太监推开门。',
+    ]) expect(normalizeStoryReplyTags(other)).toBe(other);
 });
 
 it('keeps existing QA stories on their pinned card while opening new stories with the published card', async () => {

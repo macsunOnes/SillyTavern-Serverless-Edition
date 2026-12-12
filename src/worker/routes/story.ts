@@ -1,7 +1,7 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
-import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn,
+import { actionSet, blocksFor, clientTurn, expandStoryNames, normalizeStoryReplyTags, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
@@ -460,7 +460,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         speech?.feed(display);
                         emit({ type: 'preview', blocks: display });
                     }, story.character.preset);
-                    const continuation = withoutStoryPlayerDialogue(raw, card.name, playerInput);
+                    const continuation = normalizeStoryReplyTags(withoutStoryPlayerDialogue(raw, card.name, playerInput));
                     let parsed: StoryTurn;
                     stage = 'format';
                     try {

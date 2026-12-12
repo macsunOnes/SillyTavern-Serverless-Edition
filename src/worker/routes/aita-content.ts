@@ -7,7 +7,7 @@ import { parseStoryPreset } from './story-preset';
 import { StorySpeech, storyVoiceSample } from './story-fish';
 import { listStoryMedia, parseStoryMedia, readStoryMedia, uploadStoryMedia, verifyStoryMedia } from './story-media';
 import { storyNodeId, storyNodeUnlocks } from './story-nodes';
-import { blocksFor, fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
+import { blocksFor, fields, normalizeStoryReplyTags, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage } from './story-format';
 
 declare global {
@@ -434,7 +434,7 @@ async function previewDraft(context: RouteContext) {
             const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
                 signal, text => emit({ type: 'preview', blocks: storyDisplayBlocks(blocksFor(withoutStoryPlayerDialogue(text, card.name, input), card.name, voice), card) }), draft.preset);
             try {
-                const reply = parseTurn(withoutStoryPlayerDialogue(raw, card.name, input), card.name, voice, draft,
+                const reply = parseTurn(normalizeStoryReplyTags(withoutStoryPlayerDialogue(raw, card.name, input)), card.name, voice, draft,
                     scene, status);
                 const unlocks = storyNodeUnlocks(rules, opening.id, { ...(scene && { scene }), ...(status && { status }) }, reply, seen);
                 return { ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card),

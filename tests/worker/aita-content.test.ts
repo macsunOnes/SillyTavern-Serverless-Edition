@@ -449,8 +449,8 @@ it('commits and inherits story unlocks and grants a versioned achievement once p
         expect(story.turn.node_unlocks).toBeUndefined();
         return story.session;
     }
-    async function finish(session: string, scene: string, affinity: number, dialogue: string) {
-        modelReply = `<场景>${scene}|夜|灯亮</场景>\n苏晚棠：「${dialogue}」\n<状态>${affinity}|平静|再看看。</状态>`;
+    async function finish(session: string, scene: string, affinity: number, dialogue: string, abbreviatedTags = false) {
+        modelReply = `<场景>${scene}|夜|灯亮${abbreviatedTags ? '>' : '</场景>'}\n苏晚棠：「${dialogue}」\n<状态>${affinity}|平静|再看看。${abbreviatedTags ? '>' : '</状态>'}`;
         const response = await app('say', { session, text: '接着说。' });
         expect(response.status).toBe(200);
         const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
@@ -472,7 +472,7 @@ it('commits and inherits story unlocks and grants a versioned achievement once p
     expect((await finish(campStart, camp, 40, '营里备了热粥。')).turn.node_unlocks).toBeUndefined();
     const mention = await finish(session, study, 39, '汴州灾民营的事还要禀明陛下。');
     expect(mention.turn.node_unlocks).toBeUndefined();
-    const reached = await finish(session, camp, 40, '陛下，请看帐外排队的百姓。');
+    const reached = await finish(session, camp, 40, '陛下，请看帐外排队的百姓。', true);
     expect(reached.turn.node_unlocks).toEqual([
         { id: 'camp-arrival', name: '初至灾民营', video: { autoplay: true }, achievement_id: award.id },
         { id: 'court-trust', name: '愿意托付', achievement_id: award.id },
