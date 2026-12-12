@@ -385,7 +385,16 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     signal.addEventListener('abort', () => thisSpeech?.cancel(), { once: true });
                     let previous = '';
                     let nextUpdate = 0;
-                    const instruction = storyReplyInstruction(card, story.character, story.scene, previousStatus, playerName, voice, retry);
+                    let format: Pick<StoryCharacter, 'scenePolicy'> = story.character;
+                    if (retry && format.scenePolicy === 'required' && story.scene?.length === 3
+                        && story.scene.every(value => value.trim())) {
+                        stage = 'catalog';
+                        const catalog = context.env.STORY_CATALOG ?? context.env.DB;
+                        const listed = await catalog.prepare('SELECT 1 FROM aita_character_directory WHERE character_id = ?')
+                            .bind(story.character.id).first();
+                        if (!listed) format = { scenePolicy: 'inherit' };
+                    }
+                    const instruction = storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry);
                     const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory, instruction, false, playerName, story.character.preset);
                     stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
@@ -405,7 +414,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     let parsed: StoryTurn;
                     stage = 'format';
                     try {
-                        parsed = parseTurn(continuation, card.name, voice, story.character, story.scene, previousStatus);
+                        parsed = parseTurn(continuation, card.name, voice, format, story.scene, previousStatus);
                         if (lastDialogue && storyDialogueSignature(parsed.blocks) === lastDialogue) {
                             throw new HttpError(422, '角色重复了上一轮台词，请重试这一步。');
                         }
@@ -424,7 +433,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
                         actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
                     saved = true;
-                    console.info('Story continuation saved', { session: story.id, sequence, attempt });
+                    console.info('Story continuation saved', { session: story.id, sequence, attempt,
+                        archivedSceneFallback: format !== story.character });
                     speech?.feed(storyDisplayBlocks(parsed.blocks, card), true);
                     emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId });
                     await speech?.finish();
