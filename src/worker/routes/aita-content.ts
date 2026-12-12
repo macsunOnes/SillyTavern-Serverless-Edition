@@ -5,6 +5,7 @@ import { storyCover, type StoryContent } from './story-characters';
 import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion, suggestDraftReplies, transcribeStoryRecording } from './story';
 import { parseStoryPreset } from './story-preset';
 import { StorySpeech, storyVoiceSample } from './story-fish';
+import { listStoryMedia, parseStoryMedia, readStoryMedia, uploadStoryMedia, verifyStoryMedia } from './story-media';
 import { blocksFor, fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage } from './story-format';
 
@@ -146,6 +147,8 @@ function parseDraft(input: Input): DraftContent {
     }
 
     const extensions = data.extensions === undefined ? {} : object(data.extensions, '角色卡扩展');
+    const media = parseStoryMedia(extensions.aita_media, 1 + ((data.alternate_greetings as string[] | undefined)?.length ?? 0));
+    if (media) extensions.aita_media = media;
     if (extensions.regex_scripts !== undefined && (!Array.isArray(extensions.regex_scripts)
         || extensions.regex_scripts.length > 160 || extensions.regex_scripts.some(item => {
             const rule = object(item, '正则规则');
@@ -304,6 +307,7 @@ async function publishDraft(context: RouteContext) {
         source = active;
     }
     const draft = JSON.parse(source.content_json) as DraftContent;
+    await verifyStoryMedia(context.env.BUCKET, draft.card.data.extensions?.aita_media);
     const validation = inspectDraft(draft);
     if (validation.openings.some(opening => opening.errors.length)) {
         return json({ error: '请修正开场后再发布。', ...validation }, { status: 422 });
@@ -553,6 +557,18 @@ export function registerAitaContentRoutes(router: Router) {
     router.on('GET', root + '/cover/:digest', context => {
         allowed(context);
         return storyCover(context.env, context.params.digest);
+    });
+    router.on('POST', root + '/media/:kind', context => {
+        allowed(context);
+        return uploadStoryMedia(context);
+    });
+    router.on('GET', root + '/media/:kind', context => {
+        allowed(context);
+        return listStoryMedia(context);
+    });
+    router.on('GET', root + '/media/:kind/:asset', context => {
+        allowed(context);
+        return readStoryMedia(context.env.BUCKET, context.request, context.params.kind, context.params.asset);
     });
     router.on('POST', root + '/transcribe', context => {
         allowed(context);

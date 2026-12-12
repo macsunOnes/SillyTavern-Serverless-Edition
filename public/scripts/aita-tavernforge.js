@@ -1013,7 +1013,7 @@ async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText 
     tree.branches[newBranchId] = {
         id: newBranchId,
         name: fork?.title ?? draftFork?.name ?? `分支 ${branchCount}（从第 ${idx + 1} 条消息）`,
-        ...(fork && { publishedSession: fork.session, main_chat: fork.main_chat }),
+        ...(fork && { publishedSession: fork.session, main_chat: fork.main_chat, sceneVideos: srcBranch.sceneVideos }),
         ...(draftFork && { draftStoryId: draftFork.id, draftRevision: draftFork.revision, main_chat: draftFork.main_chat }),
         parentBranchId: sourceBranchId,
         forkFromNodeId: nodeId,
@@ -1396,7 +1396,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         saveState();
         renderRightSidebar();
     }
-    function fromHistory(session, title, history, parent) {
+    function fromHistory(session, title, history, character, parent) {
         const nodes = [];
         for (const [sequence, { choice, turn }] of history.entries()) {
             if (choice) nodes.push({ id: uidGen('node'), turn: nodes.length + 1, role: 'user', content: choice, triggeredLore: [] });
@@ -1404,7 +1404,8 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
                 content: turn.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n') });
         }
         const id = uidGen('branch');
-        const created = { id, name: title || '故事', openingId, publishedSession: session, main_chat: parent, nodes };
+        const created = { id, name: title || '故事', openingId, publishedSession: session, main_chat: parent,
+            sceneVideos: character?.scene_videos, nodes };
         tree.branches[id] = created;
         return created;
     }
@@ -1454,7 +1455,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
                 addOption(date ? `${name} · ${date}` : name, local?.id === branch.id, async () => {
                     if (local) return select(local);
                     const opened = await ApiService.resumePublishedStory(char, session);
-                    select(fromHistory(session, name, opened.history, opened.main_chat));
+                    select(fromHistory(session, name, opened.history, opened.character, opened.main_chat));
                 });
             }
         } catch (error) {
@@ -1464,7 +1465,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
     async function newDraftStory() {
         const id = uidGen('branch');
         const first = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][openingId] ?? '';
-        const created = { id, name: '新草稿故事', openingId, nodes: [
+        const created = { id, name: '新草稿故事', openingId, pendingOpeningVideo: true, nodes: [
             { id: uidGen('node'), turn: 1, role: 'char', content: first },
         ] };
         await ApiService.saveDraftStory(char, created);
@@ -1483,7 +1484,9 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         try {
             if (char._aita?.active_release) {
                 const opened = await ApiService.startPublishedStory(char, openingId, state.userName);
-                select(fromHistory(opened.session, '新故事', [{ turn: opened.turn }]));
+                const story = fromHistory(opened.session, '新故事', [{ turn: opened.turn }], opened.character);
+                story.pendingOpeningVideo = true;
+                select(story);
             } else {
                 await newDraftStory();
             }
@@ -1493,6 +1496,81 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
             create.disabled = false;
         }
     };
+}
+
+function bindPlaytestOpeningVideo(aside, branch, video) {
+    const trigger = aside.querySelector('#phone-opening-video');
+    if (!trigger || !video) return;
+    const play = (autoplay) => {
+        if (aside.querySelector('dialog[data-opening-video][open]')) return;
+        aside.querySelectorAll('audio').forEach(audio => audio.pause());
+        const idle = aside.querySelector('[data-story-scene-video]');
+        idle?.pause();
+        trigger.setAttribute('aria-label', '重播开场视频');
+        trigger.title = '重播开场视频';
+        branch.playedOpeningVideo = true;
+        const dialog = document.createElement('dialog');
+        dialog.dataset.openingVideo = '';
+        dialog.className = 'rounded-xl bg-slate-900 text-white max-w-full';
+        dialog.setAttribute('aria-label', '开场视频');
+        const media = document.createElement('video');
+        media.className = 'max-w-full';
+        media.style.maxHeight = '75vh';
+        media.controls = true;
+        media.playsInline = true;
+        media.muted = autoplay;
+        media.src = video.path;
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'p-3 text-sm';
+        close.textContent = '跳过开场视频';
+        close.onclick = () => dialog.close();
+        media.onended = () => dialog.close();
+        media.onerror = () => {
+            dialog.close();
+            showToast('开场视频暂时无法播放。', 'error');
+        };
+        dialog.onclose = () => {
+            media.pause();
+            media.removeAttribute('src');
+            dialog.remove();
+            trigger.focus();
+            if (idle?.isConnected && idle.getAttribute('src')) void idle.play().catch(() => {});
+        };
+        dialog.append(media, close);
+        aside.append(dialog);
+        dialog.showModal();
+        void media.play().catch(() => { /* The control remains available if autoplay is blocked. */ });
+    };
+    trigger.onclick = () => play(false);
+    if (branch.pendingOpeningVideo && video.autoplay) play(true);
+    delete branch.pendingOpeningVideo;
+}
+
+function openingSceneName(greeting) {
+    return /^\s*<场景>\s*([^|｜<>\n]+)[|｜]/u.exec(greeting ?? '')?.[1]?.trim() ?? '';
+}
+
+function showPlaytestSceneIdle(aside, char, branch, location) {
+    const player = aside.querySelector('[data-story-scene-video]');
+    if (!player) return;
+    const asset = char.data.extensions?.aita_media?.scenes?.[location];
+    const released = branch.sceneVideos?.[location];
+    const path = branch.publishedSession
+        ? (typeof released === 'string' && released.startsWith('/story/scene-video/') ? '/v1' + released : '')
+        : (typeof asset === 'string' ? ApiService.characterMediaPath('scene_idle', asset) : '');
+    if (player.getAttribute('src') === (path || null)) return;
+    player.style.opacity = '0';
+    if (!path) {
+        player.removeAttribute('src');
+        player.load();
+        return;
+    }
+    player.muted = true;
+    player.onplaying = () => { player.style.opacity = '1'; };
+    player.onerror = () => { player.style.opacity = '0'; };
+    player.src = path;
+    if (!aside.querySelector('dialog[open]')) void player.play().catch(() => {});
 }
 
 function renderRightSidebar() {
@@ -1532,8 +1610,14 @@ function renderRightSidebar() {
     const previewBackground = char._aita?.preview_background_path;
     const opening = visibleNodes[0];
     const latestStoryTurn = visibleNodes.findLast(node => node.storyTurn)?.storyTurn;
+    const draftVideo = char.data.extensions?.aita_media?.openings?.[branch.openingId ?? gIdx];
+    const releasedVideo = branch.publishedSession && opening?.storyTurn?.opening_video;
+    const openingVideo = !appPreview ? undefined : branch.publishedSession
+        ? (releasedVideo && /^\/story\/opening-video\//u.test(releasedVideo.path) ? { ...releasedVideo, path: '/v1' + releasedVideo.path } : undefined)
+        : (draftVideo ? { path: ApiService.characterMediaPath('opening_video', draftVideo.asset), autoplay: draftVideo.autoplay } : undefined);
 
     aside.querySelectorAll('.story-voice-segment audio').forEach(audio => audio.pause());
+    aside.querySelectorAll('video').forEach(video => video.pause());
     aside.innerHTML = `
         <!-- Left-Edge Width Drag Handle -->
         <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
@@ -1544,6 +1628,7 @@ function renderRightSidebar() {
         <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden ${appPreview ? 'story-preview-viewport' : ''}">
           <div class="w-full h-full flex flex-col overflow-hidden ${appPreview ? 'story-preview' : ''}">
             ${appPreview && previewBackground ? `<img class="story-preview-cover" src="${escapeHtml(previewBackground)}" alt="" aria-hidden="true">` : ''}
+            ${appPreview ? '<video data-story-scene-video class="story-preview-cover" muted loop playsinline aria-hidden="true" style="opacity: 0"></video>' : ''}
             <!-- Chat Header -->
             <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -1560,6 +1645,7 @@ function renderRightSidebar() {
                   <button id="btn-phone-swipe-next" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
                 ` : ''}
                 ${appPreview ? '<button id="btn-phone-voice-reply" class="story-composer-action story-voice-reply-toggle" type="button"></button>' : ''}
+                ${openingVideo ? `<button id="phone-opening-video" class="story-composer-action" type="button" aria-label="${branch.playedOpeningVideo ? '重播' : '播放'}开场视频" title="${branch.playedOpeningVideo ? '重播' : '播放'}开场视频"><i data-lucide="play"></i></button>` : ''}
                 <button id="btn-phone-api-cfg" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 " title="配置真实 LLM API (可选)">
                   <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
                 </button>
@@ -1736,6 +1822,8 @@ function renderRightSidebar() {
     if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
 
     bindPlaytestStories(aside, char, tree, branch, gIdx);
+    bindPlaytestOpeningVideo(aside, branch, openingVideo);
+    if (appPreview) showPlaytestSceneIdle(aside, char, branch, latestStoryTurn?.scene?.[0] ?? openingSceneName(opening?.content));
     if (!ApiService.isOfficial && branch.publishedSession) {
         restorePublishedVoice(aside, branch.publishedSession, visibleNodes, avatarHtml, char.data.name);
     }
@@ -1824,7 +1912,10 @@ function renderRightSidebar() {
             if (!openingElement.isConnected) return;
             openingElement.classList.remove('story-preview-narration');
             openingElement.innerHTML = storyPreviewBlocks(turn, avatarHtml, char.data.name);
-            if (!latestStoryTurn) status.innerHTML = storyPreviewStatus(turn);
+            if (!latestStoryTurn) {
+                status.innerHTML = storyPreviewStatus(turn);
+                showPlaytestSceneIdle(aside, char, branch, turn.scene?.[0]);
+            }
             window.lucide?.createIcons();
             scroller.scrollTop = scroller.scrollHeight;
         }).catch(error => {
@@ -2287,6 +2378,7 @@ function renderCharacterEditor(container, char) {
         { id: 'dialogue', label: '开场白与对话', icon: 'message-square' },
         { id: 'prompts', label: '提示词与元数据', icon: 'terminal' },
         { id: 'book', label: `角色世界书 (${getCharacterTotalBookEntries(char).total})`, icon: 'book' },
+        ...(!ApiService.isOfficial ? [{ id: 'media', label: '角色素材', icon: 'images' }] : []),
         ...(!ApiService.isOfficial ? [{ id: 'settings', label: '角色配置', icon: 'sliders-horizontal' }] : []),
         { id: 'export', label: 'JSON & 导出', icon: 'download' },
     ];
@@ -2377,6 +2469,7 @@ function renderCharacterEditor(container, char) {
     else if (state.charTab === 'dialogue') renderCharDialogueTab(body, char);
     else if (state.charTab === 'prompts') renderCharPromptsTab(body, char);
     else if (state.charTab === 'book') renderCharBookTab(body, char);
+    else if (state.charTab === 'media' && !ApiService.isOfficial) renderCharacterMedia(body, char);
     else if (state.charTab === 'export') renderCharExportTab(body, char);
 
     wireCharHeaderEvents(char);
@@ -2978,12 +3071,214 @@ function updateCharTotalTokens(char) {
     if (el) el.textContent = total;
 }
 
+const characterMediaKinds = {
+    vlog: ['Vlog', 'video/mp4,video/quicktime'], avatar: ['头像', 'image/jpeg,image/png'], card: ['卡牌', 'image/jpeg,image/png'],
+    scene_idle: ['场景待机', 'video/mp4,video/quicktime'], opening_video: ['开场视频', 'video/mp4,video/quicktime'],
+};
+
+function ensureCharacterMedia(char) {
+    const extensions = char.data.extensions ??= {};
+    return extensions.aita_media ??= { assets: [], openings: {} };
+}
+
+function renderCharacterMedia(body, char) {
+    const media = char.data.extensions?.aita_media;
+    const assets = media?.assets ?? [];
+    const idleAssets = assets.filter(asset => asset.kind === 'scene_idle');
+    const locations = [...new Set([char.data.first_mes, ...(char.data.alternate_greetings ?? [])].map(openingSceneName).filter(Boolean))];
+    body.innerHTML = `
+        <div class="space-y-5">
+          <section class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+            <h3 class="text-xs font-semibold text-slate-700 dark:text-slate-200">角色封面</h3>
+            ${char._avatar ? `<img alt="当前角色封面" src="${escapeHtml(char._avatar)}" class="w-16 h-16 rounded-lg object-cover" />` : ''}
+            <button type="button" id="media-change-cover" class="text-xs text-indigo-600 dark:text-indigo-400">${char._avatar ? '更换封面' : '上传封面'}</button>
+          </section>
+          <section class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+            <div class="flex flex-wrap items-center gap-3">
+              <label class="text-xs font-semibold text-slate-700 dark:text-slate-200">素材类型
+                <select id="character-media-kind" class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs">
+                  ${Object.entries(characterMediaKinds).map(([kind, [name]]) => `<option value="${kind}">${name}</option>`).join('')}
+                </select>
+              </label>
+              <button type="button" id="character-media-choose" class="px-2 py-1.5 text-xs bg-indigo-600 text-white rounded-lg disabled:opacity-50">上传素材</button>
+              <button type="button" id="character-media-existing" class="text-xs text-indigo-600 dark:text-indigo-400">选择已有素材</button>
+              <input type="file" id="character-media-file" hidden />
+              <span id="character-media-status" class="text-xs text-slate-500" role="status"></span>
+            </div>
+            <div id="character-media-library" class="space-y-2" hidden></div>
+            ${assets.length ? `<div class="divide-y divide-slate-200 dark:divide-slate-800">${assets.map((asset, index) => `
+              <div class="py-2 flex flex-wrap items-center gap-3 text-xs">
+                <span class="text-slate-500">${escapeHtml(characterMediaKinds[asset.kind]?.[0] ?? asset.kind)}</span>
+                <span class="flex-1 text-slate-700 dark:text-slate-200 break-words">${escapeHtml(asset.name)}</span>
+                <button type="button" data-preview-media="${index}" class="text-indigo-600 dark:text-indigo-400">预览</button>
+                <button type="button" data-unlink-media="${index}" class="text-rose-500">移出角色</button>
+              </div>`).join('')}</div>` : '<p class="text-xs text-slate-500">暂无素材</p>'}
+            <div id="character-media-preview"></div>
+          </section>
+          ${idleAssets.length && locations.length ? `<section class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+             <h3 class="text-xs font-semibold text-slate-700 dark:text-slate-200">场景待机绑定</h3>
+             ${locations.map(location => `<label class="flex flex-wrap gap-2 items-center text-xs text-slate-700 dark:text-slate-200">
+               <span>${escapeHtml(location)}</span>
+               <select data-media-scene="${escapeHtml(location)}" class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs">
+                 <option value="">使用原待机或封面</option>
+                 ${idleAssets.map(asset => `<option value="${escapeHtml(asset.id)}" ${media.scenes?.[location] === asset.id ? 'selected' : ''}>${escapeHtml(asset.name)}</option>`).join('')}
+               </select>
+             </label>`).join('')}
+          </section>` : ''}
+        </div>`;
+    const kind = body.querySelector('#character-media-kind');
+    const file = body.querySelector('#character-media-file');
+    const choose = body.querySelector('#character-media-choose');
+    const status = body.querySelector('#character-media-status');
+    const library = body.querySelector('#character-media-library');
+    const chooseExisting = body.querySelector('#character-media-existing');
+    async function attachAsset(asset) {
+        const target = ensureCharacterMedia(char);
+        if (target.assets.some(item => item.kind === asset.kind && item.id === asset.id)) return;
+        if (target.assets.length >= 64) throw new Error('每个角色最多登记 64 份素材。');
+        target.assets.push(asset);
+        await flushCharacterSave(char);
+        if (body.isConnected && getSelectedCharacter()?._id === char._id && state.charTab === 'media') renderCharacterMedia(body, char);
+    }
+    async function loadLibrary(selectedKind, cursor = '') {
+        chooseExisting.disabled = true;
+        library.hidden = false;
+        library.textContent = '正在读取素材…';
+        try {
+            const available = await ApiService.listCharacterMedia(selectedKind, cursor);
+            if (kind.value !== selectedKind || !library.isConnected) return;
+            library.replaceChildren();
+            const picker = document.createElement('select');
+            picker.setAttribute('aria-label', '已有素材');
+            picker.className = kind.className;
+            for (const asset of available.assets) picker.add(new Option(asset.name, asset.id));
+            if (picker.options.length) {
+                const add = document.createElement('button');
+                add.type = 'button';
+                add.className = 'text-xs text-indigo-600 dark:text-indigo-400';
+                add.textContent = '添加到角色';
+                add.onclick = async () => {
+                    add.disabled = true;
+                    try {
+                        const asset = available.assets.find(item => item.id === picker.value);
+                        if (asset && assets.some(item => item.id === asset.id && item.kind === asset.kind)) {
+                            status.textContent = '此素材已添加。';
+                        } else if (asset) await attachAsset(asset);
+                    } catch (error) { status.textContent = error.message; }
+                    finally { add.disabled = false; }
+                };
+                library.append(picker, ' ', add);
+            } else library.textContent = '此类型暂无已有素材。';
+            if (available.cursor) {
+                const next = document.createElement('button');
+                next.type = 'button';
+                next.className = 'text-xs text-indigo-600 dark:text-indigo-400';
+                next.textContent = '下一页';
+                next.onclick = () => void loadLibrary(selectedKind, available.cursor);
+                library.append(' ', next);
+            }
+        } catch (error) { library.textContent = error.message; }
+        finally { chooseExisting.disabled = false; }
+    }
+    chooseExisting.onclick = () => void loadLibrary(kind.value);
+    kind.onchange = () => { library.hidden = true; };
+    body.querySelector('#media-change-cover').onclick = () => document.getElementById('avatar-upload-input').click();
+    choose.onclick = () => {
+        file.accept = characterMediaKinds[kind.value][1];
+        file.click();
+    };
+    file.onchange = async () => {
+        const selection = file.files[0];
+        if (!selection) return;
+        file.value = '';
+        choose.disabled = true;
+        kind.disabled = true;
+        status.textContent = '上传中…';
+        try {
+            if ((char.data.extensions?.aita_media?.assets?.length ?? 0) >= 64) throw new Error('每个角色最多登记 64 份素材。');
+            const asset = await ApiService.uploadCharacterMedia(kind.value, selection);
+            await attachAsset(asset);
+            status.textContent = '素材已添加。';
+        } catch (error) {
+            status.textContent = error.message;
+            showToast(error.message, 'error');
+        } finally {
+            choose.disabled = false;
+            kind.disabled = false;
+        }
+    };
+    body.querySelectorAll('[data-media-scene]').forEach(select => {
+        select.onchange = () => {
+            const target = ensureCharacterMedia(char);
+            const scenes = new Map(Object.entries(target.scenes ?? {}));
+            if (select.value) scenes.set(select.dataset.mediaScene, select.value);
+            else scenes.delete(select.dataset.mediaScene);
+            target.scenes = Object.fromEntries(scenes);
+            saveState();
+            renderRightSidebar();
+        };
+    });
+    body.querySelectorAll('[data-preview-media]').forEach(button => {
+        button.onclick = () => {
+            const asset = assets[Number(button.dataset.previewMedia)];
+            const type = characterMediaKinds[asset.kind]?.[1] ?? '';
+            const preview = body.querySelector('#character-media-preview');
+            const player = document.createElement(type.startsWith('image/') ? 'img' : type.startsWith('audio/') ? 'audio' : 'video');
+            player.className = 'max-w-full rounded-lg';
+            player.setAttribute('aria-label', asset.name);
+            if (player instanceof HTMLImageElement) player.alt = asset.name;
+            else {
+                player.controls = true;
+                player.preload = 'metadata';
+                if (player instanceof HTMLVideoElement) player.playsInline = true;
+            }
+            player.src = ApiService.characterMediaPath(asset.kind, asset.id);
+            preview.replaceChildren(player);
+        };
+    });
+    body.querySelectorAll('[data-unlink-media]').forEach(button => {
+        button.onclick = () => {
+            const index = Number(button.dataset.unlinkMedia);
+            const asset = assets[index];
+            if (asset.kind === 'opening_video' && Object.values(media.openings).some(opening => opening.asset === asset.id)) {
+                status.textContent = '请先在开场白与对话中取消该视频的绑定。';
+                return;
+            }
+            if (asset.kind === 'scene_idle' && Object.values(media.scenes ?? {}).includes(asset.id)) {
+                status.textContent = '请先取消场景待机绑定。';
+                return;
+            }
+            media.assets.splice(index, 1);
+            saveState();
+            renderCharacterMedia(body, char);
+        };
+    });
+}
+
+function openingMediaFields(char, opening) {
+    if (ApiService.isOfficial) return '';
+    const media = char.data.extensions?.aita_media;
+    const videos = (media?.assets ?? []).filter(asset => asset.kind === 'opening_video');
+    if (!videos.length) return '';
+    const selected = media.openings?.[opening];
+    const selectClass = 'rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs';
+    return `<div class="flex flex-wrap gap-3 items-center text-xs text-slate-700 dark:text-slate-200" data-opening-media="${opening}">
+      <label>开场视频 <select data-opening-media-asset class="${selectClass}"><option value="">无</option>
+      ${videos.map(asset => `<option value="${escapeHtml(asset.id)}" ${asset.id === selected?.asset ? 'selected' : ''}>${escapeHtml(asset.name)}</option>`).join('')}
+      </select></label>
+      <label>播放方式 <select data-opening-media-mode class="${selectClass}" ${selected ? '' : 'disabled'}>
+        <option value="manual">手动播放</option><option value="auto" ${selected?.autoplay ? 'selected' : ''}>新故事自动播放</option>
+      </select></label>
+    </div>`;
+}
+
 function renderCharDialogueTab(body, char) {
     const d = char.data;
     const alts = d.alternate_greetings || [];
     body.innerHTML = `
         <div class="w-full space-y-6">
           ${fieldTextarea('f-char-first', '主开场白 (first_mes)', d.first_mes, '对话开始时角色发送的第一条消息。', 6)}
+          ${openingMediaFields(char, 0)}
 
           <!-- Alternate Greetings -->
           <div class="space-y-3">
@@ -3010,6 +3305,7 @@ function renderCharDialogueTab(body, char) {
                   </div>
                   <div data-dbl-display="alt-g-${i}" class="w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words cursor-text hover:border-indigo-400/70" title="双击进入编辑"><span data-dbl-text class="${!g ? 'text-slate-400' : ''}">${escapeHtml(g || '（暂无内容，双击此处进入编辑）')}</span></div>
                   <textarea id="alt-g-${i}" data-dbl-input="alt-g-${i}" data-alt-idx="${i}" rows="3" class="hidden w-full rounded-lg bg-slate-50 dark:bg-slate-950 border border-indigo-500 ring-2 ring-indigo-500/20 px-3 py-2 text-sm leading-relaxed focus:outline-none resize-none overflow-hidden">${escapeHtml(g)}</textarea>
+                  ${openingMediaFields(char, i + 1)}
                 </div>
               `).join('')}
             </div>
@@ -3029,6 +3325,20 @@ function renderCharDialogueTab(body, char) {
       `;
 
     const firstEl = document.getElementById('f-char-first');
+    body.querySelectorAll('[data-opening-media]').forEach(row => {
+        const asset = row.querySelector('[data-opening-media-asset]');
+        const mode = row.querySelector('[data-opening-media-mode]');
+        row.onchange = () => {
+            const { openings } = ensureCharacterMedia(char);
+            if (asset.value) openings[row.dataset.openingMedia] = { asset: asset.value, autoplay: mode.value === 'auto' };
+            else {
+                delete openings[row.dataset.openingMedia];
+                mode.value = 'manual';
+            }
+            mode.disabled = !asset.value;
+            saveState();
+        };
+    });
     firstEl.addEventListener('input', () => {
         char.data.first_mes = firstEl.value;
         saveState();
@@ -3071,6 +3381,10 @@ function renderCharDialogueTab(body, char) {
         btn.addEventListener('click', () => {
             const i = Number(btn.getAttribute('data-del-alt'));
             char.data.alternate_greetings.splice(i, 1);
+            const media = char.data.extensions?.aita_media;
+            if (media) media.openings = Object.fromEntries(Object.entries(media.openings)
+                .filter(([key]) => Number(key) !== i + 1)
+                .map(([key, video]) => [Number(key) > i + 1 ? Number(key) - 1 : key, video]));
             saveState();
             renderMainEditor();
             activateDblClickFields(document.getElementById('main-editor'));

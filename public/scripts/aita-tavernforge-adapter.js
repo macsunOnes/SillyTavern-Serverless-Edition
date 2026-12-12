@@ -210,6 +210,17 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             delete char._originalFile;
         },
+        uploadCharacterMedia(kind, file) {
+            return request(root + '/media/' + encodeURIComponent(kind), new Blob([file], { type: file.type }), 'POST', {
+                'content-type': file.type || 'application/octet-stream', 'x-aita-media-name': encodeURIComponent(file.name),
+            });
+        },
+        characterMediaPath(kind, id) {
+            return root + '/media/' + encodeURIComponent(kind) + '/' + encodeURIComponent(id);
+        },
+        listCharacterMedia(kind, cursor = '') {
+            return request(root + '/media/' + encodeURIComponent(kind) + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+        },
         async publishCharacter(char) {
             const { revision, active_release } = char._aita;
             const release = await request(rolePath(char) + '/publish', { revision, active_release });

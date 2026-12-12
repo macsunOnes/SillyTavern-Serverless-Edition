@@ -1,0 +1,178 @@
+import { HttpError, json, maxUploadBytes, safeName } from '../http';
+import type { RouteContext } from '../router';
+
+export const storyMediaKinds = ['vlog', 'avatar', 'card', 'scene_idle', 'opening_video'] as const;
+export type StoryMediaKind = typeof storyMediaKinds[number];
+
+export interface StoryMediaAsset {
+    id: string;
+    kind: StoryMediaKind;
+    name: string;
+}
+
+export interface StoryOpeningVideo {
+    asset: string;
+    autoplay: boolean;
+}
+
+export interface StoryMedia {
+    assets: StoryMediaAsset[];
+    openings: Record<string, StoryOpeningVideo>;
+    scenes?: Record<string, string>;
+}
+
+const digestPattern = /^[a-f\d]{64}$/u;
+const mediaPrefix = 'aita-character-media/';
+const imageKinds = new Set<StoryMediaKind>(['avatar', 'card']);
+
+function mediaKind(value: unknown): StoryMediaKind {
+    if (typeof value !== 'string' || !storyMediaKinds.includes(value as StoryMediaKind)) {
+        throw new HttpError(422, '角色素材类型无效。');
+    }
+    return value as StoryMediaKind;
+}
+
+function mediaId(value: unknown): string {
+    if (typeof value !== 'string' || !digestPattern.test(value)) throw new HttpError(422, '角色素材标识无效。');
+    return value;
+}
+
+function record(value: unknown): Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw new HttpError(422, '角色素材配置无效。');
+    }
+    return value as Record<string, unknown>;
+}
+
+function assetKey(kind: StoryMediaKind, id: string) {
+    return `${mediaPrefix}${kind}/${id}`;
+}
+
+export function parseStoryMedia(value: unknown, openingCount: number): StoryMedia | undefined {
+    if (value === undefined) return undefined;
+    const input = record(value);
+    if (!Array.isArray(input.assets) || input.assets.length > 64) throw new HttpError(422, '每个角色最多登记 64 份素材。');
+    const assets: StoryMediaAsset[] = input.assets.map(item => {
+        const asset = record(item);
+        return { id: mediaId(asset.id), kind: mediaKind(asset.kind), name: safeName(asset.name, '素材名称') };
+    });
+    const keys = new Set(assets.map(asset => assetKey(asset.kind, asset.id)));
+    if (keys.size !== assets.length) throw new HttpError(422, '同一类型的素材不能重复登记。');
+    const openings: Record<string, StoryOpeningVideo> = {};
+    for (const [index, raw] of Object.entries(record(input.openings ?? {}))) {
+        if (!/^(0|[1-9]\d*)$/u.test(index) || Number(index) >= openingCount) {
+            throw new HttpError(422, '开场视频引用了不存在的开场。');
+        }
+        const item = record(raw);
+        const asset = mediaId(item.asset);
+        if (!keys.has(assetKey('opening_video', asset)) || typeof item.autoplay !== 'boolean') {
+            throw new HttpError(422, '请为开场选择已登记的视频及播放方式。');
+        }
+        openings[index] = { asset, autoplay: item.autoplay };
+    }
+    const scenes = Object.fromEntries(Object.entries(record(input.scenes ?? {})).map(([name, raw]) => {
+        if (!name.trim() || name.length > 80 || name !== name.trim()) throw new HttpError(422, '待机场景名称无效。');
+        const id = mediaId(raw);
+        if (!keys.has(assetKey('scene_idle', id))) throw new HttpError(422, '请为场景选择已登记的待机视频。');
+        return [name, id];
+    }));
+    if (Object.keys(scenes).length > 64) throw new HttpError(422, '每个角色最多配置 64 处场景待机。');
+    return { assets, openings, ...(Object.keys(scenes).length && { scenes }) };
+}
+
+export async function verifyStoryMedia(bucket: R2Bucket, media: StoryMedia | undefined) {
+    if (!media) return;
+    for (let offset = 0; offset < media.assets.length; offset += 8) {
+        const assets = media.assets.slice(offset, offset + 8);
+        const available = await Promise.all(assets.map(asset => bucket.head(assetKey(asset.kind, asset.id))));
+        const missing = available.findIndex(object => !object);
+        if (missing >= 0) throw new HttpError(422, `找不到素材「${assets[missing]!.name}」。`);
+    }
+}
+
+export async function listStoryMedia(context: RouteContext) {
+    const kind = mediaKind(context.params.kind);
+    const prefix = `${mediaPrefix}${kind}/`;
+    const cursor = context.url.searchParams.get('cursor') || undefined;
+    const listed = await context.env.BUCKET.list({ prefix, ...(cursor ? { cursor } : {}), limit: 40, include: ['customMetadata'] });
+    const assets = listed.objects.flatMap(object => {
+        const id = object.key.slice(prefix.length);
+        return digestPattern.test(id) && object.customMetadata?.name
+            ? [{ id, kind, name: object.customMetadata.name } satisfies StoryMediaAsset] : [];
+    });
+    return json({ assets, ...(listed.truncated && { cursor: listed.cursor }) });
+}
+
+function detectedMime(kind: StoryMediaKind, bytes: Uint8Array) {
+    if (imageKinds.has(kind)) {
+        if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+        if ([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value)) return 'image/png';
+    } else if ([0x66, 0x74, 0x79, 0x70].every((value, index) => bytes[index + 4] === value)) {
+        return [0x71, 0x74, 0x20, 0x20].every((value, index) => bytes[index + 8] === value) ? 'video/quicktime' : 'video/mp4';
+    }
+    throw new HttpError(422, '请选择对应的 JPEG、PNG、MP4 或 MOV 素材。');
+}
+
+export async function uploadStoryMedia(context: RouteContext) {
+    const kind = mediaKind(context.params.kind);
+    let name: string;
+    try { name = safeName(decodeURIComponent(context.request.headers.get('x-aita-media-name') ?? ''), '素材名称'); }
+    catch { throw new HttpError(422, '素材名称无效。'); }
+    const limit = Math.min(maxUploadBytes(context.env), imageKinds.has(kind) ? 5 * 1024 * 1024 : 24 * 1024 * 1024);
+    const { body } = context.request;
+    if (!body) throw new HttpError(422, '请选择素材文件。');
+    if (Number(context.request.headers.get('content-length')) > limit) throw new HttpError(413, '素材文件超出大小限制。');
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    let size = 0;
+    const reader = body.getReader();
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > limit) throw new HttpError(413, '素材文件超出大小限制。');
+            parts.push(new Uint8Array(value));
+        }
+    } finally {
+        await reader.cancel().catch(() => undefined);
+    }
+    if (size < 12) throw new HttpError(422, '素材文件不完整。');
+    const bytes = await new Blob(parts).arrayBuffer();
+    const mime = detectedMime(kind, new Uint8Array(bytes));
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    const id = [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, '0')).join('');
+    await context.env.BUCKET.put(assetKey(kind, id), bytes, { httpMetadata: { contentType: mime }, customMetadata: { name } });
+    return json({ id, kind, name } satisfies StoryMediaAsset, { status: 201 });
+}
+
+export async function readStoryMedia(bucket: R2Bucket, request: Request, kindValue: unknown, idValue: unknown) {
+    const kind = mediaKind(kindValue);
+    const id = mediaId(idValue);
+    const key = assetKey(kind, id);
+    const headers = new Headers({ 'cache-control': 'private, no-store', 'accept-ranges': 'bytes' });
+    const requested = request.headers.get('range');
+    if (requested) {
+        const metadata = await bucket.head(key);
+        if (!metadata) throw new HttpError(404, '找不到此素材。');
+        const size = metadata.size;
+        const match = /^bytes=(\d*)-(\d*)$/u.exec(requested);
+        const start = match?.[1] ? Number(match[1]) : Math.max(0, size - Number(match?.[2]));
+        const end = match?.[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+        if (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+            headers.set('content-range', `bytes */${size}`);
+            return new Response(null, { status: 416, headers });
+        }
+        const length = end - start + 1;
+        const object = await bucket.get(key, { range: { offset: start, length } });
+        if (!object) throw new HttpError(404, '找不到此素材。');
+        object.writeHttpMetadata(headers);
+        headers.set('content-range', `bytes ${start}-${end}/${size}`);
+        headers.set('content-length', String(length));
+        return new Response(object.body, { status: 206, headers });
+    }
+    const object = await bucket.get(key);
+    if (!object) throw new HttpError(404, '找不到此素材。');
+    object.writeHttpMetadata(headers);
+    headers.set('content-length', String(object.size));
+    return new Response(object.body, { headers });
+}

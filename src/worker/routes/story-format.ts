@@ -2,6 +2,7 @@ import { HttpError } from '../http';
 import { evaluateStoryLore, loreNumber, lorePosition, loreRole, loreSetting, loreTokenEstimate, storyPlainPattern,
     type StoryEntry, type StoryWorld } from './story-lore';
 import { resolvedPresetPrompts, type StoryPreset } from './story-preset';
+import type { StoryMedia } from './story-media';
 export type { StoryEntry } from './story-lore';
 
 export interface StoryBlock { text: string; speaker?: string; voice_cue?: string }
@@ -21,6 +22,7 @@ export interface StoryCard {
     creator_notes?: string;
     extensions?: {
         world?: string;
+        aita_media?: StoryMedia;
         depth_prompt?: { prompt?: string; depth?: number; role?: number | string };
         regex_scripts?: Array<{ aita_display?: boolean; disabled?: boolean; findRegex?: string; replaceString?: string }>;
     };

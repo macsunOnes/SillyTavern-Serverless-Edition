@@ -84,10 +84,29 @@ export function openingCatalog(card: StoryCard, character: Pick<StoryCharacter, 
     });
 }
 
+export function publishedSceneVideos(character: StoryCharacter) {
+    const scenes = character.card.data.extensions?.aita_media?.scenes;
+    return scenes && Object.fromEntries(Object.entries(scenes).map(([name, asset]) => [
+        name, `/story/scene-video/${[character.id, character.release, asset].map(encodeURIComponent).join('/')}`,
+    ]));
+}
+
 export function publicCharacter(card: StoryCard, character: StoryCharacter) {
+    const sceneVideos = publishedSceneVideos(character);
     return { id: character.id, release_id: character.release, name: card.name, subtitle: character.subtitle,
         ...(character.cover ? { portrait_path: '/story/portrait/' + character.id + '/' + character.release } : {}),
-        openings: openingCatalog(card, character).map(({ id, title, detail }) => ({ id, title, detail })) };
+        ...(sceneVideos && { scene_videos: sceneVideos }),
+        openings: openingCatalog(card, character).map(({ id, title, detail }) => {
+            const video = publishedOpeningVideo(character, id);
+            return { id, title, detail, ...(video && { video }) };
+        }) };
+}
+
+export function publishedOpeningVideo(character: StoryCharacter, opening: string) {
+    const video = character.card.data.extensions?.aita_media?.openings?.[opening];
+    if (!video) return undefined;
+    const path = [character.id, character.release, opening].map(encodeURIComponent).join('/');
+    return { path: `/story/opening-video/${path}`, autoplay: video.autoplay };
 }
 
 export async function storyCatalog(env: Env) {

@@ -1,6 +1,10 @@
 import { applyD1Migrations, createExecutionContext, env } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
+import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
+import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
+import characterSchema from '../../migrations/0004_liveavatar_story_characters.sql?raw';
+import branchSchema from '../../migrations/0009_aita_story_branches.sql?raw';
 import draftStories from '../../migrations/0010_aita_studio_draft_stories.sql?raw';
 import publication from '../../migrations/0006_aita_character_publication.sql?raw';
 import worker from '../../src/worker/index';
@@ -23,7 +27,10 @@ function send(path: string, body: object, method = 'POST', bindings: Env = actor
 }
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0006_aita_character_publication.sql', publication], ['0010_aita_studio_draft_stories.sql', draftStories]]
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema],
+        ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema],
+        ['0006_aita_character_publication.sql', publication], ['0009_aita_story_branches.sql', branchSchema],
+        ['0010_aita_studio_draft_stories.sql', draftStories]]
         .map(([name, text]) => ({ name: name!, queries: text!.split(';').map(sql => sql.trim()).filter(Boolean) })));
 });
 
@@ -125,6 +132,57 @@ it('holds cover and preset in the published snapshot without exposing draft conf
     const persisted = await env.DB.prepare('SELECT content_json FROM aita_character_releases WHERE release_id = ?')
         .bind(published.release_id).first<{ content_json: string }>();
     expect(JSON.parse(persisted!.content_json).preset).toEqual({ name: '短回复', max_tokens: 400, temperature: 0.2 });
+});
+
+it('publishes distinct opening and idle bindings, and retains them in the pinned story', async () => {
+    const call = (path: string, init?: RequestInit) => worker.fetch(
+        new Request(root + path, init) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext(),
+    );
+    const openingAt = (name: string) => opening.replace('院子', name);
+    const names = ['御书房', '汴州灾民营'];
+    const assets: { id: string; kind: string; name: string }[] = [];
+    for (const [index, kind] of ['opening_video', 'opening_video', 'scene_idle', 'scene_idle'].entries()) {
+        const bytes = new Uint8Array([0, 0, 0, 13, 102, 116, 121, 112, 105, 115, 111, 109, index]);
+        const reply = await call('/api/aita-content/media/' + kind, {
+            method: 'POST', body: bytes, headers: { 'x-aita-media-name': 'isolated-' + index + '.mp4' },
+        });
+        expect(reply.status).toBe(201);
+        assets.push(await reply.json<{ id: string; kind: string; name: string }>());
+    }
+    const media = {
+        assets,
+        openings: { '0': { asset: assets[0]!.id, autoplay: false }, '1': { asset: assets[1]!.id, autoplay: true } },
+        scenes: { [names[0]!]: assets[2]!.id, [names[1]!]: assets[3]!.id },
+    };
+    const card = { ...draft.card, data: { ...draft.card.data, first_mes: openingAt(names[0]!),
+        alternate_greetings: [openingAt(names[1]!)], extensions: { aita_media: media } } };
+    const { assets: library } = await (await call('/api/aita-content/media/scene_idle')).json<{ assets: unknown[] }>();
+    expect(library).toEqual(expect.arrayContaining(assets.slice(2)));
+    const slice = await call('/api/aita-content/media/scene_idle/' + assets[3]!.id, { headers: { Range: 'bytes=12-' } });
+    expect(slice.status).toBe(206);
+    expect(slice.headers.get('Content-Range')).toBe('bytes 12-12/13');
+    expect([...new Uint8Array(await slice.arrayBuffer())]).toEqual([3]);
+    expect((await send('/opening-media/draft', { ...draft, card }, 'PUT')).status).toBe(200);
+    const publish = await send('/opening-media/publish', { revision: 1, active_release: null });
+    expect(publish.status).toBe(200);
+    const { release_id } = await publish.json<{ release_id: string }>();
+    const sceneVideos = Object.fromEntries(names.map((name, index) =>
+        [name, '/story/scene-video/opening-media/' + release_id + '/' + assets[index + 2]!.id]));
+    for (const [index, name] of names.entries()) {
+        const video = { path: '/story/opening-video/opening-media/' + release_id + '/' + index, autoplay: index === 1 };
+        const body = { character_id: 'opening-media', opening_id: String(index) };
+        const start = await call('/api/liveavatar/story/start', { method: 'POST', body: JSON.stringify(body) });
+        expect(start.status).toBe(200);
+        const opened = await start.json<{ session: string }>();
+        expect(opened).toMatchObject({ character: { scene_videos: sceneVideos }, turn: { scene: [name, '夜', '安静'], opening_video: video } });
+        const resumed = await call('/api/liveavatar/story/resume', { method: 'POST', body: JSON.stringify({ session: opened.session }) });
+        expect(await resumed.json()).toMatchObject({ history: [{ turn: { opening_video: video } }] });
+        const sync = await call('/api/liveavatar/story/resume', {
+            method: 'POST', body: JSON.stringify({ session: opened.session, sync: true }),
+        });
+        expect(await sync.json()).toMatchObject({ story_media: { opening_video: video, scene_videos: sceneVideos } });
+    }
+    expect((await send('/opening-media/draft', { revision: 1, active_release: release_id }, 'DELETE')).status).toBe(200);
 });
 
 it('loads the default Choices prompt and version-checks global edits', async () => {
