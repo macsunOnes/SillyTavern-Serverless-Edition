@@ -18,6 +18,10 @@
     "not_found_handling": "none",
     "run_worker_first": [
       "/api/*",
+      "/v1/story/*",
+      "/aita/characters",
+      "/aita/characters/",
+      "/aita-characters.html",
       "/version",
       "/callback",
       "/callback/*",

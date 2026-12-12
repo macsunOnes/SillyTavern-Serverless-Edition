@@ -10,6 +10,7 @@ export default defineConfig({
             remoteBindings: false,
             wrangler: { configPath: './wrangler.jsonc' },
             miniflare: {
+                d1Databases: ['TEST_AITA_STORY_DATA', 'TEST_AITA_CONTENT'],
                 bindings: {
                     APP_ORIGIN: 'https://sillytavern.test',
                     ACCESS_AUD: 'test-audience',

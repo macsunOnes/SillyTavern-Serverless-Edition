@@ -1,0 +1,15 @@
+{
+    "display_name": "SillyTavern - Choices!",
+    "loading_order": 10,
+    "requires": [],
+    "optional": [],
+    "js": "choices.js",
+    "css": "choices.css",
+    "author": "RP|Fiend",
+    "version": "1.0.2",
+    "homePage": "https://github.com/RPFiend/SillyTavern-Choices",
+    "auto_update": false,
+    "hooks": {
+        "activate": "activate"
+    }
+}

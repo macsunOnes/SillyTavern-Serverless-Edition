@@ -32,3 +32,9 @@ public/scripts/extensions/third-party/*
 public/css/user.css
 public/settings.json
 public/stats.json
+
+/dist-aita-content/
+/node_modules
+
+# Choices is reviewed and pinned for the Worker build.
+!public/scripts/extensions/third-party/SillyTavern-Choices/

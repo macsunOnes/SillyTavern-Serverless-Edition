@@ -3,6 +3,19 @@ import type { RouteContext, Router } from '../router';
 
 type JsonObject = Record<string, unknown>;
 
+declare global {
+    interface Env {
+        LIVEAVATAR_QWEN_HF_TOKEN?: string;
+    }
+}
+
+const liveAvatarQwenModel = 'liveavatar-qwen-9b';
+const liveAvatarQwenMaxTokens = 1024;
+const liveAvatarQwenMaxMessages = 64;
+const liveAvatarQwenSystemChars = 8000;
+const liveAvatarQwenDialogueChars = 4000;
+const liveAvatarQwenEndpoint = 'https://jacksonone-liveavatar-qwen38-9b-stream.hf.space/v1/chat/completions';
+
 export const AI_CAPABILITIES = [
     'chat',
     'text',
@@ -101,9 +114,9 @@ function embeddingProfile(env: Env): CapabilityProfile {
     };
 }
 
-export async function getCapabilityProfile(env: Env, name: AICapability): Promise<CapabilityProfile> {
+export async function getCapabilityProfile(env: Env, name: AICapability, db = env.DB): Promise<CapabilityProfile> {
     if (name === 'embedding') return embeddingProfile(env);
-    const row = await env.DB.prepare(`
+    const row = await db.prepare(`
         SELECT capability, model_id, enabled, declarations_json, updated_at
         FROM ai_capability_profiles WHERE capability = ?
     `).bind(name).first<CapabilityRow>();
@@ -242,15 +255,107 @@ function proxyAiResponse(response: Response): Response {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+export function qwenTextMessage(message: JsonObject): JsonObject {
+    const { content } = message;
+    const unsupported = 'LiveAvatar Qwen only supports non-empty arrays of text blocks or plain text';
+    let text: string;
+    if (typeof content === 'string') {
+        text = content;
+    } else {
+        if (!Array.isArray(content) || content.length === 0) throw new HttpError(400, unsupported);
+        text = content.map(value => {
+            const part = objectValue(value);
+            if (part.type !== 'text' || typeof part.text !== 'string') throw new HttpError(400, unsupported);
+            return part.text;
+        }).join('\n');
+        if (text.length > 131_072) throw new HttpError(413, 'A message is too large');
+    }
+
+    const limit = message.role === 'system' ? liveAvatarQwenSystemChars : liveAvatarQwenDialogueChars;
+    if (text.length <= limit) return { ...message, content: text };
+
+    // Retain the role/preset at the beginning and the latest instructions at the end.
+    const omitted = '\n…\n';
+    const start = Math.floor((limit - omitted.length) / 2);
+    const end = limit - omitted.length - start;
+    const head = text.slice(0, start).replace(/[\uD800-\uDBFF]$/u, '');
+    const tail = text.slice(-end).replace(/^[\uDC00-\uDFFF]/u, '');
+    return { ...message, content: head + omitted + tail };
+}
+
+export const qwenSamplingLimits = {
+    temperature: { min: 0, max: 2 },
+    top_p: { min: 0.01, max: 1 },
+    top_k: { min: 1, max: 200, integer: true },
+    repetition_penalty: { min: 1, max: 2 },
+} as const;
+export const qwenSamplingFields = Object.keys(qwenSamplingLimits) as (keyof typeof qwenSamplingLimits)[];
+export type QwenSettings = { qwenPrompt: string } & Record<keyof typeof qwenSamplingLimits, number | null>;
+export function applyStoryQwenSettings(payload: JsonObject, settings: QwenSettings) {
+    for (const field of qwenSamplingFields) {
+        if (settings[field] != null) payload[field] = settings[field];
+    }
+    if (!settings.qwenPrompt) return;
+    const messages = payload.messages as JsonObject[];
+    const first = messages[0];
+    // Prepend the global prompt to the leading system message.
+    payload.messages = first?.role === 'system'
+        ? [{ ...first, content: settings.qwenPrompt + '\n\n' + first.content }, ...messages.slice(1)]
+        : [{ role: 'system', content: settings.qwenPrompt }, ...messages];
+}
+
 export async function invokeCapability(
-    context: Pick<RouteContext, 'env' | 'request'>,
+    context: Pick<RouteContext, 'env' | 'request'> & { shortDialogue?: boolean; modelDatabase?: D1Database | undefined; storyQwenSettings?: (() => Promise<QwenSettings>) | undefined },
     name: AICapability,
     payload: JsonObject,
 ): Promise<Response> {
-    const profile = await getCapabilityProfile(context.env, name);
+    const profile = await getCapabilityProfile(context.env, name, context.modelDatabase);
     if (!profile.enabled || !profile.modelId) return notConfigured(name);
     const outbound = applyModelDefaults(profile.modelId, validatedPayload(name, payload));
+    if (name === 'chat' && context.storyQwenSettings && (profile.modelId.startsWith('@cf/qwen/') || profile.modelId === liveAvatarQwenModel)) {
+        applyStoryQwenSettings(outbound, await context.storyQwenSettings());
+    }
+    if (context.shortDialogue && profile.modelId === '@cf/qwen/qwen3.8-27b') {
+        // Qwen 3.8 rejects system messages after the first message. Keep text from
+        // ST depth injections in the system role and retain the dialogue order.
+        const messages = outbound.messages as JsonObject[];
+        if (messages.slice(1).some(message => message.role === 'system')) {
+            const system = messages.filter(message => message.role === 'system');
+            outbound.messages = [
+                { role: 'system', content: system.map(message => message.content).join('\n\n') },
+                ...messages.filter(message => message.role !== 'system'),
+            ];
+        }
+        outbound.reasoning_effort = 'low';
+        outbound.chat_template_kwargs = { enable_thinking: false };
+    }
     try {
+        if (name === 'chat' && profile.modelId === liveAvatarQwenModel) {
+            const token = context.env.LIVEAVATAR_QWEN_HF_TOKEN;
+            if (!token) throw new HttpError(503, 'LiveAvatar Qwen is not configured');
+            const messages = outbound.messages as JsonObject[];
+            const system = messages[0]?.role === 'system' ? messages[0] : undefined;
+            // Reserve a slot for the endpoint's default system message if none was supplied.
+            const recent = messages.slice(system ? 1 : 0).slice(-(liveAvatarQwenMaxMessages - 1));
+            const requestBody = {
+                ...outbound,
+                model: liveAvatarQwenModel,
+                messages: (system ? [system, ...recent] : recent).map(qwenTextMessage),
+                max_tokens: typeof outbound.max_tokens === 'number'
+                    ? Math.min(outbound.max_tokens, liveAvatarQwenMaxTokens)
+                    : undefined,
+            };
+            const response = await fetch(liveAvatarQwenEndpoint, {
+                method: 'POST',
+                redirect: 'manual',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify(requestBody),
+                signal: AbortSignal.any([context.request.signal, AbortSignal.timeout(75_000)]),
+            });
+            if (!response.ok) throw new HttpError(response.status === 429 ? 429 : 502,
+                `LiveAvatar Qwen returned HTTP ${response.status}`);
+            return proxyAiResponse(response);
+        }
         const response = await (context.env.AI as unknown as DynamicAiBinding).run(profile.modelId, outbound, {
             gateway: {
                 id: context.env.AI_GATEWAY_ID,
@@ -268,7 +373,13 @@ export async function invokeCapability(
         if (context.request.signal.aborted || error instanceof DOMException && error.name === 'AbortError') {
             throw new HttpError(499, 'AI request was cancelled');
         }
+        if (error instanceof HttpError) throw error;
         const nameValue = error instanceof Error ? error.name : '';
+        if (name === 'chat' && profile.modelId === liveAvatarQwenModel) {
+            const details = error instanceof Error ? error.message : 'unknown error';
+            console.warn('LiveAvatar Qwen Space request failed', nameValue, details);
+            throw new HttpError(/timeout/iu.test(nameValue) ? 504 : 502, 'LiveAvatar Qwen Space connection failed');
+        }
         if (/limit|quota|rate/iu.test(nameValue)) throw new HttpError(429, 'AI Gateway limit reached');
         if (/timeout/iu.test(nameValue)) throw new HttpError(504, 'AI Gateway request timed out');
         throw new HttpError(502, 'AI Gateway request failed');

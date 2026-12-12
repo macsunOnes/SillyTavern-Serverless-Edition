@@ -1,0 +1,366 @@
+import { applyD1Migrations, createExecutionContext, env } from 'cloudflare:test';
+import { beforeAll, expect, it, vi } from 'vitest';
+import schema from '../../migrations/0001_single_instance.sql?raw';
+import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
+import historySchema from '../../migrations/0003_liveavatar_story_history.sql?raw';
+import characterSchema from '../../migrations/0004_liveavatar_story_characters.sql?raw';
+import branchSchema from '../../migrations/0009_aita_story_branches.sql?raw';
+import draftStories from '../../migrations/0010_aita_studio_draft_stories.sql?raw';
+import publication from '../../migrations/0006_aita_character_publication.sql?raw';
+import worker from '../../src/worker/index';
+import { storyCatalog } from '../../src/worker/routes/story-characters';
+
+const opening = '<场景>院子|夜|安静</场景>\n角色：「请坐。」\n<状态>10|平静|来了。</状态>';
+const draft = {
+    revision: 0,
+    card: { spec: 'chara_card_v2', data: { name: '测试角色', first_mes: opening, alternate_greetings: [opening] } },
+    world: { entries: [{ keys: ['木门'], content: '门是松木做的。' }, { constant: true, content: '这里是一座旧宅。' }] },
+};
+const root = 'https://sillytavern.test';
+const actor = { ...env, AITA_CONTENT_PUBLISHERS: 'test' };
+const editor = { ...env, AITA_CONTENT_EDITORS: 'test' };
+
+function send(path: string, body: object, method = 'POST', bindings: Env = actor) {
+    return worker.fetch(new Request(root + '/api/aita-content' + path, {
+        method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
+    }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext());
+}
+
+beforeAll(async () => {
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema],
+        ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema],
+        ['0006_aita_character_publication.sql', publication], ['0009_aita_story_branches.sql', branchSchema],
+        ['0010_aita_studio_draft_stories.sql', draftStories]]
+        .map(([name, text]) => ({ name: name!, queries: text!.split(';').map(sql => sql.trim()).filter(Boolean) })));
+});
+
+it('keeps invalid openings out of the directory and reports both missing fields', async () => {
+    const card = { ...draft.card, data: { ...draft.card.data, alternate_greetings: ['只有一段开场'] } };
+    expect((await send('/invalid/draft', { ...draft, card }, 'PUT')).status).toBe(200);
+    const failed = await send('/invalid/publish', { revision: 1, active_release: null });
+    expect(failed.status).toBe(422);
+    const result = await failed.json<{ openings: { id: string; errors: string[] }[] }>();
+    expect(result.openings[1]?.errors).toHaveLength(2);
+    expect(await storyCatalog(env)).toEqual([]);
+});
+
+it('allows deleting a test world book only after draft and active release links are removed', async () => {
+    const name = 'test-linked-book';
+    const bindings = { ...actor, AITA_CONTENT: env.DB };
+    function world(action: string, payload: object) {
+        return worker.fetch(new Request(root + '/api/worldinfo/' + action, {
+            method: 'POST', body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' },
+        }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext());
+    }
+    expect((await world('edit', { name, data: { entries: {} } })).status).toBe(200);
+    const path = '/test-book-link';
+    const card = { ...draft.card, data: { ...draft.card.data, extensions: { world: name } } };
+    expect((await send(path + '/draft', { ...draft, card }, 'PUT')).status).toBe(200);
+    expect((await world('delete', { name })).status).toBe(409);
+    const published = await send(path + '/publish', { revision: 1, active_release: null });
+    expect(published.status).toBe(200);
+    const { release_id } = await published.json<{ release_id: string }>();
+    expect((await send(path + '/draft', { ...draft, revision: 1 }, 'PUT')).status).toBe(200);
+    expect((await world('delete', { name })).status).toBe(409);
+    const unlinked = await send(path + '/publish', { revision: 2, active_release: release_id });
+    expect(unlinked.status).toBe(200);
+    const latest = await unlinked.json<{ release_id: string }>();
+    expect((await world('delete', { name })).status).toBe(200);
+    expect(await (await world('list', {})).json()).not.toEqual(expect.arrayContaining([expect.objectContaining({ file_id: name })]));
+    expect((await send(path + '/draft', { revision: 2, active_release: latest.release_id }, 'DELETE')).status).toBe(200);
+});
+
+it('stores the original file, previews lore, guards publication, and publishes and restores revisions', async () => {
+    const uploaded = await worker.fetch(new Request(root + '/api/aita-content/source', {
+        method: 'POST', body: JSON.stringify(draft.card),
+        headers: { 'x-aita-source-name': 'sample.json' },
+    }) as Parameters<typeof worker.fetch>[0], editor, createExecutionContext());
+    const source = await uploaded.json<{ sha256: string }>();
+    expect(uploaded.status).toBe(200);
+    expect(await (await env.BUCKET.get('aita-card-source/' + source.sha256))?.text()).toBe(JSON.stringify(draft.card));
+
+    expect((await send('/staged/draft', { ...draft, source }, 'PUT', editor)).status).toBe(200);
+    const matched = await (await send('/preview', { ...draft, input: '推开木门。' }, 'POST', editor)).json<{ matched: unknown[] }>();
+    expect(matched.matched).toHaveLength(2);
+    expect((await send('/staged/publish', { revision: 1, active_release: null }, 'POST', editor)).status).toBe(403);
+    expect(await storyCatalog(env)).toEqual([]);
+
+    const first = await (await send('/staged/publish', { revision: 1, active_release: null })).json<{ release_id: string }>();
+    expect(await storyCatalog(env)).toMatchObject([{ id: 'staged', release_id: first.release_id, name: '测试角色' }]);
+
+    const changed = { ...draft, revision: 1, subtitle: '新副标题' };
+    expect((await send('/staged/draft', changed, 'PUT')).status).toBe(200);
+    expect((await send('/staged/draft', changed, 'PUT')).status).toBe(409);
+    expect(await storyCatalog(env)).toMatchObject([{ release_id: first.release_id, subtitle: '' }]);
+    const second = await (await send('/staged/publish', { revision: 2, active_release: first.release_id })).json<{ release_id: string }>();
+    expect(await storyCatalog(env)).toMatchObject([{ release_id: second.release_id, subtitle: '新副标题' }]);
+    const history = await worker.fetch(new Request(root + '/api/aita-content/staged/draft') as Parameters<typeof worker.fetch>[0],
+        actor, createExecutionContext());
+    expect(await history.json()).toMatchObject({ releases: [
+        { release_id: second.release_id, version: 2 }, { release_id: first.release_id, version: 1 },
+    ] });
+    const latest = await env.DB.prepare('SELECT content_json FROM aita_character_releases WHERE release_id = ?')
+        .bind(second.release_id).first<{ content_json: string }>();
+    expect(JSON.parse(latest!.content_json)).toMatchObject({ publication_version: 2, card: { data: { character_version: '2' } } });
+
+    expect((await send('/staged/publish', { revision: 2, active_release: first.release_id })).status).toBe(409);
+    expect((await send('/staged/restore', { release_id: first.release_id, active_release: second.release_id })).status).toBe(200);
+    expect(await storyCatalog(env)).toMatchObject([{ release_id: first.release_id, subtitle: '' }]);
+});
+
+it('holds cover and preset in the published snapshot without exposing draft configuration', async () => {
+    const invalid = await worker.fetch(new Request(root + '/api/aita-content/cover', {
+        method: 'POST', body: 'not a jpeg', headers: { 'content-type': 'image/jpeg' },
+    }) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    expect(invalid.status).toBe(400);
+    const bytes = new Uint8Array(48).fill(4);
+    bytes.set([255, 216], 0);
+    bytes.set([255, 217], bytes.length - 2);
+    const uploaded = await worker.fetch(new Request(root + '/api/aita-content/cover', {
+        method: 'POST', body: bytes, headers: { 'content-type': 'image/jpeg' },
+    }) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    expect(uploaded.status).toBe(200);
+    const cover = (await uploaded.json<{ sha256: string }>()).sha256;
+    const withPreset = { ...draft, cover,
+        preset: { name: '短回复', max_tokens: 400, temperature: 0.2, api_key: 'must-not-persist' },
+    };
+    expect((await send('/with-cover/draft', withPreset, 'PUT')).status).toBe(200);
+    const published = await (await send('/with-cover/publish', { revision: 1, active_release: null })).json<{ release_id: string }>();
+    const release = (await storyCatalog(env)).find(character => character.id === 'with-cover');
+    expect(release).toMatchObject({ portrait_path: '/story/portrait/with-cover/' + published.release_id });
+    expect(release).not.toHaveProperty('preset');
+    const persisted = await env.DB.prepare('SELECT content_json FROM aita_character_releases WHERE release_id = ?')
+        .bind(published.release_id).first<{ content_json: string }>();
+    expect(JSON.parse(persisted!.content_json).preset).toEqual({ name: '短回复', max_tokens: 400, temperature: 0.2 });
+});
+
+function fixtureVideo(marker: number, codec = 'V_VP8', audioCodec?: string) {
+    const ebml = (id: number[], ...children: Uint8Array[]) => {
+        const payload = children.flatMap(part => [...part]);
+        if (payload.length >= 127) throw new Error('Fixture exceeds its one-byte EBML length');
+        return new Uint8Array([...id, 128 + payload.length, ...payload]);
+    };
+    const string = (text: string) => new TextEncoder().encode(text);
+    const track = (type: number, id: string) =>
+        ebml([0xae], ebml([0x83], new Uint8Array([type])), ebml([0x86], string(id)));
+    const tracks = ebml([0x16, 0x54, 0xae, 0x6b], track(1, codec), ...(audioCodec ? [track(2, audioCodec)] : []));
+    const cluster = ebml([0x1f, 0x43, 0xb6, 0x75], ebml([0xa3], new Uint8Array([0x81, 0, 0, 0x80, marker])));
+    return new Uint8Array([
+        ...ebml([0x1a, 0x45, 0xdf, 0xa3], ebml([0x42, 0x82], string('webm'))),
+        ...ebml([0x18, 0x53, 0x80, 0x67], tracks, cluster),
+    ]);
+}
+
+it('accepts compatible video uploads without overwriting stored object metadata', async () => {
+    const upload = (name: string, bytes: Uint8Array<ArrayBuffer>, bindings: Env = actor, kind = 'vlog') => worker.fetch(
+        new Request(root + '/api/aita-content/media/' + kind, {
+            method: 'POST', body: bytes, headers: { 'x-aita-media-name': name },
+        }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext(),
+    );
+    const clip = fixtureVideo(33, 'V_VP8', 'A_OPUS');
+    expect((await upload('clip.webm', clip, { ...env, AITA_CONTENT_PUBLISHERS: '', AITA_CONTENT_EDITORS: '' })).status).toBe(403);
+    expect((await upload('invalid.webm', new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, ...new Uint8Array(20)]))).status).toBe(422);
+    expect((await upload('vp9.webm', fixtureVideo(33, 'V_VP9'))).status).toBe(422);
+    expect((await upload('vorbis.webm', fixtureVideo(33, 'V_VP8', 'A_VORBIS'))).status).toBe(422);
+    expect((await upload('sound-idle.webm', clip, actor, 'scene_idle')).status).toBe(422);
+    expect((await upload('truncated.webm', clip.slice(0, -1))).status).toBe(422);
+
+    const original = await upload('vlog.webm', clip);
+    expect(original.status).toBe(201);
+    const { id } = await original.json<{ id: string }>();
+    const duplicate = await upload('renamed.webm', clip);
+    expect(duplicate.status).toBe(200);
+    expect(await duplicate.json()).toMatchObject({ id });
+    const object = await env.BUCKET.head('aita-character-media/vlog/' + id);
+    expect(object?.httpMetadata?.contentType).toBe('video/webm');
+    expect(object?.customMetadata?.name).toBe('vlog.webm');
+});
+
+it('publishes distinct opening and idle bindings, and retains them in the pinned story', async () => {
+    const call = (path: string, init?: RequestInit) => worker.fetch(
+        new Request(root + path, init) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext(),
+    );
+    const openingAt = (name: string) => opening.replace('院子', name);
+    const names = ['御书房', '汴州灾民营'];
+    const assets: { id: string; kind: string; name: string }[] = [];
+    for (const [index, kind] of ['opening_video', 'opening_video', 'scene_idle', 'scene_idle'].entries()) {
+        const bytes = fixtureVideo(index);
+        const reply = await call('/api/aita-content/media/' + kind, {
+            method: 'POST', body: bytes, headers: { 'x-aita-media-name': 'isolated-' + index + '.webm' },
+        });
+        expect(reply.status).toBe(201);
+        assets.push(await reply.json<{ id: string; kind: string; name: string }>());
+    }
+    const media = {
+        assets,
+        openings: { '0': { asset: assets[0]!.id, autoplay: false }, '1': { asset: assets[1]!.id, autoplay: true } },
+        scenes: { [names[0]!]: assets[2]!.id, [names[1]!]: assets[3]!.id },
+    };
+    const card = { ...draft.card, data: { ...draft.card.data, first_mes: openingAt(names[0]!),
+        alternate_greetings: [openingAt(names[1]!)], extensions: { aita_media: media } } };
+    const { assets: library } = await (await call('/api/aita-content/media/scene_idle')).json<{ assets: unknown[] }>();
+    expect(library).toEqual(expect.arrayContaining(assets.slice(2)));
+    const slice = await call('/api/aita-content/media/scene_idle/' + assets[3]!.id, { headers: { Range: 'bytes=-1' } });
+    expect(slice.status).toBe(206);
+    const length = fixtureVideo(3).byteLength;
+    expect(slice.headers.get('Content-Range')).toBe(`bytes ${length - 1}-${length - 1}/${length}`);
+    expect([...new Uint8Array(await slice.arrayBuffer())]).toEqual([3]);
+    expect((await send('/opening-media/draft', { ...draft, card }, 'PUT')).status).toBe(200);
+    const publish = await send('/opening-media/publish', { revision: 1, active_release: null });
+    expect(publish.status).toBe(200);
+    const { release_id } = await publish.json<{ release_id: string }>();
+    const sceneVideos = Object.fromEntries(names.map((name, index) =>
+        [name, '/story/scene-video/opening-media/' + release_id + '/' + assets[index + 2]!.id]));
+    for (const [index, name] of names.entries()) {
+        const video = { path: '/story/opening-video/opening-media/' + release_id + '/' + index, autoplay: index === 1 };
+        const body = { character_id: 'opening-media', opening_id: String(index) };
+        const start = await call('/api/liveavatar/story/start', { method: 'POST', body: JSON.stringify(body) });
+        expect(start.status).toBe(200);
+        const opened = await start.json<{ session: string }>();
+        expect(opened).toMatchObject({ character: { scene_videos: sceneVideos }, turn: { scene: [name, '夜', '安静'], opening_video: video } });
+        const resumed = await call('/api/liveavatar/story/resume', { method: 'POST', body: JSON.stringify({ session: opened.session }) });
+        expect(await resumed.json()).toMatchObject({ history: [{ turn: { opening_video: video } }] });
+        const sync = await call('/api/liveavatar/story/resume', {
+            method: 'POST', body: JSON.stringify({ session: opened.session, sync: true }),
+        });
+        expect(await sync.json()).toMatchObject({ story_media: { opening_video: video, scene_videos: sceneVideos } });
+    }
+    expect((await send('/opening-media/draft', { revision: 1, active_release: release_id }, 'DELETE')).status).toBe(200);
+});
+
+it('loads the default Choices prompt and version-checks global edits', async () => {
+    const endpoint = root + '/api/aita-content/choices';
+    const read = () => worker.fetch(new Request(endpoint) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    const initial = await (await read()).json<{ prompt: string; version: string | null }>();
+    expect(initial.prompt).toContain('{{suggestionNumber}}');
+    expect(initial.version).toBeNull();
+    expect(initial).toMatchObject({personaPrompt: expect.stringContaining('{{persona}}')});
+    expect((await send('/choices', { prompt: '测试全局候选', version: null }, 'PUT', editor)).status).toBe(403);
+    const saved = await (await send('/choices', { prompt: '测试全局候选', version: null }, 'PUT')).json<{ prompt: string; version: string }>();
+    expect(saved.prompt).toBe('测试全局候选');
+    expect((await send('/choices', { prompt: '旧版本写入', version: null }, 'PUT')).status).toBe(409);
+    expect(await (await read()).json()).toEqual(saved);
+    const custom = '当前玩家 {{user}}，聊天设定 {{persona}}，角色 {{char}}';
+    const result = await send('/choices', { prompt: saved.prompt, personaPrompt: custom, temperature:0, top_p:0.9, top_k:20, repetition_penalty:1.1, qwenPrompt:"保持剧情连贯", version: saved.version }, 'PUT');
+    expect(result.status).toBe(200);
+    const updated = await result.json<{version:string}>();
+    const legacy = await send('/choices', {prompt:'仅更新建议',version:updated.version},'PUT');
+    const settings = await legacy.json<{version:string}>();
+    expect(settings).toMatchObject({prompt:'仅更新建议',personaPrompt:custom,temperature:0,top_p:0.9,top_k:20,repetition_penalty:1.1,qwenPrompt:'保持剧情连贯'});
+    expect((await send('/choices',{prompt:'仅更新建议',version:settings.version,temperature:3},'PUT')).ok).toBe(false);
+    expect((await send('/choices',{prompt:'仅更新建议',version:settings.version,top_k:1.5},'PUT')).status).toBe(422);
+    const reset = await send('/choices',{prompt:'仅更新建议',version:settings.version,temperature:null,top_p:null,top_k:null,repetition_penalty:null,qwenPrompt:''},'PUT');
+    expect(await reset.json()).toMatchObject({temperature:null,top_p:null,top_k:null,repetition_penalty:null,qwenPrompt:''});
+});
+
+it('serves TavernForge only to workbench staff and redirects the retired operations page', async () => {
+    const assets = { fetch: async (request: Request) => new Response(new URL(request.url).pathname) } as Fetcher;
+    async function page(path: string, bindings: Env) {
+        return worker.fetch(new Request(root + path) as Parameters<typeof worker.fetch>[0],
+            { ...bindings, ASSETS: assets }, createExecutionContext());
+    }
+
+    const forbid = { ...env, AITA_CONTENT_EDITORS: '', AITA_CONTENT_PUBLISHERS: '' };
+    expect((await page('/aita/characters', forbid)).status).toBe(403);
+    expect((await page('/aita-tavernforge.html', forbid)).status).toBe(403);
+    const editorPage = await page('/aita/characters', editor);
+    expect(await editorPage.text()).toBe('/aita-tavernforge.html');
+    expect(editorPage.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(await (await page('/aita-characters.html', editor)).text()).toBe('/aita-tavernforge.html');
+    const retiredOperations = await page('/aita/characters/operations', editor);
+    expect(retiredOperations.status).toBe(308);
+    expect(new URL(retiredOperations.headers.get('location')!).pathname).toBe('/aita/characters');
+});
+
+it('includes bounded preview history when evaluating world info', async () => {
+    const response = await send('/preview', {
+        ...draft,
+        input: '接下来呢？',
+        history: [{ role: 'user', content: '刚看到木门。' }],
+    }, 'POST', editor);
+    expect(response.status).toBe(200);
+    expect((await response.json<{ matched: unknown[] }>()).matched).toHaveLength(2);
+    expect((await send('/preview', {
+        ...draft, history: [{ role: 'system', content: 'not chat history' }],
+    }, 'POST', editor)).status).toBe(422);
+});
+
+it.each([
+    { mode: 'impersonate', scene: ['存档庭院', '夜', '宁静'], hasOlderScene: true, expected: '存档庭院' },
+    { mode: 'impersonate', scene: undefined, hasOlderScene: true, expected: '旧回合庭院' },
+    { mode: 'impersonate', scene: ['无效'], hasOlderScene: false, expected: '院子' },
+    { mode: 'suggestions', scene: ['存档庭院', '夜', '宁静'], hasOlderScene: true, expected: '存档庭院' },
+])('generates draft $mode using $expected despite malformed history', async ({ mode, scene, hasOlderScene, expected }) => {
+    await env.DB.prepare(`INSERT OR REPLACE INTO ai_capability_profiles
+        (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
+    const content = mode === 'impersonate' ? '我想请你再说一遍。'
+        : '【询问缘由】能告诉我为什么吗？\n【查看来信】可否给我看看信？\n【邀请同行】我们一起走吧。\n【约定会面】明晚我来找你。';
+    const run = vi.fn(async (_model: string, _payload: { messages: { content: string }[] }) => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const response = await send('/preview', {
+        ...draft, mode, scene,
+        history: [
+            ...(hasOlderScene ? [{ role: 'assistant', content: '<场景>旧回合庭院|夜|宁静</场景>\n请坐。' }] : []),
+            { role: 'user', content: '门外有什么？' },
+            { role: 'assistant', content: '<场景>残缺庭院|夜|宁静>\n我也没看清。' },
+        ],
+    }, 'POST', { ...editor, AI: { run } as unknown as Ai });
+    expect(response.status).toBe(200);
+    const result = await response.text();
+    expect(result).toContain(mode === 'impersonate' ? content : '"type":"done"');
+    const messages = run.mock.calls[0]?.[1].messages;
+    expect(messages?.at(-1)?.content).toContain(mode === 'impersonate'
+        ? `"当前地点":"${expected}"` : `【当前场景】${expected}｜夜｜宁静`);
+});
+
+it('republishes the active snapshot without changing a newer unpublished draft', async () => {
+    const id = '/snapshot';
+    expect((await send(id + '/draft', draft, 'PUT')).status).toBe(200);
+    const first = await (await send(id + '/publish', { revision: 1, active_release: null })).json<{ release_id: string }>();
+    expect((await send(id + '/draft', { ...draft, revision: 1, subtitle: '未发布改动' }, 'PUT')).status).toBe(200);
+    const body = { revision: 2, active_release: first.release_id, republish_active: true };
+    expect((await send(id + '/publish', body, 'POST', editor)).status).toBe(403);
+    const result = await send(id + '/publish', body);
+    expect(result.status).toBe(200);
+    const copied = await result.json<{ release_id: string; revision: number }>();
+    expect(copied.revision).toBe(1);
+    expect(copied.release_id).not.toBe(first.release_id);
+    expect(await storyCatalog(env)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'snapshot', release_id: copied.release_id, subtitle: '' }),
+    ]));
+    const saved = await env.DB.prepare('SELECT revision, content_json FROM aita_character_drafts WHERE character_id = ?')
+        .bind('snapshot').first<{ revision: number; content_json: string }>();
+    expect(saved?.revision).toBe(2);
+    expect(JSON.parse(saved!.content_json).subtitle).toBe('未发布改动');
+    expect((await send(id + '/publish', body)).status).toBe(409);
+});
+
+it('saves draft story branches through fresh requests without sharing histories', async () => {
+    const route = '/suqingyi/draft-stories';
+    const node = (id: string, role: 'char' | 'user', content: string) => ({ id, role, content });
+    const history = [node('opening', 'char', '苏清漪在院中煮茶。'),
+        node('ask', 'user', '师姐，茶叶是哪里来的？'), node('middle', 'char', '这是今天新采的茶。'),
+        node('later', 'user', '我去取茶具。'), node('later_reply', 'char', '我在这里等你。')];
+    const initial = { name: '苏清漪草稿', opening_id: 0, revision: 0, nodes: history };
+    expect((await send(route + '/main', initial, 'PUT')).status).toBe(200);
+    const response = await send(route + '/main/fork', { revision: 1, node_id: 'middle' });
+    expect(response.status).toBe(201);
+    const branch = await response.json<{ id: string; name: string; main_chat: string; nodes: typeof history }>();
+    expect(branch.main_chat).toBe('main');
+    expect(branch.nodes).toEqual(history.slice(0, 3));
+    const branchNodes = [...branch.nodes, node('branch_follow', 'user', '我先学泡茶。')];
+    const mainNodes = [...history, node('main_follow', 'user', '茶具取来了。')];
+    expect((await send(route + '/' + branch.id, { ...initial, name: branch.name, nodes: branchNodes, revision: 1 }, 'PUT')).status).toBe(200);
+    expect((await send(route + '/main', { ...initial, nodes: mainNodes, revision: 1 }, 'PUT')).status).toBe(200);
+    expect((await send(route + '/main/fork', { revision: 1, node_id: 'middle' })).status).toBe(409);
+    async function read(path: string) {
+        return worker.fetch(new Request(root + '/api/aita-content' + route + path) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    }
+    expect(await (await read('/main')).json()).toMatchObject({ nodes: mainNodes, main_chat: null });
+    expect(await (await read('/' + branch.id)).json()).toMatchObject({ nodes: branchNodes, main_chat: 'main' });
+    expect(await (await read('')).json()).toMatchObject({ stories: expect.arrayContaining([
+        expect.objectContaining({ id: 'main' }), expect.objectContaining({ id: branch.id, main_chat: 'main' }),
+    ]) });
+});

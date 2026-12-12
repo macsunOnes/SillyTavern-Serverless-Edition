@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import initialSql from '../../migrations/0001_single_instance.sql?raw';
 import { HttpError } from '../../src/worker/http';
 import { registeredRoutes } from '../../src/worker/index';
-import { invokeCapability } from '../../src/worker/routes/ai';
+import { invokeCapability, qwenTextMessage } from '../../src/worker/routes/ai';
 import { requireAccess, verifyAccessJwt } from '../../src/worker/security/access';
 import { validateRequestBoundary } from '../../src/worker/security/request';
 import { MAINTENANCE_MAX_BATCH_STEPS } from '../../src/worker/workflows/maintenance';
@@ -102,6 +102,20 @@ describe('Cloudflare Access boundary', () => {
         expect(() => validateRequestBoundary(valid, boundaryEnv)).not.toThrow();
         const invalid = new Request(valid, { headers: { host: 'sillytavern.zuens2020.work', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' } });
         expect(() => validateRequestBoundary(invalid, boundaryEnv)).toThrow(HttpError);
+    });
+
+    it('accepts the configured alias and keeps writes same-origin on both hosts', () => {
+        const primary = 'https://sillytavern.zuens2020.work';
+        const alias = 'https://story.aita.life';
+        const boundaryEnv = { APP_ORIGIN: primary, APP_ORIGIN_ALIAS: alias, TEST_BYPASS_ACCESS: 'false' } as const;
+        const write = (address: string, origin: string) => new Request(address + '/api/ping', {
+            method: 'POST',
+            headers: { host: new URL(address).host, origin, 'sec-fetch-site': 'same-origin' },
+        });
+        expect(validateRequestBoundary(write(alias, alias), boundaryEnv)).toBe(alias);
+        expect(validateRequestBoundary(write(primary, primary), boundaryEnv)).toBe(primary);
+        expect(() => validateRequestBoundary(write(alias, primary), boundaryEnv)).toThrow(HttpError);
+        expect(() => validateRequestBoundary(write('https://other.aita.life', 'https://other.aita.life'), boundaryEnv)).toThrow(HttpError);
     });
 });
 
@@ -253,6 +267,17 @@ describe('single-instance storage and routes', () => {
 });
 
 describe('AI Gateway and Vectorize bindings', () => {
+    it.each([['system', 8000], ['user', 4000], ['assistant', 4000]])(
+        'fits long Qwen %s messages within the provider limit', (role, limit) => {
+            const content = '角色设定' + '旧背景'.repeat(5000) + '本轮行动';
+            const converted = qwenTextMessage({ role, content: [{ type: 'text', text: content }] });
+            expect(converted.role).toBe(role);
+            expect(String(converted.content)).toHaveLength(limit);
+            expect(String(converted.content).startsWith('角色设定')).toBe(true);
+            expect(String(converted.content).endsWith('本轮行动')).toBe(true);
+        },
+    );
+
     it('routes configured capabilities through one AI binding with Gateway logging disabled', async () => {
         expect((await request('/api/ai/run/chat', { messages: [{ role: 'user', content: 'test' }] })).status).toBe(422);
         await responseJson(await request('/api/ai/capabilities/chat', {
@@ -297,6 +322,37 @@ describe('AI Gateway and Vectorize bindings', () => {
                 reasoning_effort: 'high',
             });
             expect((run.mock.calls[1]?.[1] as Record<string, unknown>).reasoning_effort).toBe('high');
+        } finally {
+            run.mockRestore();
+            await responseJson(await request('/api/ai/capabilities/chat', {
+                modelId: 'openai/gpt-5-mini', enabled: true,
+            }, { method: 'PUT' }));
+        }
+    });
+
+    it('preserves ST depth instructions in the leading system message for Qwen story chat', async () => {
+        await responseJson(await request('/api/ai/capabilities/chat', {
+            modelId: '@cf/qwen/qwen3.8-27b', enabled: true,
+        }, { method: 'PUT' }));
+        const run = vi.spyOn(env.AI, 'run').mockResolvedValue(new Response(null) as never);
+        const messages = [
+            { role: 'system', content: '角色设定' },
+            { role: 'user', content: '开始对话' },
+            { role: 'system', content: '深度世界书' },
+            { role: 'assistant', content: '开场台词' },
+            { role: 'system', content: '深度提示词' },
+            { role: 'user', content: '本轮行动' },
+        ];
+        try {
+            await invokeCapability({ env, request: new Request('https://sillytavern.test'), shortDialogue: true,
+                storyQwenSettings: async () => ({ qwenPrompt: '全局系统提示', temperature: null, top_p: null,
+                    top_k: null, repetition_penalty: null }),
+            }, 'chat', { messages, stream: true });
+            expect(run.mock.calls[0]?.[1]).toMatchObject({ messages: [
+                { role: 'system', content: '全局系统提示\n\n角色设定\n\n深度世界书\n\n深度提示词' },
+                messages[1], messages[3], messages[5],
+            ] });
+            expect(messages[2]).toEqual({ role: 'system', content: '深度世界书' });
         } finally {
             run.mockRestore();
             await responseJson(await request('/api/ai/capabilities/chat', {

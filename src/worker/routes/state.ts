@@ -277,7 +277,19 @@ export function registerStateRoutes(router: Router): void {
     });
     router.on('POST', '/api/worldinfo/delete', async ({ request, env }) => {
         const body = await readJson(request, 16_384);
-        const deleted = await deleteState(env, 'world', safeName(body.name));
+        const name = safeName(body.name);
+        if (env.AITA_CONTENT) {
+            const linked = await env.AITA_CONTENT.prepare(`
+                SELECT character_id FROM aita_character_drafts
+                WHERE json_extract(content_json, '$.card.data.extensions.world') = ?
+                UNION
+                SELECT r.character_id FROM aita_character_directory d
+                JOIN aita_character_releases r USING (character_id, release_id)
+                WHERE json_extract(r.content_json, '$.card.data.extensions.world') = ?
+                LIMIT 1`).bind(name, name).first();
+            if (linked) throw new HttpError(409, '请先解除角色与这本世界书的关联。若关联存在于发布版，请重新发布角色后再删除。');
+        }
+        const deleted = await deleteState(env, 'world', name);
         return empty(deleted ? 200 : 404);
     });
     router.on('POST', '/api/worldinfo/import', async ({ request, env }) => {

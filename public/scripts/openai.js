@@ -1473,7 +1473,8 @@ export function tryParseStreamingError(response, decoded, { quiet = false } = {}
         // if trying to fix "[object Object]" displayed to users, start here
 
         if (data.error) {
-            !quiet && toastr.error(data.error.message || response.statusText, 'Chat Completion API');
+            const message = typeof data.error === 'string' ? data.error : data.error.message;
+            !quiet && toastr.error(message || response.statusText || `HTTP ${response.status}`, 'Chat Completion API');
             throw new Error(data);
         }
 
