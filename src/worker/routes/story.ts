@@ -619,6 +619,7 @@ async function generateStorySuggestions(context: RouteContext, {
                         ].join('\n') },
                         { role: 'user', content: [
                             '【资料摘录】' + background.slice(0, 2500), '【开场】' + opening,
+                            ...(!persist && scene ? ['【当前场景】' + scene.join('｜')] : []),
                             '【近期对话】' + recent,
                             excluded.length ? '已经展示过的选择：' + JSON.stringify(excluded) : '',
                             `这次尝试：${directions}。`,

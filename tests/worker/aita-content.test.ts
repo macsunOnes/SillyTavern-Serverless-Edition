@@ -1,5 +1,5 @@
 import { applyD1Migrations, createExecutionContext, env } from 'cloudflare:test';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
 import draftStories from '../../migrations/0010_aita_studio_draft_stories.sql?raw';
 import publication from '../../migrations/0006_aita_character_publication.sql?raw';
@@ -156,6 +156,36 @@ it('includes bounded preview history when evaluating world info', async () => {
     expect((await send('/preview', {
         ...draft, history: [{ role: 'system', content: 'not chat history' }],
     }, 'POST', editor)).status).toBe(422);
+});
+
+it.each([
+    { mode: 'impersonate', scene: ['存档庭院', '夜', '宁静'], hasOlderScene: true, expected: '存档庭院' },
+    { mode: 'impersonate', scene: undefined, hasOlderScene: true, expected: '旧回合庭院' },
+    { mode: 'impersonate', scene: ['无效'], hasOlderScene: false, expected: '院子' },
+    { mode: 'suggestions', scene: ['存档庭院', '夜', '宁静'], hasOlderScene: true, expected: '存档庭院' },
+])('generates draft $mode using $expected despite malformed history', async ({ mode, scene, hasOlderScene, expected }) => {
+    await env.DB.prepare(`INSERT OR REPLACE INTO ai_capability_profiles
+        (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
+    const content = mode === 'impersonate' ? '我想请你再说一遍。'
+        : '【询问缘由】能告诉我为什么吗？\n【查看来信】可否给我看看信？\n【邀请同行】我们一起走吧。\n【约定会面】明晚我来找你。';
+    const run = vi.fn(async (_model: string, _payload: { messages: { content: string }[] }) => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const response = await send('/preview', {
+        ...draft, mode, scene,
+        history: [
+            ...(hasOlderScene ? [{ role: 'assistant', content: '<场景>旧回合庭院|夜|宁静</场景>\n请坐。' }] : []),
+            { role: 'user', content: '门外有什么？' },
+            { role: 'assistant', content: '<场景>残缺庭院|夜|宁静>\n我也没看清。' },
+        ],
+    }, 'POST', { ...editor, AI: { run } as unknown as Ai });
+    expect(response.status).toBe(200);
+    const result = await response.text();
+    expect(result).toContain(mode === 'impersonate' ? content : '"type":"done"');
+    const messages = run.mock.calls[0]?.[1].messages;
+    expect(messages?.at(-1)?.content).toContain(mode === 'impersonate'
+        ? `"当前地点":"${expected}"` : `【当前场景】${expected}｜夜｜宁静`);
 });
 
 it('republishes the active snapshot without changing a newer unpublished draft', async () => {
