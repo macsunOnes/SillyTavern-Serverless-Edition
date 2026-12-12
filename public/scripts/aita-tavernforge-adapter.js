@@ -77,9 +77,11 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             path: '/v1/story/suggestions', payload: { session: branch.publishedSession, player_name: playerName, ...extras },
         };
         const [opening, ...nodes] = branch.nodes;
+        const scene = nodes.findLast(node => node.role === 'char' && node.storyTurn?.scene)?.storyTurn.scene;
         return {
             path: root + '/preview',
             payload: { ...draftPayload(char), opening_id: branch.openingId ?? 0, prompt_opening: opening?.content,
+                scene,
                 player_name: playerName, history: nodes.slice(-24).map(node => ({
                     role: node.role === 'user' ? 'user' : 'assistant', content: (node.source ?? node.content).slice(0, 4000),
                 })), ...extras },

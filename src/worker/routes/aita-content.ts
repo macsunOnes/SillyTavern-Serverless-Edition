@@ -365,8 +365,18 @@ async function previewDraft(context: RouteContext) {
     }
     if (body.mode === 'suggestions' || body.mode === 'impersonate') {
         if (opening.errors.length) throw new HttpError(422, '请选择有效的试玩开场。');
-        const lastScene = history.slice(1).reverse().filter(message => message.role === 'assistant')
-            .map(message => fields(message.content, '场景')).find(value => value?.length === 3);
+        const stored = body.scene;
+        let lastScene: string[] | undefined;
+        if (Array.isArray(stored) && stored.length === 3
+            && stored.every(value => typeof value === 'string' && value.trim() && value.length <= 4000)) {
+            lastScene = stored.map(value => value.trim());
+        }
+        for (let i = history.length - 1; !lastScene && i > 0; i--) {
+            const message = history[i]!;
+            if (message.role !== 'assistant') continue;
+            try { lastScene = fields(message.content, '场景'); }
+            catch (error) { if (!(error instanceof HttpError)) throw error; }
+        }
         return suggestDraftReplies(context, draft, history, promptOpening, lastScene ?? opening.preview?.scene, body);
     }
     if (input) history.push({ role: 'user', content: input });
