@@ -328,6 +328,26 @@ async function publishDraft(context: RouteContext) {
     return json({ character_id: id, release_id: release, revision: source.revision });
 }
 
+async function deleteDraft(context: RouteContext) {
+    allowed(context, true);
+    const id = characterId(context);
+    const { revision, active_release: release } = await readJson(context.request, 4096);
+    if (!Number.isSafeInteger(revision) || Number(revision) < 1 || (release !== null && typeof release !== 'string')) {
+        throw new HttpError(400, '请提供当前草稿修订号和发布版本。');
+    }
+    const db = context.env.DB;
+    const [removed] = await db.batch([
+        db.prepare(`DELETE FROM aita_character_drafts WHERE character_id = ? AND revision = ?
+            AND (SELECT release_id FROM aita_character_directory WHERE character_id = ?) IS ?`)
+            .bind(id, revision, id, release),
+        db.prepare(`DELETE FROM aita_character_directory WHERE character_id = ? AND release_id = ?
+            AND NOT EXISTS (SELECT 1 FROM aita_character_drafts WHERE character_id = ?)`)
+            .bind(id, release, id),
+    ]);
+    if (!removed?.meta.changes) throw new HttpError(409, '角色草稿或发布版本已变更，请刷新后重试。');
+    return json({ ok: true });
+}
+
 async function restoreRelease(context: RouteContext) {
     allowed(context, true);
     const id = characterId(context);
@@ -563,6 +583,7 @@ export function registerAitaContentRoutes(router: Router) {
             ...(cover && { preview_background_path: root + '/cover/' + cover }) });
     });
     router.on('PUT', root + '/:id/draft', saveDraft);
+    router.on('DELETE', root + '/:id/draft', deleteDraft);
     router.on('POST', root + '/:id/publish', publishDraft);
     router.on('POST', root + '/:id/restore', restoreRelease);
     router.on('POST', root + '/presets/validate', async context => {

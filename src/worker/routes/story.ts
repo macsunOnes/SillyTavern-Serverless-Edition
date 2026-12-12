@@ -150,10 +150,13 @@ async function forkStory(context: RouteContext) {
 
 async function listStories({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
-    const character = await resolveCharacter(env, body.character_id);
+    const provided = body.character_id;
+    const id = typeof provided === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/u.test(provided)
+        ? provided : (await resolveCharacter(env, provided)).id;
     const rows = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt, character_id, main_chat, fork_sequence
         FROM liveavatar_story_turns WHERE owner = ? AND character_id = ? ORDER BY updated_at DESC, id ASC`)
-        .bind(identity.diagnosticId, character.id).all<{ session: string; title: string; updatedAt: number }>();
+        .bind(identity.diagnosticId, id).all<{ session: string; title: string; updatedAt: number }>();
+    if (!rows.results.length && body.character_id !== undefined) await resolveCharacter(env, id);
     return json({ sessions: rows.results });
 }
 

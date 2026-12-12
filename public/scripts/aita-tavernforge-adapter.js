@@ -216,6 +216,11 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             char._aita.active_release = release.release_id;
             await this.refreshReleases(char);
         },
+        async deleteCharacter(char) {
+            if (!char._aita?.revision) return;
+            const { revision, active_release } = char._aita;
+            await request(rolePath(char) + '/draft', { revision, active_release }, 'DELETE');
+        },
         async refreshReleases(char) {
             const { active_release, releases, preview_background_path } = await request(rolePath(char) + '/draft');
             Object.assign(char._aita, { active_release, releases, preview_background_path });

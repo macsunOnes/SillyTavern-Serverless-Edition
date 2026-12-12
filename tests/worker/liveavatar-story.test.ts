@@ -7,7 +7,7 @@ import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
 import { HttpError, json } from '../../src/worker/http';
 import { Router } from '../../src/worker/router';
-import { resolveCharacter } from '../../src/worker/routes/story-characters';
+import { resolveCharacter, storyCatalog } from '../../src/worker/routes/story-characters';
 import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
 import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
@@ -96,6 +96,42 @@ it('keeps existing QA stories on their pinned card while opening new stories wit
         release: 'suqingyi-v1', card: { data }, world,
     });
     await expect(resolveCharacter(bindings, 'suwantang', 'suqingyi-v1')).rejects.toMatchObject({ status: 404 });
+});
+
+it('removes a test character from the catalog while its existing story stays playable', async () => {
+    const run = vi.fn(async () => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const bindings = { ...env, AITA_CONTENT_PUBLISHERS: 'test', AI: { run } as unknown as Ai };
+    async function send(path: string, payload: object, method = 'POST', as: Env = bindings) {
+        return worker.fetch(new Request('https://sillytavern.test' + path, {
+            method, body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' },
+        }) as Parameters<typeof worker.fetch>[0], as, createExecutionContext());
+    }
+    const character_id = 'test-removal';
+    const base = '/api/aita-content/' + character_id;
+    const story = '/api/liveavatar/story/';
+    expect((await send(base + '/draft', {
+        revision: 0, card: { spec: 'chara_card_v2', data: { name: '苏清漪', first_mes: opening } }, world: { entries: [] },
+    }, 'PUT')).status).toBe(200);
+    const released = await send(base + '/publish', { revision: 1, active_release: null });
+    expect(released.status).toBe(200);
+    const { release_id } = await released.json<{ release_id: string }>();
+    const opened = await send(story + 'start', { character_id });
+    expect(opened.status).toBe(200);
+    const { session } = await opened.json<{ session: string }>();
+    expect((await send(base + '/draft', { revision: 1, active_release: release_id }, 'DELETE',
+        { ...bindings, AITA_CONTENT_PUBLISHERS: '', AITA_CONTENT_EDITORS: 'test' })).status).toBe(403);
+    expect((await send(base + '/draft', { revision: 1, active_release: 'stale' }, 'DELETE')).status).toBe(409);
+    expect((await send(base + '/draft', { revision: 1, active_release: release_id }, 'DELETE')).status).toBe(200);
+    expect((await storyCatalog(env)).map(character => character.id)).not.toContain(character_id);
+    expect((await send(story + 'start', { character_id })).status).toBe(404);
+    expect(await (await send(story + 'list', { character_id })).json()).toMatchObject({ sessions: [{ session }] });
+    const resumed = await send(story + 'resume', { session, character_id });
+    expect(await resumed.json()).toMatchObject({ session, character: { release_id } });
+    const continuation = await send(story + 'say', { session, text: '赵乾现在是什么修为？' });
+    expect(await continuation.text()).toContain('"type":"final"');
 });
 
 it('applies the current player name to each new turn while preserving the saved opening and submitted text', async () => {
