@@ -286,14 +286,15 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     expect(messages[0].content).not.toContain('我先问候。');
     expect(messages[1].content).toContain('你是玩家本人');
     expect(messages.map((m: { content: string }) => m.content).join('')).not.toMatch(/自称“|用“[^”]+”起句/u);
-    delta('无法解析的说明。\n`【探听动静】我在门边停下，');
+    expect(messages[0].content).not.toMatch(/从完整正文摘取|在完整句子中/u);
+    delta('无法解析的说明。\n【师姐】师姐，听我说。\n【好】好，明晚我来。\n`【探听动静】我在门边停下，');
     delta('问她刚才听到了什么。`\n');
     expect(await reader.read()).toMatchObject({
-        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '在门边停下', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
+        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '探听动静', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    const remaining = '1. 【门外】师姐，门外是谁？\n- 我请她坐下来谈，想问她赵乾去了哪里。\n【查看井台】我决定先去井边看看。';
+    const remaining = '1. 【确认来人】师姐，门外是谁？\n- 【打听赵乾】我请她坐下来谈，想问她赵乾去了哪里。\n【查看井台】我决定先去井边看看。';
     if (retry === 'short' || retry === 'interrupted' || retry === 'short then interrupted') {
         const ending = retry === 'interrupted' ? 'data: {"error":"upstream failure"}\n\n' : 'data: [DONE]\n\n';
         upstream.enqueue(encoder.encode(ending));
@@ -314,9 +315,9 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     let tail = '';
     for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
     expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-        { type: 'suggestion', index: 1, label: '门外', text: '师姐，门外是谁？' },
-        { type: 'suggestion', index: 2, label: '请她坐下来谈', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
-        { type: 'suggestion', index: 3, label: '先去井边看看', text: '我决定先去井边看看。' },
+        { type: 'suggestion', index: 1, label: '确认来人', text: '师姐，门外是谁？' },
+        { type: 'suggestion', index: 2, label: '打听赵乾', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
+        { type: 'suggestion', index: 3, label: '查看井台', text: '我决定先去井边看看。' },
         { type: 'done' },
     ]);
     await waitOnExecutionContext(context);
@@ -326,8 +327,8 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     expect(run).toHaveBeenCalledTimes(modelCalls);
     const refreshed = await send('suggestions', { session, player_name: '新竹', previous: ['刷新'] });
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(modelCalls + 1));
-    expect(run.mock.calls.at(-1)?.[1].messages[0].content).toContain('去井边看看');
-    delta('`【甲】` 新行动一\n[乙] 新行动二\n我【翻开手稿】，问她落款是谁。\n【丁】新行动四\n');
+    expect(run.mock.calls.at(-1)?.[1].messages[0].content).toContain('查看井台');
+    delta('`【约定见面】` 新行动一\n[留意守卫] 新行动二\n【查明落款】我翻开手稿，问她落款是谁。\n【引开追兵】新行动四\n');
     upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
     upstream.close();
     expect(await refreshed.response.text()).toContain('"done"');

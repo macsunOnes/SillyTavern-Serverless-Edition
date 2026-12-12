@@ -422,8 +422,8 @@ function previousSuggestions(value: unknown): string[] {
     }
     return previous;
 }
-const suggestionPromptVersion = 29;
-const suggestionOutputFormat = '每行格式为【标签】正文。从完整正文摘取关键短语作为标签。说清亲属属于谁。同回合换批时更换行动目的。不要编号或解释。';
+const suggestionPromptVersion = 30;
+const suggestionOutputFormat = '每行格式为【标签】正文。用简短的动作短语概括玩家的意图，标签可用与正文不同的措辞。说清亲属属于谁。同回合换批时更换行动目的。不要编号或解释。';
 const defaultStorySuggestionPrompt = [
     '暂停角色扮演。只给出 {{suggestionNumber}} 条剧情建议，每条从玩家的视角写一句能直接发送的话或主动做的事。',
     '根据开场中对玩家的称呼、双方的处境和最近已发生的事，保持玩家身份。只写玩家这一侧，不代写对方的反应或决定。每条给出不同的实质推进方向，例如作出决定、取得线索、改变关系或采取下一步行动。避免原地等待、仅换措辞或重演已发生的事。',
@@ -609,15 +609,12 @@ async function generateStorySuggestions(context: RouteContext, {
             const generate = async () => {
                 for (let attempt = 0; attempt < 4 && drafts.length < 4 && !signal.aborted; attempt++) {
                     const missing = 4 - drafts.length;
-                    const configured = settings.prompt.replaceAll('{{suggestionNumber}}', String(missing));
-                    const request = settings.prompt === defaultStorySuggestionPrompt ? configured
-                        : `${configured}\n只给出 ${missing} 条建议。\n${suggestionOutputFormat}`;
+                    const request = settings.prompt.replaceAll('{{suggestionNumber}}', String(missing));
                     const excluded = [...prior, ...drafts.map(d => d.text)];
                     const speaker = playerAddress || playerName || '玩家';
                     const messages: StoryMessage[] = [
                         { role: 'system', content: [renderPersonaPrompt(settings.personaPrompt, playerName ?? '', card.name, persona), request, '已展示的动作：' + JSON.stringify([...usedLabels]), JSON.stringify({开场:opening}),
-                            `任务：为${speaker}准备回答${card.name}的四个方向。说话的是${speaker}，听话的是${card.name}。`,
-                            '每行是一句直接可说的话或可做的动作。在完整句子中用【】圈出2至6字的动作作为标签。去掉括号后必须仍然是完整自然的一句话。',
+                            `说话的是${speaker}，听话的是${card.name}。`,
                             '只写自己的下一步，不替别人行动或回答。无需表明身份、加称谓或作解释。',
                         ].join('\n') },
                         { role: 'user', content: [
@@ -647,24 +644,19 @@ async function generateStorySuggestions(context: RouteContext, {
                             const content = (match?.at(-1) ?? candidate).trim();
                             const clean = content.replace(/^[\s`*]+|[\s`*]+$/gu, '');
                             const tagged = /^(?:【([^【】]{1,16})】|\[([^\[\]]{1,16})\])[:：\s`*]*(.+)$/u.exec(clean);
-                            const embedded = /^([^【]*)【([^【】]{2,32})】(.*)$/u.exec(clean);
-                            const body = embedded && (embedded[1]?.trim() || /^[，。！？：、？]/u.test(embedded[3] || '')) ? embedded.slice(1).join('')
-                                : tagged?.[3]?.trim() ?? match?.at(-1)?.trim();
-                            if (!body) { rejectedFormat++; continue; }
-                            const draft = body.trim();
-                            const proposed = (embedded?.[2] ?? tagged?.[1] ?? tagged?.[2])?.trim();
-                            // The badge uses words from the player's own action. Do not display a second,
-                            // independently invented action (e.g. handing over vs receiving a memorial).
-                            const action = draft.replace(/^(?:朕|寡人|本宫|本王|在下|我)(?:决定|打算)?/u, '').split(/[，。？！、：“”]/u)[0]?.trim();
-                            const label = proposed && draft.includes(proposed) ? proposed
-                                : action && action.length <= 10 ? action : undefined;
-                            if ((playerAddress && draft.startsWith(playerAddress)) || !label || usedLabels.has(actionKey(label)) || /[【】]/u.test(draft) || (fatherIsCounterpart && /(?:朕的?|我的?|孤的?|本人的?)(?:父亲|爹爹)|(?<!你|您|卿|的)(?:父亲|爹爹)|(?:父亲|爹爹)(?:为何|为什么)?被退回|家父|我爹/u.test(draft))
+                            if (!tagged) { rejectedFormat++; continue; }
+                            const label = (tagged[1] ?? tagged[2] ?? '').trim();
+                            const draft = tagged[3]!.trim();
+                            const labelKey = actionKey(label);
+                            if (!draft || labelKey.length < 2 || /^(?:师姐|师兄|师妹|师弟|陛下|殿下|好的|好吧|行吧|嗯嗯|可以)$/u.test(labelKey)
+                                || labelKey === actionKey(card.name) || (playerAddress && draft.startsWith(playerAddress))
+                                || usedLabels.has(labelKey) || /[【】]/u.test(draft) || (fatherIsCounterpart && /(?:朕的?|我的?|孤的?|本人的?)(?:父亲|爹爹)|(?<!你|您|卿|的)(?:父亲|爹爹)|(?:父亲|爹爹)(?:为何|为什么)?被退回|家父|我爹/u.test(draft))
                                 || draft.length > 220 || [...seen].some(previous => resembles(previous, normalize(draft)))) {
                                 rejectedDraft++;
                                 continue;
                             }
                             seen.add(normalize(draft));
-                            usedLabels.add(actionKey(label));
+                            usedLabels.add(labelKey);
                             const suggestion = { label, text: draft };
                             drafts.push(suggestion);
                             emit(suggestionEvent(suggestion, drafts.length - 1));
@@ -673,7 +665,7 @@ async function generateStorySuggestions(context: RouteContext, {
                     };
                     try {
                         const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(24_000)]);
-                        const raw = await streamCompletion(context, messages, 500, attemptSignal,
+                        const raw = await streamCompletion(context, messages, 850, attemptSignal,
                             text => collectLines(text, false), character.preset, settings);
                         collectLines(raw, true);
                     } catch (error) {
