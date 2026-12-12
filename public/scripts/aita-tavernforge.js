@@ -2439,6 +2439,7 @@ function renderCharacterEditor(container, char) {
         { id: 'book', label: `角色世界书 (${getCharacterTotalBookEntries(char).total})`, icon: 'book' },
         ...(!ApiService.isOfficial ? [{ id: 'settings', label: '角色配置', icon: 'sliders-horizontal' }] : []),
         { id: 'export', label: 'JSON & 导出', icon: 'download' },
+        ...(!ApiService.isOfficial ? [{ id: 'progression', label: '剧情推进', icon: 'route' }] : []),
     ];
 
     const avatarImg = char._avatar
@@ -2525,6 +2526,7 @@ function renderCharacterEditor(container, char) {
     if (state.charTab === 'settings' && !ApiService.isOfficial) renderCharSettingsTab(body, char);
     else if (state.charTab === 'basic' || state.charTab === 'settings') renderCharBasicTab(body, char);
     else if (state.charTab === 'dialogue') renderCharDialogueTab(body, char);
+    else if (state.charTab === 'progression' && !ApiService.isOfficial) renderStoryProgressionTab(body, char);
     else if (state.charTab === 'prompts') renderCharPromptsTab(body, char);
     else if (state.charTab === 'book') renderCharBookTab(body, char);
     else if (state.charTab === 'export') renderCharExportTab(body, char);
@@ -3126,6 +3128,89 @@ function updateCharTotalTokens(char) {
     const total = estimateTokens(d.description) + estimateTokens(d.personality) + estimateTokens(d.scenario) + estimateTokens(d.first_mes) + estimateTokens(d.mes_example) + estimateTokens(d.system_prompt) + estimateTokens(d.post_history_instructions);
     const el = document.getElementById('char-total-tokens');
     if (el) el.textContent = total;
+}
+
+function renderStoryProgressionTab(body, char) {
+    const current = char.data.extensions.aita_story_progression;
+    const greetings = [char.data.first_mes, ...char.data.alternate_greetings];
+    body.innerHTML = `
+        <form id="story-progression-form" class="max-w-3xl grid gap-4">
+            <label class="grid gap-1 text-sm">适用开场
+                <select name="opening" class="rounded-lg border bg-transparent px-3 py-2">
+                    <option value="">全部开场</option>
+                    ${greetings.map((_, index) => `<option value="${index}">${index === 0 ? '主开场' : '备用开场 ' + index}</option>`).join('')}
+                </select>
+            </label>
+            <p class="text-xs text-slate-500">按顺序推进。玩家消息命中任一短语，或达到本阶段轮数时，推进正文会出现在本轮回复中。</p>
+            <div id="story-progression-stages" class="grid gap-3"></div>
+            <div class="flex gap-2">
+                <button type="button" id="story-progression-add" class="rounded-lg border px-3 py-2 text-sm">添加阶段</button>
+                <button type="submit" class="rounded-lg bg-indigo-600 px-3 py-2 text-sm text-white">保存剧情推进</button>
+            </div>
+            <p role="status" class="text-sm"></p>
+        </form>`;
+    const form = body.querySelector('form');
+    const stages = form.querySelector('#story-progression-stages');
+    const add = form.querySelector('#story-progression-add');
+    const status = form.querySelector('[role="status"]');
+    form.elements.opening.value = current?.opening ?? '';
+
+    function addStage(stage = { goal: '', triggers: [], max_turns: 3, event: '' }) {
+        const row = document.createElement('fieldset');
+        row.className = 'grid gap-3 rounded-lg border p-3 text-sm';
+        row.innerHTML = `
+            <label class="grid gap-1">阶段目标
+                <input data-field="goal" required maxlength="240" class="rounded border bg-transparent px-2 py-1">
+            </label>
+            <label class="grid gap-1">触发短语，每行一项
+                <textarea data-field="triggers" rows="2" class="rounded border bg-transparent px-2 py-1"></textarea>
+            </label>
+            <label class="grid gap-1">保底轮数
+                <input data-field="max_turns" required type="number" min="1" max="30" class="rounded border bg-transparent px-2 py-1">
+            </label>
+            <label class="grid gap-1">推进正文
+                <textarea data-field="event" required maxlength="600" rows="3" class="rounded border bg-transparent px-2 py-1"></textarea>
+            </label>
+            <button type="button" class="justify-self-start rounded border px-2 py-1">移除阶段</button>`;
+        row.querySelector('[data-field="goal"]').value = stage.goal;
+        row.querySelector('[data-field="triggers"]').value = stage.triggers.join('\n');
+        row.querySelector('[data-field="max_turns"]').value = stage.max_turns;
+        row.querySelector('[data-field="event"]').value = stage.event;
+        row.querySelector('button').addEventListener('click', () => {
+            row.remove();
+            add.disabled = false;
+        });
+        stages.append(row);
+        add.disabled = stages.children.length >= 12;
+    }
+
+    for (const stage of current?.stages ?? []) addStage(stage);
+    add.addEventListener('click', () => addStage());
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const configured = [...stages.children].map(row => {
+            const value = field => row.querySelector('[data-field="' + field + '"]').value.trim();
+            return { goal: value('goal'), triggers: value('triggers').split('\n').map(term => term.trim()).filter(Boolean),
+                max_turns: Number(value('max_turns')), event: value('event') };
+        });
+        const previous = char.data.extensions.aita_story_progression;
+        const opening = form.elements.opening.value;
+        if (configured.length) {
+            char.data.extensions.aita_story_progression = { opening: opening === '' ? null : Number(opening), stages: configured };
+        } else delete char.data.extensions.aita_story_progression;
+        const button = form.querySelector('[type="submit"]');
+        button.disabled = true;
+        try {
+            await flushCharacterSave(char);
+            status.textContent = '剧情推进已保存';
+        } catch (error) {
+            if (previous) char.data.extensions.aita_story_progression = previous;
+            else delete char.data.extensions.aita_story_progression;
+            status.textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    });
 }
 
 function renderCharDialogueTab(body, char) {

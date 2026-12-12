@@ -290,3 +290,36 @@ it('saves draft story branches through fresh requests without sharing histories'
         expect.objectContaining({ id: 'main' }), expect.objectContaining({ id: branch.id, main_chat: 'main' }),
     ]) });
 });
+
+it('advances a configured preview by deadline or trigger without replaying events', async () => {
+    await env.DB.prepare(`INSERT OR REPLACE INTO ai_capability_profiles
+        (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
+    const run = vi.fn(async () => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: opening } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const card = { ...draft.card, data: { ...draft.card.data, extensions: { aita_story_progression: {
+        opening: 0,
+        stages: [
+            { goal: '让玩家知道门锁坏了', triggers: ['门锁'], max_turns: 2, event: '门锁咔嗒一声，掉在地上。' },
+            { goal: '角色交代来客身份', triggers: ['来客'], max_turns: 3, event: '角色：「门外的是送信人。」' },
+        ],
+    } } } };
+    async function play(input: string, progression?: object, opening_id = 0) {
+        const result = await send('/preview', { ...draft, card, run: true, input, opening_id, progression },
+            'POST', { ...editor, AI: { run } as unknown as Ai });
+        expect(result.status).toBe(200);
+        return result.json<{ raw_reply: string; reply: { progression?: object; blocks: unknown[] } }>();
+    }
+    const first = await play('今天天气不错');
+    expect(first.reply.progression).toMatchObject({ stage: 0, waited: 1 });
+    expect(first.raw_reply).not.toContain('门锁咔嗒');
+    const due = await play('我先坐一会儿', first.reply.progression);
+    expect(due.reply.progression).toMatchObject({ stage: 1, waited: 0, reason: 'deadline' });
+    expect(due.raw_reply).toContain('门锁咔嗒一声，掉在地上。\n<状态>');
+    const triggered = await play('来客是谁？', due.reply.progression);
+    expect(triggered.reply.progression).toMatchObject({ stage: 2, reason: 'trigger' });
+    expect(triggered.raw_reply).toContain('门外的是送信人');
+    expect((await play('来客', triggered.reply.progression)).raw_reply).not.toContain('送信人');
+    expect((await play('门锁', first.reply.progression, 1)).reply.progression).toBeUndefined();
+});

@@ -10,6 +10,7 @@ import { openingCatalog, publicCharacter, resolveCharacter, storyCatalog, storyC
 import { archiveStoryVoice, registerStoryVoiceArchive } from './story-voice-archive';
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
 import { storySampling, type StoryPreset } from './story-preset';
+import { appendStoryEvent, planStoryTurn } from './story-progression';
 
 interface ActiveStory {
     id: string;
@@ -34,7 +35,7 @@ async function startStory({ env, identity, request }: RouteContext) {
     const actionSetId = crypto.randomUUID();
     const playerName = storyPlayerName(body.player_name);
     const opened = openingTurn(opening.raw, card.name, character, playerName, card.nickname);
-    const turn = clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId);
+    const turn = clientTurn({ ...opened, ...(card.extensions?.aita_story_progression && { opening_index: Number(opening.id) }), blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId);
     const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
     const id = crypto.randomUUID();
     const now = Date.now();
@@ -373,8 +374,16 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     : message);
                 const lastTurn = await context.env.DB.prepare(`SELECT turn_json FROM liveavatar_story_transcript
                     WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ turn_json: string }>();
-                const previousStatus = lastTurn?.turn_json
-                    ? (JSON.parse(lastTurn.turn_json) as { status?: StoryStatus }).status : undefined;
+                const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as StoryTurn : undefined;
+                const previousStatus = previousTurn?.status;
+                const config = card.extensions?.aita_story_progression;
+                const opening = config
+                    ? await context.env.DB.prepare('SELECT raw, turn_json FROM liveavatar_story_transcript WHERE session_id = ? AND sequence = 0')
+                        .bind(story.id).first<{ raw: string; turn_json: string | null }>() : null;
+                const openingTurnData = opening?.turn_json ? JSON.parse(opening.turn_json) as StoryTurn : undefined;
+                const openingId = config ? openingTurnData?.opening_index
+                    ?? Number(openingCatalog(card, story.character).find(item => item.raw === opening?.raw)?.id ?? -1) : -1;
+                const progression = await planStoryTurn(config, openingId, previousTurn?.progression, playerInput);
                 emit({ type: 'preview', blocks: [] });
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
@@ -401,7 +410,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                             .bind(story.character.id).first();
                         if (!listed) format = { scenePolicy: 'inherit' };
                     }
-                    const instruction = storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry);
+                    const instruction = [storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry),
+                        progression?.instruction].filter(Boolean).join('\n');
                     const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory, instruction, false, playerName, story.character.preset);
                     stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
@@ -422,7 +432,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     stage = 'format';
                     try {
                         parsed = parseTurn(continuation, card.name, voice, format, story.scene, previousStatus);
-                        if (lastDialogue && storyDialogueSignature(parsed.blocks) === lastDialogue) {
+                        if (!progression?.event && lastDialogue && storyDialogueSignature(parsed.blocks) === lastDialogue) {
                             throw new HttpError(422, '角色重复了上一轮台词，请重试这一步。');
                         }
                     } catch (error) {
@@ -432,13 +442,16 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     if (signal.aborted) return;
                     const withoutVoiceCues = (text: string) => voice
                         ? text.replace(/([「“])\s*\[[^\[\]\r\n]{1,48}\]\s*/gu, '$1') : text;
-                    const content = withoutStoryOptions(withoutVoiceCues(continuation));
+                    const completed = appendStoryEvent(continuation, progression?.event);
+                    if (completed !== continuation) parsed.blocks = blocksFor(completed, card.name, voice);
+                    if (progression) parsed.progression = progression.next;
+                    const content = withoutStoryOptions(withoutVoiceCues(completed));
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn({ ...parsed, blocks: storyDisplayBlocks(parsed.blocks, card) }, actionSetId);
                     const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block) };
                     stage = 'save';
                     const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
-                        actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
+                        actionSetId, { choice: playerInput, raw: withoutVoiceCues(progression?.event ? completed : raw), turn: snapshot });
                     saved = true;
                     console.info('Story continuation saved', { session: story.id, sequence, attempt,
                         archivedSceneFallback: format !== story.character });

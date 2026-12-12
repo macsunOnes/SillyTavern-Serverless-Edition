@@ -1,4 +1,5 @@
 import { HttpError } from '../http';
+import type { StoryProgress, StoryProgression } from './story-progression';
 import { evaluateStoryLore, loreNumber, lorePosition, loreRole, loreSetting, loreTokenEstimate, storyPlainPattern,
     type StoryEntry, type StoryWorld } from './story-lore';
 import { resolvedPresetPrompts, type StoryPreset } from './story-preset';
@@ -21,6 +22,7 @@ export interface StoryCard {
     creator_notes?: string;
     extensions?: {
         world?: string;
+        aita_story_progression?: StoryProgression;
         depth_prompt?: { prompt?: string; depth?: number; role?: number | string };
         regex_scripts?: Array<{ aita_display?: boolean; disabled?: boolean; findRegex?: string; replaceString?: string }>;
     };
@@ -165,7 +167,7 @@ export function parseTurn(raw: string, name: string, voice: boolean, format: Sto
     return { scene, status, options: [] as string[], blocks };
 }
 
-export type StoryTurn = ReturnType<typeof parseTurn>;
+export type StoryTurn = ReturnType<typeof parseTurn> & { progression?: StoryProgress; opening_index?: number };
 
 export function openingTurn(raw: string, character: string, format: StoryFormat, player?: string, nickname?: string): StoryTurn {
     const turn = parseTurn(raw, character, false, format);

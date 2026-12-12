@@ -4,6 +4,7 @@ import type { RouteContext, Router } from '../router';
 import { storyCover, type StoryContent } from './story-characters';
 import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion, suggestDraftReplies, transcribeStoryRecording } from './story';
 import { parseStoryPreset } from './story-preset';
+import { appendStoryEvent, parseStoryProgression, planStoryTurn } from './story-progression';
 import { StorySpeech, storyVoiceSample } from './story-fish';
 import { blocksFor, fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage } from './story-format';
@@ -146,6 +147,8 @@ function parseDraft(input: Input): DraftContent {
     }
 
     const extensions = data.extensions === undefined ? {} : object(data.extensions, '角色卡扩展');
+    const progression = parseStoryProgression(extensions.aita_story_progression, 1 + (Array.isArray(data.alternate_greetings) ? data.alternate_greetings.length : 0));
+    if (progression) data.extensions = { ...extensions, aita_story_progression: progression };
     if (extensions.regex_scripts !== undefined && (!Array.isArray(extensions.regex_scripts)
         || extensions.regex_scripts.length > 160 || extensions.regex_scripts.some(item => {
             const rule = object(item, '正则规则');
@@ -409,17 +412,23 @@ async function previewDraft(context: RouteContext) {
     const cancelled = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(100_000)]);
     const voice = body.stream === true && body.voice_reply === true;
+    const progression = await planStoryTurn(card.extensions?.aita_story_progression, openingId, body.progression, input);
     const generate = async (emit: (event: Record<string, unknown>) => void) => {
         for (const budget of [768, 1024]) {
             const retry = budget === 1024;
             if (retry) emit({ type: 'voice.reset' });
-            const instruction = storyReplyInstruction(card, draft, opening.preview?.scene, opening.preview?.status, undefined, voice, retry);
+            const instruction = [storyReplyInstruction(card, draft, opening.preview?.scene, opening.preview?.status, undefined, voice, retry),
+                progression?.instruction].filter(Boolean).join('\n');
             const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
                 signal, text => emit({ type: 'preview', blocks: storyDisplayBlocks(blocksFor(withoutStoryPlayerDialogue(text, card.name, input), card.name, voice), card) }), draft.preset);
             try {
-                const reply = parseTurn(withoutStoryPlayerDialogue(raw, card.name, input), card.name, voice, draft,
+                const continuation = withoutStoryPlayerDialogue(raw, card.name, input);
+                const reply = parseTurn(continuation, card.name, voice, draft,
                     opening.preview?.scene, opening.preview?.status);
-                return { ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card) } };
+                const completed = appendStoryEvent(continuation, progression?.event);
+                const blocks = completed === continuation ? reply.blocks : blocksFor(completed, card.name, voice);
+                return { ...result, raw_reply: progression?.event ? completed : raw, reply: { ...reply, blocks: storyDisplayBlocks(blocks, card),
+                    ...(progression && { progression: progression.next }) } };
             } catch (error) {
                 if (retry) throw error;
             }
