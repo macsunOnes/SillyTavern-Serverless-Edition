@@ -364,3 +364,113 @@ it('saves draft story branches through fresh requests without sharing histories'
         expect.objectContaining({ id: 'main' }), expect.objectContaining({ id: branch.id, main_chat: 'main' }),
     ]) });
 });
+
+it('commits and inherits story unlocks, with node video access scoped to the story owner', async () => {
+    const origin = 'https://story.aita.test';
+    const character_id = 'suwantang-unlock';
+    const study = '御书房';
+    const camp = '汴州灾民营';
+    const clip = fixtureVideo(72);
+    const upload = await worker.fetch(new Request(root + '/api/aita-content/media/node_video', {
+        method: 'POST', body: clip, headers: { 'x-aita-media-name': 'camp.webm' },
+    }) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    expect(upload.status).toBe(201);
+    const asset = await upload.json<{ id: string; kind: string; name: string }>();
+    const greeting = (scene: string) => `<场景>${scene}|夜|安静</场景>\n<状态>39|平静|等陛下答复。</状态>\n苏晚棠：「陛下，请看这封折子。」`;
+    const nodes = [
+        { id: 'camp-arrival', name: '初至灾民营', trigger: { type: 'enter_scene', scene: camp },
+            video: { asset: asset.id, autoplay: true } },
+        { id: 'court-trust', name: '愿意托付', opening_id: '0', trigger: { type: 'affinity_crosses', threshold: 40 } },
+    ];
+    const configured = { ...draft, card: { ...draft.card, data: { name: '苏晚棠', first_mes: greeting(study),
+        alternate_greetings: [greeting(camp)], extensions: { aita_media: { assets: [asset], nodes } } } } };
+    expect((await send('/' + character_id + '/draft', configured, 'PUT')).status).toBe(200);
+    expect((await send('/' + character_id + '/publish', { revision: 1, active_release: null })).status).toBe(200);
+    await env.DB.batch([
+        env.DB.prepare('CREATE TABLE accounts (id TEXT PRIMARY KEY, issuer TEXT NOT NULL)'),
+        env.DB.prepare('CREATE TABLE sessions (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL)'),
+        env.DB.prepare('CREATE TABLE linked_identities (account_id TEXT NOT NULL)'),
+        env.DB.prepare('CREATE TABLE contacts (account_id TEXT NOT NULL, channel TEXT NOT NULL)'),
+        env.DB.prepare(`INSERT OR REPLACE INTO ai_capability_profiles
+            (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`),
+    ]);
+    async function account() {
+        const id = crypto.randomUUID();
+        const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+            .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+        const digestBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+        const digest = btoa(String.fromCharCode(...new Uint8Array(digestBytes)))
+            .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+        await env.DB.batch([
+            env.DB.prepare('INSERT INTO accounts VALUES (?, ?)').bind(id, 'https://accounts.google.com'),
+            env.DB.prepare('INSERT INTO sessions VALUES (?, ?, ?)').bind(digest, id, Math.floor(Date.now() / 1000) + 60),
+        ]);
+        return token;
+    }
+    const [owner, other] = await Promise.all([account(), account()]);
+    let modelReply = '';
+    const run = vi.fn(async () => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: modelReply } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const bindings = { ...actor, AITA_ACCOUNTS: env.DB, AITA_STORY_ORIGIN: origin, AI: { run } as unknown as Ai };
+    function app(path: string, body?: object, token = owner, range?: string) {
+        const headers = new Headers({ Host: new URL(origin).host, Authorization: 'Bearer ' + token });
+        if (body) headers.set('Content-Type', 'application/json');
+        if (range) headers.set('Range', range);
+        return worker.fetch(new Request(origin + '/v1/story/' + path, { headers,
+            ...(body && { method: 'POST', body: JSON.stringify(body) }) }) as Parameters<typeof worker.fetch>[0],
+        bindings, createExecutionContext());
+    }
+    async function open(opening_id = '0') {
+        const response = await app('start', { character_id, opening_id });
+        expect(response.status).toBe(200);
+        const story = await response.json<{ session: string; turn: { node_unlocks?: unknown[] } }>();
+        expect(story.turn.node_unlocks).toBeUndefined();
+        return story.session;
+    }
+    async function finish(session: string, scene: string, affinity: number, dialogue: string) {
+        modelReply = `<场景>${scene}|夜|灯亮</场景>\n苏晚棠：「${dialogue}」\n<状态>${affinity}|平静|再看看。</状态>`;
+        const response = await app('say', { session, text: '接着说。' });
+        expect(response.status).toBe(200);
+        const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+        expect(events.at(-1)?.type).toBe('final');
+        return events.at(-1);
+    }
+    const session = await open();
+    const campStart = await open('1');
+    const video = (id: string) => 'node-video/' + id + '/camp-arrival';
+    expect((await app(video(session))).status).toBe(404);
+    expect((await finish(campStart, camp, 40, '营里备了热粥。')).turn.node_unlocks).toBeUndefined();
+    const mention = await finish(session, study, 39, '汴州灾民营的事还要禀明陛下。');
+    expect(mention.turn.node_unlocks).toBeUndefined();
+    const reached = await finish(session, camp, 40, '陛下，请看帐外排队的百姓。');
+    expect(reached.turn.node_unlocks).toEqual([
+        { id: 'camp-arrival', name: '初至灾民营', video: { autoplay: true } },
+        { id: 'court-trust', name: '愿意托付' },
+    ]);
+    expect(await (await app('resume', { session, sync: true })).json()).toMatchObject({
+        history: expect.arrayContaining([{ sequence: reached.sequence, choice: '接着说。', turn: reached.turn }]),
+    });
+    const received = await app(video(session), undefined, owner, 'bytes=-1');
+    expect(received.status).toBe(206);
+    expect(received.headers.get('Content-Type')).toBe('video/webm');
+    expect(received.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await received.arrayBuffer()).toEqual(clip.slice(-1).buffer);
+    expect((await app(video(session), undefined, other)).status).toBe(404);
+    await finish(session, study, 39, '奏折还留在桌上。');
+    expect((await finish(session, camp, 41, '请随我去粮仓。')).turn.node_unlocks).toBeUndefined();
+
+    const before = await (await app('fork', { session, sequence: 0 })).json<{ session: string }>();
+    const after = await (await app('fork', { session, sequence: reached.sequence })).json<{ session: string }>();
+    expect((await app(video(before.session))).status).toBe(404);
+    expect((await app(video(after.session))).status).toBe(200);
+    expect((await finish(before.session, camp, 40, '这里是安置伤员的帐篷。')).turn.node_unlocks).toHaveLength(2);
+    expect((await finish(after.session, camp, 42, '名单已经送到了。')).turn.node_unlocks).toBeUndefined();
+
+    const preview = await send('/preview', { ...configured, opening_id: '0', input: '带我去灾民营。', run: true,
+        node_preview: { scene: [study, '夜', '安静'], affinity: 39, mood: '平静', thought: '静候。', seen_ids: ['court-trust'] },
+    }, 'POST', bindings);
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ reply: { node_unlocks: [reached.turn.node_unlocks[0]] } });
+});

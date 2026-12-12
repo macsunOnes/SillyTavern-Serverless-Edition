@@ -6,6 +6,7 @@ import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion, s
 import { parseStoryPreset } from './story-preset';
 import { StorySpeech, storyVoiceSample } from './story-fish';
 import { listStoryMedia, parseStoryMedia, readStoryMedia, uploadStoryMedia, verifyStoryMedia } from './story-media';
+import { storyNodeId, storyNodeUnlocks } from './story-nodes';
 import { blocksFor, fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage } from './story-format';
 
@@ -410,6 +411,18 @@ async function previewDraft(context: RouteContext) {
     const result = { ...preview, matched, lore_details: lore.details };
     if (body.run !== true) return json(result);
     if (!input || opening.errors.length) throw new HttpError(422, '请选用有效开场并输入测试内容。');
+    const rules = card.extensions?.aita_media?.nodes;
+    const prior = rules?.length && body.node_preview !== undefined ? object(body.node_preview, '剧情节点试玩') : {};
+    const scene = Array.isArray(prior.scene) && prior.scene.length === 3
+        && prior.scene.every(value => typeof value === 'string' && value.length > 0 && value.length <= 4000)
+        ? prior.scene as string[] : opening.preview?.scene;
+    const status = typeof prior.affinity === 'number' && Number.isInteger(prior.affinity)
+        && prior.affinity >= 0 && prior.affinity <= 100
+        && typeof prior.mood === 'string' && prior.mood.length <= 4000
+        && typeof prior.thought === 'string' && prior.thought.length <= 4000
+        ? { affinity: prior.affinity, mood: prior.mood, thought: prior.thought } : opening.preview?.status;
+    const seen = new Set(Array.isArray(prior.seen_ids)
+        ? prior.seen_ids.slice(0, 32).filter(id => typeof id === 'string' && storyNodeId.test(id)) : []);
     const cancelled = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(100_000)]);
     const voice = body.stream === true && body.voice_reply === true;
@@ -417,13 +430,15 @@ async function previewDraft(context: RouteContext) {
         for (const budget of [768, 1024]) {
             const retry = budget === 1024;
             if (retry) emit({ type: 'voice.reset' });
-            const instruction = storyReplyInstruction(card, draft, opening.preview?.scene, opening.preview?.status, undefined, voice, retry);
+            const instruction = storyReplyInstruction(card, draft, scene, status, undefined, voice, retry);
             const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
                 signal, text => emit({ type: 'preview', blocks: storyDisplayBlocks(blocksFor(withoutStoryPlayerDialogue(text, card.name, input), card.name, voice), card) }), draft.preset);
             try {
                 const reply = parseTurn(withoutStoryPlayerDialogue(raw, card.name, input), card.name, voice, draft,
-                    opening.preview?.scene, opening.preview?.status);
-                return { ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card) } };
+                    scene, status);
+                const unlocks = storyNodeUnlocks(rules, opening.id, { ...(scene && { scene }), ...(status && { status }) }, reply, seen);
+                return { ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card),
+                    ...(unlocks.length && { node_unlocks: unlocks }) } };
             } catch (error) {
                 if (retry) throw error;
             }

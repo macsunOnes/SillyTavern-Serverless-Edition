@@ -1,8 +1,9 @@
 import { HttpError, json, maxUploadBytes, safeName } from '../http';
 import type { RouteContext } from '../router';
 import { checkCharacterVideo } from './character-video-format';
+import { parseStoryNodes, type StoryNode } from './story-nodes';
 
-export const storyMediaKinds = ['vlog', 'avatar', 'card', 'scene_idle', 'opening_video'] as const;
+export const storyMediaKinds = ['vlog', 'avatar', 'card', 'scene_idle', 'opening_video', 'node_video'] as const;
 export type StoryMediaKind = typeof storyMediaKinds[number];
 
 export interface StoryMediaAsset {
@@ -20,6 +21,7 @@ export interface StoryMedia {
     assets: StoryMediaAsset[];
     openings: Record<string, StoryOpeningVideo>;
     scenes?: Record<string, string>;
+    nodes?: StoryNode[];
 }
 
 const digestPattern = /^[a-f\d]{64}$/u;
@@ -78,7 +80,8 @@ export function parseStoryMedia(value: unknown, openingCount: number): StoryMedi
         return [name, id];
     }));
     if (Object.keys(scenes).length > 64) throw new HttpError(422, '每个角色最多配置 64 处场景待机。');
-    return { assets, openings, ...(Object.keys(scenes).length && { scenes }) };
+    const nodes = parseStoryNodes(input.nodes, openingCount, new Set(assets.filter(asset => asset.kind === 'node_video').map(asset => asset.id)));
+    return { assets, openings, ...(Object.keys(scenes).length && { scenes }), ...(nodes && { nodes }) };
 }
 
 export async function verifyStoryMedia(bucket: R2Bucket, media: StoryMedia | undefined) {
