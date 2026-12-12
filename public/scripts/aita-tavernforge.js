@@ -42,7 +42,7 @@ function saveState() {
 
 const apiFactory = location.pathname === '/tavernforge_sillytavern.html' ? createSillyTavernApiAdapter : createAitaTavernForgeAdapter;
 const ApiService = apiFactory({
-    state: () => state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry, applyPlaytestRegex,
+    state: () => state, normalizeImportedCharacter, normalizeImportedLorebook, toV2DualEntry, applyPlaytestRegex, findSharedWorldBook,
 });
 
 // =========================================================================
@@ -657,8 +657,24 @@ function getCharacterLorebooks(char) {
     return state.lorebooks.filter(l => linkedIds.has(l._id));
 }
 
-function getLorebookBacklinks(loreId) {
-    return state.characters.filter(c => Array.isArray(c._linkedLoreIds) && c._linkedLoreIds.includes(loreId));
+function findSharedWorldBook(reference, books) {
+    if (typeof reference !== 'string' || !reference.trim()) return undefined;
+    const key = reference.trim();
+    const byFile = books.find(book => (book._stFileId ?? book._id) === key);
+    if (byFile) return byFile;
+    const byTitle = books.filter(book => book.name === key);
+    if (byTitle.length === 1) return byTitle[0];
+}
+
+function getCharacterWorldGroup(char) {
+    const linked = getCharacterLorebooks(char)[0];
+    if (linked) return { key: linked._id, name: linked.name || '未命名世界书' };
+    const embedded = char.data.character_book;
+    const name = typeof embedded?.name === 'string' ? embedded.name.trim() : '';
+    const shared = findSharedWorldBook(name, state.lorebooks);
+    if (shared) return { key: shared._id, name: shared.name };
+    if (embedded) return { key: 'embedded:' + (name || char._id), name: name || char.data.name + ' · 内嵌世界书' };
+    return { key: 'no-worldbook', name: '未关联世界书' };
 }
 
 function getCharacterTotalBookEntries(char) {
@@ -1973,6 +1989,7 @@ function renderSidebar() {
 
     document.querySelectorAll('[data-sidebar-view]').forEach(btn => {
         const active = btn.getAttribute('data-sidebar-view') === (state.sidebarView || 'grouped');
+        btn.setAttribute('aria-pressed', String(active));
         btn.className = `px-2 py-1 rounded-md font-medium transition-colors ${active ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'}`;
     });
 
@@ -2049,20 +2066,22 @@ function renderSidebar() {
           `;
         };
 
-        if ((state.sidebarView || 'grouped') === 'grouped') {
-            const groups = {};
-            filtered.forEach(c => {
-                const g = getCharacterCollection(c);
-                if (!groups[g]) groups[g] = [];
-                groups[g].push(c);
-            });
-            listEl.innerHTML = Object.keys(groups).map(gName => `
+        if (state.sidebarView !== 'list') {
+            const groups = new Map();
+            for (const char of filtered) {
+                const collection = getCharacterCollection(char);
+                const { key, name } = state.sidebarView === 'worldbooks' ? getCharacterWorldGroup(char)
+                    : { key: collection, name: collection };
+                if (!groups.has(key)) groups.set(key, { name, characters: [] });
+                groups.get(key).characters.push(char);
+            }
+            listEl.innerHTML = [...groups.values()].map(({ name, characters }) => `
             <div class="space-y-1 pb-2">
               <div class="px-2 pt-1.5 pb-0.5 flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <span>${escapeHtml(gName)}</span>
-                <span class="font-mono">${groups[gName].length}</span>
+                <span>${escapeHtml(name)}</span>
+                <span class="font-mono">${characters.length}</span>
               </div>
-              ${groups[gName].map(renderCharCardItem).join('')}
+              ${characters.map(renderCharCardItem).join('')}
             </div>
           `).join('');
         } else {
@@ -2086,7 +2105,13 @@ function renderSidebar() {
             const isSel = sel && sel._id === l._id;
             const entries = Object.values(l.entries || {});
             const activeCount = entries.filter(e => !e.disable).length;
-            const backlinks = getLorebookBacklinks(l._id);
+            const backlinks = state.characters.flatMap(char => {
+                if (char._linkedLoreIds?.includes(l._id)) return [{ char, embedded: false }];
+                if (findSharedWorldBook(char.data.character_book?.name, state.lorebooks) === l) {
+                    return [{ char, embedded: true }];
+                }
+                return [];
+            });
             return `
             <div data-select-lore="${escapeHtml(l._id)}" class="cursor-pointer rounded-xl p-3 border transition-all ${isSel ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500/60 shadow-xs' : 'bg-transparent border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/60'}">
               <div class="flex items-center justify-between gap-2">
@@ -2102,7 +2127,7 @@ function renderSidebar() {
               ${backlinks.length > 0 ? `
                 <div class="mt-2 flex items-center gap-1 flex-wrap">
                   <span class="text-[10px] text-slate-400">关联:</span>
-                  ${backlinks.slice(0, 3).map(bc => `<span class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-medium">${escapeHtml(bc.data.name)}</span>`).join('')}
+                  ${backlinks.map(({char, embedded}) => `<span class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-medium">${escapeHtml(char.data.name)}${embedded ? '（内嵌）' : ''}</span>`).join('')}
                 </div>
               ` : ''}
             </div>
@@ -4282,6 +4307,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     // File Import (PNG / JSON)
     const fileInput = document.getElementById('file-import-input');
     document.getElementById('btn-import-file').addEventListener('click', () => fileInput.click());
+    function addImportedCharacter(char, file) {
+        const book = findSharedWorldBook(char.data.extensions?.world, state.lorebooks);
+        if (book) char._linkedLoreIds = [book._id];
+        state.mode = 'characters';
+        char._originalFile = file;
+        state.characters.unshift(char);
+        state.selectedCharId = char._id;
+        saveState();
+        renderAll();
+    }
     fileInput.addEventListener('change', async (e) => {
         const file = e.target.files[0];
         fileInput.value = '';
@@ -4296,12 +4331,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     r.readAsDataURL(file);
                 });
                 const char = normalizeImportedCharacter(parsed, dataUrl);
-                state.mode = 'characters';
-                char._originalFile = file;
-                state.characters.unshift(char);
-                state.selectedCharId = char._id;
-                saveState();
-                renderAll();
+                addImportedCharacter(char, file);
                 showToast(`成功从 PNG 导入角色「${char.data.name}」`, 'success');
             } else {
                 const text = await file.text();
@@ -4316,12 +4346,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     showToast(`成功导入世界书「${lore.name}」`, 'success');
                 } else {
                     const char = normalizeImportedCharacter(json, '');
-                    state.mode = 'characters';
-                    char._originalFile = file;
-                    state.characters.unshift(char);
-                    state.selectedCharId = char._id;
-                    saveState();
-                    renderAll();
+                    addImportedCharacter(char, file);
                     showToast(`成功导入角色卡「${char.data.name}」`, 'success');
                 }
             }
