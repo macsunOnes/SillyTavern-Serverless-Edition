@@ -7,13 +7,16 @@ import storySchema from '../../migrations/0002_liveavatar_story.sql?raw';
 import worker from '../../src/worker/index';
 import { HttpError, json } from '../../src/worker/http';
 import { Router } from '../../src/worker/router';
-import { resolveCharacter } from '../../src/worker/routes/story-characters';
+import { resolveCharacter, storyCatalog } from '../../src/worker/routes/story-characters';
 import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
-import { parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
+import { normalizeStoryReplyTags, parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
 import { boundStoryPersona, registerStoryRoutes, renderPersonaPrompt } from '../../src/worker/routes/story';
 import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
+import voiceSchema from '../../migrations/0011_aita_story_voice.sql?raw';
+import { archiveStoryVoice } from '../../src/worker/routes/story-voice-archive';
+import branchSchema from '../../migrations/0009_aita_story_branches.sql?raw';
 import suggestionSchema from '../../migrations/0007_aita_story_suggestions.sql?raw';
 import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
 
@@ -76,13 +79,27 @@ it('uses the stored status only when continuing a story without a valid update',
 });
 
 beforeAll(async () => {
-    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema], ['0008_aita_story_st_chat.sql', linkSchema]].map(([name, sql]) => ({
+    await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema], ['0008_aita_story_st_chat.sql', linkSchema], ['0009_aita_story_branches.sql', branchSchema], ['0011_aita_story_voice.sql', voiceSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
     await publishFixture('suqingyi', { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。' },
         [{ keys: ['赵乾'], content: '赵乾的修为是炼气圆满。' }]);
     await env.DB.prepare(`INSERT INTO ai_capability_profiles
         (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
+});
+
+it('repairs complete model metadata only on the leading scene and trailing state lines', () => {
+    const reply = '<场景>汴州灾民营｜深秋晨｜寒风卷尘>\r\n苏晚棠：「陛下，请看粮册。」\r\n<状态>32｜紧张｜账目对不上。>';
+    const normalized = normalizeStoryReplyTags(reply);
+    expect(parseTurn(normalized, '苏晚棠', false, { scenePolicy: 'required' })).toMatchObject({
+        scene: ['汴州灾民营', '深秋晨', '寒风卷尘'], status: { affinity: 32, mood: '紧张', thought: '账目对不上。' },
+    });
+    for (const other of [
+        '她对陛下一礼。\n<场景>汴州灾民营|清晨|寒风>',
+        '<场景>汴州灾民营|清晨>',
+        '<场景>汴州灾民营|清晨|寒风>她递过粮册。',
+        '她对陛下一礼。\n<状态>32|紧张|账目对不上。>\n太监推开门。',
+    ]) expect(normalizeStoryReplyTags(other)).toBe(other);
 });
 
 it('keeps existing QA stories on their pinned card while opening new stories with the published card', async () => {
@@ -95,6 +112,53 @@ it('keeps existing QA stories on their pinned card while opening new stories wit
         release: 'suqingyi-v1', card: { data }, world,
     });
     await expect(resolveCharacter(bindings, 'suwantang', 'suqingyi-v1')).rejects.toMatchObject({ status: 404 });
+});
+
+it('removes a test character from the catalog while its existing story stays playable', async () => {
+    const replyWithoutScene = reply.split('\n').slice(1).join('\n');
+    const run = vi.fn(async () => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: replyWithoutScene } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const bindings = { ...env, AITA_CONTENT_PUBLISHERS: 'test', AI: { run } as unknown as Ai };
+    async function send(path: string, payload: object, method = 'POST', as: Env = bindings) {
+        return worker.fetch(new Request('https://sillytavern.test' + path, {
+            method, body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' },
+        }) as Parameters<typeof worker.fetch>[0], as, createExecutionContext());
+    }
+    const character_id = 'test-removal';
+    const base = '/api/aita-content/' + character_id;
+    const story = '/api/liveavatar/story/';
+    expect((await send(base + '/draft', {
+        revision: 0, card: { spec: 'chara_card_v2', data: { name: '苏清漪', first_mes: opening } }, world: { entries: [] },
+    }, 'PUT')).status).toBe(200);
+    const released = await send(base + '/publish', { revision: 1, active_release: null });
+    expect(released.status).toBe(200);
+    const { release_id } = await released.json<{ release_id: string }>();
+    const opened = await send(story + 'start', { character_id });
+    expect(opened.status).toBe(200);
+    const { session } = await opened.json<{ session: string }>();
+    expect((await send(base + '/draft', { revision: 1, active_release: release_id }, 'DELETE',
+        { ...bindings, AITA_CONTENT_PUBLISHERS: '', AITA_CONTENT_EDITORS: 'test' })).status).toBe(403);
+    expect((await send(base + '/draft', { revision: 1, active_release: 'stale' }, 'DELETE')).status).toBe(409);
+    expect((await send(base + '/draft', { revision: 1, active_release: release_id }, 'DELETE')).status).toBe(200);
+    expect((await storyCatalog(env)).map(character => character.id)).not.toContain(character_id);
+    expect((await send(story + 'start', { character_id })).status).toBe(404);
+    expect(await (await send(story + 'list', { character_id })).json()).toMatchObject({ sessions: [{ session }] });
+    expect(await (await send(story + 'list', { scope: 'account' })).json()).toMatchObject({
+        sessions: expect.arrayContaining([{ session, character_id, release_id, character_name: '苏清漪',
+            title: '', updatedAt: expect.any(Number), main_chat: null, fork_sequence: null }]),
+    });
+    const resumed = await send(story + 'resume', { session, character_id });
+    expect(await resumed.json()).toMatchObject({ session, character: { release_id } });
+    const continuation = await send(story + 'say', { session, text: '赵乾现在是什么修为？' });
+    expect(await continuation.text()).toContain('"type":"final"');
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(await (await send(story + 'resume', { session, sync: true })).json()).toMatchObject({
+        latest_sequence: 1, history: [expect.objectContaining({ sequence: 0 }),
+            expect.objectContaining({ sequence: 1, choice: '赵乾现在是什么修为？',
+                turn: expect.objectContaining({ scene: ['小院', '夜', '静'] }) })],
+    });
 });
 
 it('applies the current player name to each new turn while preserving the saved opening and submitted text', async () => {
@@ -285,14 +349,15 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     expect(messages[0].content).not.toContain('我先问候。');
     expect(messages[1].content).toContain('你是玩家本人');
     expect(messages.map((m: { content: string }) => m.content).join('')).not.toMatch(/自称“|用“[^”]+”起句/u);
-    delta('无法解析的说明。\n`【探听动静】我在门边停下，');
+    expect(messages[0].content).not.toMatch(/从完整正文摘取|在完整句子中/u);
+    delta('无法解析的说明。\n【师姐】师姐，听我说。\n【好】好，明晚我来。\n`【探听动静】我在门边停下，');
     delta('问她刚才听到了什么。`\n');
     expect(await reader.read()).toMatchObject({
-        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '在门边停下', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
+        done: false, value: JSON.stringify({ type: 'suggestion', index: 0, label: '探听动静', text: '我在门边停下，问她刚才听到了什么。' }) + '\n',
     });
     const { response: snapshot } = await send('resume', { session });
     expect(await snapshot.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
-    const remaining = '1. 【门外】师姐，门外是谁？\n- 我请她坐下来谈，想问她赵乾去了哪里。\n【查看井台】我决定先去井边看看。';
+    const remaining = '1. 【确认来人】师姐，门外是谁？\n- 【打听赵乾】我请她坐下来谈，想问她赵乾去了哪里。\n【查看井台】我决定先去井边看看。';
     if (retry === 'short' || retry === 'interrupted' || retry === 'short then interrupted') {
         const ending = retry === 'interrupted' ? 'data: {"error":"upstream failure"}\n\n' : 'data: [DONE]\n\n';
         upstream.enqueue(encoder.encode(ending));
@@ -313,9 +378,9 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     let tail = '';
     for (let next = await reader.read(); !next.done; next = await reader.read()) tail += next.value;
     expect(tail.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-        { type: 'suggestion', index: 1, label: '门外', text: '师姐，门外是谁？' },
-        { type: 'suggestion', index: 2, label: '请她坐下来谈', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
-        { type: 'suggestion', index: 3, label: '先去井边看看', text: '我决定先去井边看看。' },
+        { type: 'suggestion', index: 1, label: '确认来人', text: '师姐，门外是谁？' },
+        { type: 'suggestion', index: 2, label: '打听赵乾', text: '我请她坐下来谈，想问她赵乾去了哪里。' },
+        { type: 'suggestion', index: 3, label: '查看井台', text: '我决定先去井边看看。' },
         { type: 'done' },
     ]);
     await waitOnExecutionContext(context);
@@ -325,8 +390,8 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     expect(run).toHaveBeenCalledTimes(modelCalls);
     const refreshed = await send('suggestions', { session, player_name: '新竹', previous: ['刷新'] });
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(modelCalls + 1));
-    expect(run.mock.calls.at(-1)?.[1].messages[0].content).toContain('去井边看看');
-    delta('`【甲】` 新行动一\n[乙] 新行动二\n我【翻开手稿】，问她落款是谁。\n【丁】新行动四\n');
+    expect(run.mock.calls.at(-1)?.[1].messages[0].content).toContain('查看井台');
+    delta('`【约定见面】` 新行动一\n[留意守卫] 新行动二\n【查明落款】我翻开手稿，问她落款是谁。\n【引开追兵】新行动四\n');
     upstream.enqueue(encoder.encode('data: [DONE]\n\n'));
     upstream.close();
     expect(await refreshed.response.text()).toContain('"done"');
@@ -480,7 +545,7 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     }
     const stores = env as Env & { TEST_AITA_STORY_DATA: D1Database; TEST_AITA_CONTENT: D1Database };
     await applyD1Migrations(stores.TEST_AITA_STORY_DATA,
-        [schema, storySchema, historySchema, characterSchema, suggestionSchema, linkSchema].map((sql, index) => ({
+        [schema, storySchema, historySchema, characterSchema, suggestionSchema, linkSchema, branchSchema].map((sql, index) => ({
             name: `story-${index}`, queries: sql.split(';').map(query => query.trim()).filter(Boolean),
         })));
     await applyD1Migrations(stores.TEST_AITA_CONTENT, [schema, releaseSchema].map((sql, index) => ({
@@ -535,6 +600,80 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     expect(await env.DB.prepare('SELECT owner FROM liveavatar_story_turns WHERE id = ?').bind(session).first()).toBeNull();
     expect((await send('/v1/story/resume', owner.token, { session })).status).toBe(200);
     expect((await send('/v1/story/resume', other.token, { session }, { 'X-Aita-Account-ID': owner.id })).status).toBe(404);
+    const ownerHistory = await send('/v1/story/list', owner.token, { scope: 'account' });
+    expect(ownerHistory.headers.get('Cache-Control')).toBe('no-store');
+    expect(await ownerHistory.json()).toMatchObject({ sessions: [{ session, character_name: '苏清漪' }] });
+    const otherHistory = await send('/v1/story/list', other.token, { scope: 'account' }, { 'X-Aita-Account-ID': owner.id });
+    expect(await otherHistory.json()).toEqual({ sessions: [] });
     expect((await send('/api/aita-content/choices', owner.token)).status).toBe(403);
     expect((await send('/aita-characters.html', owner.token)).status).toBe(403);
+});
+
+it('forks Su Qingyi from a committed turn and restores independently continued stories', async () => {
+    const router = new Router();
+    registerStoryRoutes(router, '/v1/story');
+    let n = 0;
+    const run = vi.fn(async () => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: reply.replace('赵乾炼气圆满。', '师弟，这是第 ' + ++n + ' 条续写。') } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const voiceEnv = { ...env, AITA_STORY_VOICE: env.BUCKET };
+    async function call(path: string, payload: object | null, owner = 'studio-test-owner', range?: string) {
+        const url = new URL('https://studio.aita.test/v1/story/' + path);
+        const request = new Request(url, { method: payload ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...(range && { range }) },
+            body: payload ? JSON.stringify(payload) : null });
+        const task = createExecutionContext();
+        let response: Response;
+        try {
+            response = (await router.dispatch({ url, request, env: { ...voiceEnv, AI: { run } as unknown as Ai },
+                execution: task, identity: { subject: owner, diagnosticId: owner, expiresAt: 0 } }))!;
+        } catch (error) {
+            if (!(error instanceof HttpError)) throw error;
+            response = json({ error: error.message }, { status: error.status });
+        }
+        const data = await response.text();
+        await waitOnExecutionContext(task);
+        return { status: response.status, data };
+    }
+
+    const original = JSON.parse((await call('start', { character_id: 'suqingyi' })).data);
+    expect((await call('say', { session: original.session, text: '师姐，我先请教赵乾的事。' })).data).toContain('"type":"final"');
+    expect((await call('say', { session: original.session, text: '主线去问执法堂。' })).data).toContain('"type":"final"');
+    expect((await call('fork', { session: original.session, sequence: 1 }, 'other-owner')).status).toBe(404);
+    expect((await call('fork', { session: original.session, sequence: 22 })).status).toBe(404);
+    const created = await call('fork', { session: original.session, sequence: 1 });
+    expect(created.status).toBe(201);
+    const fork = JSON.parse(created.data);
+    expect(fork).toMatchObject({ main_chat: original.session, fork_sequence: 1 });
+    expect(fork.session).not.toBe(original.session);
+
+    expect(JSON.parse((await call('voice/manifest', { session: fork.session })).data)).toEqual({ segments: [] });
+    const blocks = [{ speaker: '苏清漪', text: '历史语音' }];
+    await archiveStoryVoice(voiceEnv, original.session, 1, 0, blocks, [new TextEncoder().encode('audio-fixture')]);
+    await archiveStoryVoice(voiceEnv, original.session, 1, 0, blocks, [new TextEncoder().encode('different')]);
+    const manifest = JSON.parse((await call('voice/manifest', { session: fork.session })).data);
+    expect(manifest.segments).toEqual([{ sequence: 1, segment: 0, audio_id: expect.any(String), blocks }]);
+    const audioPath = 'voice/' + fork.session + '/' + manifest.segments[0].audio_id;
+    expect(await call(audioPath, null)).toEqual({ status: 200, data: 'audio-fixture' });
+    expect(await call(audioPath, null, undefined, 'bytes=0-4')).toEqual({ status: 206, data: 'audio' });
+    expect((await call(audioPath, null, undefined, 'bytes=90-')).status).toBe(416);
+    expect((await call(audioPath, null, 'other-owner', 'bytes=0-4')).status).toBe(404);
+    expect((await call('voice/manifest', { session: fork.session }, 'other-owner')).status).toBe(404);
+
+    expect((await call('say', { session: fork.session, text: '分支留下请师姐教剑。' })).data).toContain('"type":"final"');
+    expect((await call('say', { session: original.session, text: '主线继续查记录。' })).data).toContain('"type":"final"');
+
+    const list = JSON.parse((await call('list', { character_id: 'suqingyi' })).data);
+    expect(list.sessions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ session: original.session, main_chat: null }),
+        expect.objectContaining({ session: fork.session, main_chat: original.session, fork_sequence: 1 }),
+    ]));
+    const main = JSON.parse((await call('resume', { session: original.session })).data);
+    const restored = JSON.parse((await call('resume', { session: fork.session })).data);
+    expect(main.history.map((item: {choice: string | null}) => item.choice)).toEqual([
+        null, '师姐，我先请教赵乾的事。', '主线去问执法堂。', '主线继续查记录。',
+    ]);
+    expect(restored.history.map((item: {choice: string | null}) => item.choice)).toEqual([
+        null, '师姐，我先请教赵乾的事。', '分支留下请师姐教剑。',
+    ]);
 });

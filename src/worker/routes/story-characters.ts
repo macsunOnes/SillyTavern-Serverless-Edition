@@ -84,10 +84,32 @@ export function openingCatalog(card: StoryCard, character: Pick<StoryCharacter, 
     });
 }
 
+export function publishedSceneVideos(character: StoryCharacter, opening?: string | null, location?: string | null) {
+    const media = character.card.data.extensions?.aita_media;
+    const scenes = Object.entries(media?.scenes ?? {});
+    const idle = opening === undefined || opening === null ? undefined : media?.openings[opening]?.idle_asset;
+    if (idle && location) scenes.push([location, idle]);
+    return scenes.length ? Object.fromEntries(scenes.map(([name, asset]) => [
+        name, `/story/scene-video/${[character.id, character.release, asset].map(encodeURIComponent).join('/')}`,
+    ])) : undefined;
+}
+
 export function publicCharacter(card: StoryCard, character: StoryCharacter) {
+    const sceneVideos = publishedSceneVideos(character);
     return { id: character.id, release_id: character.release, name: card.name, subtitle: character.subtitle,
         ...(character.cover ? { portrait_path: '/story/portrait/' + character.id + '/' + character.release } : {}),
-        openings: openingCatalog(card, character).map(({ id, title, detail }) => ({ id, title, detail })) };
+        ...(sceneVideos && { scene_videos: sceneVideos }),
+        openings: openingCatalog(card, character).map(({ id, title, detail }) => {
+            const video = publishedOpeningVideo(character, id);
+            return { id, title, detail, ...(video && { video }) };
+        }) };
+}
+
+export function publishedOpeningVideo(character: StoryCharacter, opening: string) {
+    const video = character.card.data.extensions?.aita_media?.openings?.[opening];
+    if (!video?.asset) return undefined;
+    const path = [character.id, character.release, opening].map(encodeURIComponent).join('/');
+    return { path: `/story/opening-video/${path}`, autoplay: video.autoplay === true };
 }
 
 export async function storyCatalog(env: Env) {

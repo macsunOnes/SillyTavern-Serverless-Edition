@@ -1,6 +1,7 @@
 import { HttpError, json, withSecurityHeaders } from './http';
 import { Router } from './router';
 import { requireAitaStoryAccount } from './security/aita-account';
+import { studioResponse, requireStudioIdentity, studioDataPath } from './security/aita-studio';
 import { requireAccess } from './security/access';
 import { optionsResponse, validateRequestBoundary } from './security/request';
 import { registerCharacterRoutes } from './routes/characters';
@@ -53,7 +54,8 @@ function errorResponse(error: unknown): Response {
 
 function aitaManagementPath(path: string): boolean {
     return path === '/api/aita-content' || path.startsWith('/api/aita-content/') ||
-        path === '/aita/characters' || path === '/aita/characters/' || path === '/aita-characters.html';
+        path === '/aita/characters' || path.startsWith('/aita/characters/') ||
+        path === '/aita-characters.html' || path === '/aita-tavernforge.html';
 }
 
 function mayFallBackToAssets(request: Request): boolean {
@@ -66,9 +68,26 @@ export default {
         const url = new URL(request.url);
         let origin: string | undefined;
         try {
+            if (env.AITA_ST_WEB_DISABLED === 'true' && url.origin === env.AITA_STORY_ORIGIN &&
+                ['/', '/index', '/index.html'].includes(url.pathname)) {
+                return withSecurityHeaders(new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } }));
+            }
             if (url.pathname.startsWith('/v1/story/')) {
-                const account = await requireAitaStoryAccount(request, env);
-                const identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
+                const studio = url.origin === env.AITA_WORKBENCH_ORIGIN;
+                const studioRead = request.method === 'GET' && (
+                    /^\/v1\/story\/(?:portrait|voice|node-video)\/[^/]+\/[^/]+$/u.test(url.pathname)
+                    || /^\/v1\/story\/(?:opening-video|scene-video)\/[^/]+\/[^/]+\/[^/]+$/u.test(url.pathname));
+                const studioPost = request.method === 'POST' &&
+                    ['/v1/story/characters', '/v1/story/start', '/v1/story/list', '/v1/story/fork', '/v1/story/resume', '/v1/story/say', '/v1/story/suggestions', '/v1/story/transcribe', '/v1/story/voice/manifest'].includes(url.pathname);
+                let identity;
+                if (studio) {
+                    await studioResponse(request, url, env);
+                    if (!studioRead && !studioPost) throw new HttpError(404, 'Not found');
+                    identity = await requireStudioIdentity(request, env);
+                } else {
+                    const account = await requireAitaStoryAccount(request, env);
+                    identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
+                }
                 const storyEnv = {
                     ...env,
                     DB: env.AITA_STORY_DATA ?? env.DB,
@@ -76,6 +95,30 @@ export default {
                     BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET,
                 };
                 const response = await accountStories.dispatch({ request, env: storyEnv, execution, url, identity });
+                return withSecurityHeaders(response ?? json({ error: 'Not found' }, { status: 404 }));
+            }
+            if (env.AITA_WORKBENCH_ORIGIN && url.origin === env.AITA_WORKBENCH_ORIGIN) {
+                const entry = await studioResponse(request, url, env);
+                if (entry) return withSecurityHeaders(entry);
+                const page = request.method === 'GET' && url.pathname === '/';
+                const identity = await requireStudioIdentity(request, env).catch(error => {
+                    if (page && error instanceof HttpError && error.status === 401) return null;
+                    throw error;
+                });
+                if (!identity) return withSecurityHeaders(new Response(null, {
+                    status: 303, headers: { location: '/aita/auth/sign-in', 'cache-control': 'no-store' },
+                }));
+                if (page) url.pathname = '/aita/characters';
+                if (request.method === 'GET' && url.pathname === '/api/aita-content/session') {
+                    return withSecurityHeaders(json({ email: env.AITA_WORKBENCH_ADMIN_EMAIL, role: 'administrator' }, {
+                        headers: { 'cache-control': 'no-store' },
+                    }));
+                }
+                if (!studioDataPath(url.pathname)) throw new HttpError(404, 'Not found');
+                const routeEnv = aitaManagementPath(url.pathname)
+                    ? { ...env, DB: env.AITA_CONTENT ?? env.DB, BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET }
+                    : env;
+                const response = await router.dispatch({ request, env: routeEnv, execution, url, identity });
                 return withSecurityHeaders(response ?? json({ error: 'Not found' }, { status: 404 }));
             }
             if (request.method === 'OPTIONS') return optionsResponse(request, env);

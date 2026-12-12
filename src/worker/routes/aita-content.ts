@@ -2,10 +2,12 @@ import { getCapabilityProfile, qwenSamplingFields, qwenSamplingLimits } from './
 import { HttpError, json, readJson, requireString, safeName } from '../http';
 import type { RouteContext, Router } from '../router';
 import { storyCover, type StoryContent } from './story-characters';
-import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion } from './story';
+import { readStorySuggestionSettings, storyReplyInstruction, streamCompletion, suggestDraftReplies, transcribeStoryRecording } from './story';
 import { parseStoryPreset } from './story-preset';
-import { storyVoiceSample } from './story-fish';
-import { fields, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
+import { StorySpeech, storyVoiceSample } from './story-fish';
+import { listStoryMedia, parseStoryMedia, readStoryMedia, uploadStoryMedia, verifyStoryMedia } from './story-media';
+import { storyNodeId, storyNodeUnlocks } from './story-nodes';
+import { blocksFor, fields, normalizeStoryReplyTags, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage } from './story-format';
 
 declare global {
@@ -32,6 +34,8 @@ function object(value: unknown, label: string): Input {
 }
 
 function allowed(context: RouteContext, publish = false) {
+    if (context.env.AITA_WORKBENCH_ORIGIN === context.url.origin
+        && context.identity.subject.startsWith('aita-workbench:')) return true;
     const matches = (list?: string) => list?.split(',').some(subject => subject.trim() === context.identity.subject);
     const publisher = matches(context.env.AITA_CONTENT_PUBLISHERS) ?? false;
     if (!publisher && (publish || !matches(context.env.AITA_CONTENT_EDITORS))) throw new HttpError(403, '当前账号没有操作权限。');
@@ -42,6 +46,92 @@ function characterId(context: RouteContext) {
     const id = context.params.id;
     if (!id || !/^[a-z0-9][a-z0-9-]{0,47}$/u.test(id)) throw new HttpError(400, '角色 ID 无效。');
     return id;
+}
+
+function draftStoryScope(context: RouteContext) {
+    allowed(context);
+    return [context.identity.subject, characterId(context)] as const;
+}
+
+function draftStoryId(value: unknown) {
+    const id = requireString(value, '草稿故事编号', 80);
+    if (!/^[a-zA-Z0-9_-]+$/u.test(id)) throw new HttpError(400, '草稿故事编号无效。');
+    return id;
+}
+
+function draftStoryNodes(input: unknown): Input[] {
+    if (!Array.isArray(input) || !input.length) throw new HttpError(422, '草稿故事缺少开场。');
+    return input.map(value => {
+        const node = object(value, '试玩消息');
+        if (node.role !== 'user' && node.role !== 'char') throw new HttpError(422, '试玩消息角色无效。');
+        return {
+            id: draftStoryId(node.id), role: node.role,
+            content: requireString(node.content, '试玩消息', 32_000),
+            ...(typeof node.source === 'string' && { source: node.source.slice(0, 32_000) }),
+            ...(node.storyTurn == null ? {} : { storyTurn: object(node.storyTurn, '试玩回复') }),
+        };
+    });
+}
+
+function registerDraftStoryRoutes(router: Router, root: string) {
+    const route = root + '/:id/draft-stories';
+    const columns = 'id, name, opening_id, revision, main_chat, updated_at';
+    router.on('GET', route, async context => {
+        const { results } = await context.env.DB.prepare(`SELECT ${columns} FROM aita_studio_draft_stories
+            WHERE owner = ? AND character_id = ? ORDER BY updated_at DESC, id`).bind(...draftStoryScope(context)).all();
+        return json({ stories: results });
+    });
+    router.on('GET', route + '/:story', async context => {
+        const row = await context.env.DB.prepare(`SELECT ${columns}, nodes_json FROM aita_studio_draft_stories
+            WHERE owner = ? AND character_id = ? AND id = ?`)
+            .bind(...draftStoryScope(context), draftStoryId(context.params.story)).first<{ nodes_json: string }>();
+        if (!row) throw new HttpError(404, '没有找到这个草稿故事。');
+        const { nodes_json, ...story } = row;
+        return json({ ...story, nodes: JSON.parse(nodes_json) });
+    });
+    router.on('PUT', route + '/:story', async context => {
+        const scope = draftStoryScope(context);
+        const id = draftStoryId(context.params.story);
+        const { name, nodes, opening_id, revision } = await readJson(context.request, maxDraftBytes);
+        if (!Number.isSafeInteger(opening_id) || Number(opening_id) < 0 ||
+            !Number.isSafeInteger(revision) || Number(revision) < 0) throw new HttpError(422, '故事版本或开场无效。');
+        const values = [requireString(name, '故事名称', 160), Number(opening_id), JSON.stringify(draftStoryNodes(nodes)), Date.now()];
+        const query = revision === 0
+            ? context.env.DB.prepare(`INSERT INTO aita_studio_draft_stories
+                (owner, character_id, id, name, opening_id, nodes_json, updated_at, revision)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT DO NOTHING RETURNING revision`).bind(...scope, id, ...values)
+            : context.env.DB.prepare(`UPDATE aita_studio_draft_stories
+                SET name = ?, opening_id = ?, nodes_json = ?, updated_at = ?, revision = revision + 1
+                WHERE owner = ? AND character_id = ? AND id = ? AND revision = ? RETURNING revision`)
+                .bind(...values, ...scope, id, Number(revision));
+        const saved = await query.first<{ revision: number }>();
+        if (!saved) throw new HttpError(409, '故事已在其他页面更新，请重新打开该故事。');
+        return json(saved);
+    });
+    router.on('POST', route + '/:story/fork', async context => {
+        const scope = draftStoryScope(context);
+        const parent = draftStoryId(context.params.story);
+        const { node_id, revision } = await readJson(context.request, 4096);
+        const nodeId = draftStoryId(node_id);
+        const source = await context.env.DB.prepare(`SELECT name, opening_id, nodes_json, revision FROM aita_studio_draft_stories
+            WHERE owner = ? AND character_id = ? AND id = ?`).bind(...scope, parent)
+            .first<{ name: string; opening_id: number; nodes_json: string; revision: number }>();
+        if (!source) throw new HttpError(404, '没有找到这个草稿故事。');
+        if (revision !== source.revision) throw new HttpError(409, '故事已更新，请重新打开后再建分支。');
+        const nodes = draftStoryNodes(JSON.parse(source.nodes_json));
+        const cut = nodes.findIndex(node => node.id === nodeId);
+        if (cut < 0) throw new HttpError(404, '没有找到这个分支起点。');
+        const id = crypto.randomUUID();
+        const name = source.name.slice(0, 120) + ` · 分支（第 ${cut + 1} 条）`;
+        const cloned = nodes.slice(0, cut + 1);
+        const inserted = await context.env.DB.prepare(`INSERT INTO aita_studio_draft_stories
+            (owner, character_id, id, name, opening_id, nodes_json, revision, main_chat, updated_at)
+            SELECT owner, character_id, ?, ?, opening_id, ?, 1, id, ? FROM aita_studio_draft_stories
+            WHERE owner = ? AND character_id = ? AND id = ? AND revision = ? RETURNING id`)
+            .bind(id, name, JSON.stringify(cloned), Date.now(), ...scope, parent, source.revision).first();
+        if (!inserted) throw new HttpError(409, '故事已更新，请重新打开后再建分支。');
+        return json({ id, name, opening_id: source.opening_id, revision: 1, nodes: cloned, main_chat: parent }, { status: 201 });
+    });
 }
 
 function parseDraft(input: Input): DraftContent {
@@ -58,6 +148,8 @@ function parseDraft(input: Input): DraftContent {
     }
 
     const extensions = data.extensions === undefined ? {} : object(data.extensions, '角色卡扩展');
+    const media = parseStoryMedia(extensions.aita_media, 1 + ((data.alternate_greetings as string[] | undefined)?.length ?? 0));
+    if (media) extensions.aita_media = media;
     if (extensions.regex_scripts !== undefined && (!Array.isArray(extensions.regex_scripts)
         || extensions.regex_scripts.length > 160 || extensions.regex_scripts.some(item => {
             const rule = object(item, '正则规则');
@@ -202,7 +294,21 @@ async function publishDraft(context: RouteContext) {
     const row = await draftRow(context.env, id);
     if (body.revision !== row.revision) throw new HttpError(409, '请先保存并核对最新草稿。');
     if (body.active_release !== null && typeof body.active_release !== 'string') throw new HttpError(400, '缺少当前发布版本。');
-    const draft = JSON.parse(row.content_json) as DraftContent;
+    if (body.republish_active !== undefined && typeof body.republish_active !== 'boolean') {
+        throw new HttpError(400, '重新发布选项无效。');
+    }
+    let source = row;
+    if (body.republish_active === true) {
+        if (!body.active_release) throw new HttpError(400, '没有可重新发布的版本。');
+        const active = await context.env.DB.prepare(`SELECT r.draft_revision AS revision, r.content_json
+            FROM aita_character_releases r JOIN aita_character_directory d USING (character_id, release_id)
+            WHERE r.character_id = ? AND r.release_id = ?`)
+            .bind(id, body.active_release).first<DraftRow>();
+        if (!active) throw new HttpError(409, '发布目录已更新，请重新核对。');
+        source = active;
+    }
+    const draft = JSON.parse(source.content_json) as DraftContent;
+    await verifyStoryMedia(context.env.BUCKET, draft.card.data.extensions?.aita_media);
     const validation = inspectDraft(draft);
     if (validation.openings.some(opening => opening.errors.length)) {
         return json({ error: '请修正开场后再发布。', ...validation }, { status: 422 });
@@ -211,16 +317,40 @@ async function publishDraft(context: RouteContext) {
     const [stored] = await context.env.DB.batch([
         context.env.DB.prepare(`INSERT INTO aita_character_releases
             (character_id, release_id, draft_revision, content_json, published_by, published_at)
-            SELECT character_id, ?, revision, content_json, ?, ? FROM aita_character_drafts
-            WHERE character_id = ? AND revision = ?
+            SELECT d.character_id, ?, ?,
+                json_set(?, '$.publication_version', versions.next_version,
+                    '$.card.data.character_version', CAST(versions.next_version AS TEXT)), ?, ?
+            FROM aita_character_drafts d
+            JOIN (SELECT COUNT(*) + 1 AS next_version FROM aita_character_releases WHERE character_id = ?) versions
+            WHERE d.character_id = ? AND d.revision = ?
             AND (SELECT release_id FROM aita_character_directory WHERE character_id = ?) IS ?`)
-            .bind(release, context.identity.diagnosticId, Date.now(), id, row.revision, id, body.active_release),
+            .bind(release, source.revision, source.content_json, context.identity.diagnosticId, Date.now(), id, id, row.revision, id, body.active_release),
         context.env.DB.prepare(`INSERT INTO aita_character_directory (character_id, release_id)
             SELECT character_id, release_id FROM aita_character_releases WHERE character_id = ? AND release_id = ?
             ON CONFLICT(character_id) DO UPDATE SET release_id = excluded.release_id`).bind(id, release),
     ]);
     if (!stored?.meta.changes) throw new HttpError(409, '草稿或发布目录已更新，请重新核对。');
-    return json({ character_id: id, release_id: release, revision: row.revision });
+    return json({ character_id: id, release_id: release, revision: source.revision });
+}
+
+async function deleteDraft(context: RouteContext) {
+    allowed(context, true);
+    const id = characterId(context);
+    const { revision, active_release: release } = await readJson(context.request, 4096);
+    if (!Number.isSafeInteger(revision) || Number(revision) < 1 || (release !== null && typeof release !== 'string')) {
+        throw new HttpError(400, '请提供当前草稿修订号和发布版本。');
+    }
+    const db = context.env.DB;
+    const [removed] = await db.batch([
+        db.prepare(`DELETE FROM aita_character_drafts WHERE character_id = ? AND revision = ?
+            AND (SELECT release_id FROM aita_character_directory WHERE character_id = ?) IS ?`)
+            .bind(id, revision, id, release),
+        db.prepare(`DELETE FROM aita_character_directory WHERE character_id = ? AND release_id = ?
+            AND NOT EXISTS (SELECT 1 FROM aita_character_drafts WHERE character_id = ?)`)
+            .bind(id, release, id),
+    ]);
+    if (!removed?.meta.changes) throw new HttpError(409, '角色草稿或发布版本已变更，请刷新后重试。');
+    return json({ ok: true });
 }
 
 async function restoreRelease(context: RouteContext) {
@@ -247,7 +377,33 @@ async function previewDraft(context: RouteContext) {
     const preview = inspectDraft(draft);
     const opening = preview.openings[openingId];
     if (!opening) throw new HttpError(400, '请选择有效开场。');
-    const history: StoryMessage[] = [{ role: 'assistant', content: storyNarrative(opening.raw) || opening.raw }];
+    const promptOpening = body.prompt_opening === undefined
+        ? opening.raw : requireString(body.prompt_opening, '试玩开场', 12_000);
+    const history: StoryMessage[] = [{ role: 'assistant', content: storyNarrative(promptOpening) || promptOpening }];
+    if (body.history !== undefined) {
+        if (!Array.isArray(body.history) || body.history.length > 24) throw new HttpError(422, '试玩历史最多 24 条。');
+        for (const entry of body.history) {
+            const item = object(entry, '试玩历史');
+            if (item.role !== 'user' && item.role !== 'assistant') throw new HttpError(422, '试玩历史角色无效。');
+            history.push({ role: item.role, content: requireString(item.content, '试玩消息', 4000) });
+        }
+    }
+    if (body.mode === 'suggestions' || body.mode === 'impersonate') {
+        if (opening.errors.length) throw new HttpError(422, '请选择有效的试玩开场。');
+        const stored = body.scene;
+        let lastScene: string[] | undefined;
+        if (Array.isArray(stored) && stored.length === 3
+            && stored.every(value => typeof value === 'string' && value.trim() && value.length <= 4000)) {
+            lastScene = stored.map(value => value.trim());
+        }
+        for (let i = history.length - 1; !lastScene && i > 0; i--) {
+            const message = history[i]!;
+            if (message.role !== 'assistant') continue;
+            try { lastScene = fields(message.content, '场景'); }
+            catch (error) { if (!(error instanceof HttpError)) throw error; }
+        }
+        return suggestDraftReplies(context, draft, history, promptOpening, lastScene ?? opening.preview?.scene, body);
+    }
     if (input) history.push({ role: 'user', content: input });
     const lore = storyLore(draft.world, history, card);
     const matched = lore.entries.map(entry => ({ index: draft.world.entries.indexOf(entry),
@@ -255,20 +411,65 @@ async function previewDraft(context: RouteContext) {
     const result = { ...preview, matched, lore_details: lore.details };
     if (body.run !== true) return json(result);
     if (!input || opening.errors.length) throw new HttpError(422, '请选用有效开场并输入测试内容。');
-    const signal = AbortSignal.any([context.request.signal, AbortSignal.timeout(75_000)]);
-    for (const budget of [768, 1024]) {
-        const instruction = storyReplyInstruction(card, draft, opening.preview?.scene, opening.preview?.status, undefined, false, budget === 1024);
-        const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
-            signal, () => {}, draft.preset);
-        try {
-            const reply = parseTurn(withoutStoryPlayerDialogue(raw, card.name, input), card.name, false, draft,
-                opening.preview?.scene, opening.preview?.status);
-            return json({ ...result, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card) } });
-        } catch (error) {
-            if (budget === 1024) throw error;
+    const rules = card.extensions?.aita_media?.nodes;
+    const prior = rules?.length && body.node_preview !== undefined ? object(body.node_preview, '剧情节点试玩') : {};
+    const scene = Array.isArray(prior.scene) && prior.scene.length === 3
+        && prior.scene.every(value => typeof value === 'string' && value.length > 0 && value.length <= 4000)
+        ? prior.scene as string[] : opening.preview?.scene;
+    const status = typeof prior.affinity === 'number' && Number.isInteger(prior.affinity)
+        && prior.affinity >= 0 && prior.affinity <= 100
+        && typeof prior.mood === 'string' && prior.mood.length <= 4000
+        && typeof prior.thought === 'string' && prior.thought.length <= 4000
+        ? { affinity: prior.affinity, mood: prior.mood, thought: prior.thought } : opening.preview?.status;
+    const seen = new Set(Array.isArray(prior.seen_ids)
+        ? prior.seen_ids.slice(0, 32).filter(id => typeof id === 'string' && storyNodeId.test(id)) : []);
+    const cancelled = new AbortController();
+    const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(100_000)]);
+    const voice = body.stream === true && body.voice_reply === true;
+    const generate = async (emit: (event: Record<string, unknown>) => void) => {
+        for (const budget of [768, 1024]) {
+            const retry = budget === 1024;
+            if (retry) emit({ type: 'voice.reset' });
+            const instruction = storyReplyInstruction(card, draft, scene, status, undefined, voice, retry);
+            const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
+                signal, text => emit({ type: 'preview', blocks: storyDisplayBlocks(blocksFor(withoutStoryPlayerDialogue(text, card.name, input), card.name, voice), card) }), draft.preset);
+            try {
+                const reply = parseTurn(normalizeStoryReplyTags(withoutStoryPlayerDialogue(raw, card.name, input)), card.name, voice, draft,
+                    scene, status);
+                const unlocks = storyNodeUnlocks(rules, opening.id, { ...(scene && { scene }), ...(status && { status }) }, reply, seen);
+                return { ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card),
+                    ...(unlocks.length && { node_unlocks: unlocks }) } };
+            } catch (error) {
+                if (retry) throw error;
+            }
         }
-    }
-    throw new HttpError(502, '未生成剧情回复。');
+        throw new HttpError(502, '未生成剧情回复。');
+    };
+    if (body.stream !== true) return json(await generate(() => {}));
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+            const emit = (event: Record<string, unknown>) => {
+                if (!signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+            };
+            const run = async () => {
+                const { reply, raw_reply } = await generate(emit);
+                emit({ type: 'final', turn: reply, raw_reply });
+                if (!voice || signal.aborted) return;
+                const speech = new StorySpeech(context.env, emit, draft.voice);
+                signal.addEventListener('abort', () => speech.cancel(), { once: true });
+                speech.feed(reply.blocks, true);
+                await speech.finish();
+            };
+            context.execution.waitUntil(run().catch(error => {
+                emit({ type: 'error', error: error instanceof HttpError ? error.message : '试玩生成失败，请重试。' });
+            }).finally(() => {
+                if (!cancelled.signal.aborted && !context.request.signal.aborted) controller.close();
+            }));
+        },
+        cancel() { cancelled.abort(); },
+    });
+    return new Response(stream, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } });
 }
 
 async function readSystemSettings(env: Env) {
@@ -281,12 +482,20 @@ async function readSystemSettings(env: Env) {
 
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
-    for (const path of ['/aita/characters', '/aita/characters/', '/aita-characters.html']) {
-        router.on('GET', path, context => {
+    registerDraftStoryRoutes(router, root);
+    for (const path of ['/aita/characters', '/aita/characters/', '/aita-tavernforge.html', '/aita-characters.html']) {
+        router.on('GET', path, async context => {
             allowed(context);
-            return context.env.ASSETS.fetch(new Request(new URL('/aita-characters.html', context.url)));
+            const response = await context.env.ASSETS.fetch(new Request(new URL('/aita-tavernforge.html', context.url)));
+            const headers = new Headers(response.headers);
+            headers.set('content-security-policy', "default-src 'self'; script-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+            return new Response(response.body, { status: response.status, headers });
         });
     }
+    router.on('GET', '/aita/characters/operations', context => {
+        allowed(context);
+        return Response.redirect(new URL('/aita/characters#characters', context.url).href, 308);
+    });
     router.on('GET', root, async context => {
         const canPublish = allowed(context);
         const rows = await context.env.DB.prepare(`SELECT d.character_id, d.revision, a.release_id AS active_release,
@@ -364,6 +573,22 @@ export function registerAitaContentRoutes(router: Router) {
         allowed(context);
         return storyCover(context.env, context.params.digest);
     });
+    router.on('POST', root + '/media/:kind', context => {
+        allowed(context);
+        return uploadStoryMedia(context);
+    });
+    router.on('GET', root + '/media/:kind', context => {
+        allowed(context);
+        return listStoryMedia(context);
+    });
+    router.on('GET', root + '/media/:kind/:asset', context => {
+        allowed(context);
+        return readStoryMedia(context.env.BUCKET, context.request, context.params.kind, context.params.asset);
+    });
+    router.on('POST', root + '/transcribe', context => {
+        allowed(context);
+        return transcribeStoryRecording(context);
+    });
     router.on('POST', root + '/voice', async context => {
         allowed(context);
         const body = await readJson(context.request, 1024);
@@ -374,14 +599,27 @@ export function registerAitaContentRoutes(router: Router) {
         allowed(context);
         const id = characterId(context);
         const [row, active, releases] = await Promise.all([
-            draftRow(context.env, id), activeRelease(context.env, id),
-            context.env.DB.prepare(`SELECT release_id, draft_revision, published_at FROM aita_character_releases
-                WHERE character_id = ? ORDER BY published_at DESC`).bind(id).all(),
+            draftRow(context.env, id),
+            context.env.DB.prepare(`SELECT r.release_id, json_extract(r.content_json, '$.cover') AS cover
+                FROM aita_character_directory d JOIN aita_character_releases r USING (character_id, release_id)
+                WHERE d.character_id = ?`).bind(id).first<{ release_id: string; cover: string | null }>(),
+            context.env.DB.prepare(`SELECT release_id, draft_revision, published_at,
+                    COALESCE(json_extract(content_json, '$.publication_version'),
+                        ROW_NUMBER() OVER (ORDER BY published_at, release_id)) AS version
+                FROM aita_character_releases WHERE character_id = ? ORDER BY version DESC`).bind(id).all(),
         ]);
-        return json({ revision: row.revision, draft: JSON.parse(row.content_json), active_release: active, releases: releases.results });
+        const draft = JSON.parse(row.content_json) as DraftContent;
+        const cover = active ? active.cover : draft.cover;
+        return json({ revision: row.revision, draft, active_release: active?.release_id ?? null, releases: releases.results,
+            ...(cover && { preview_background_path: root + '/cover/' + cover }) });
     });
     router.on('PUT', root + '/:id/draft', saveDraft);
+    router.on('DELETE', root + '/:id/draft', deleteDraft);
     router.on('POST', root + '/:id/publish', publishDraft);
     router.on('POST', root + '/:id/restore', restoreRelease);
+    router.on('POST', root + '/presets/validate', async context => {
+        allowed(context);
+        return json(parseStoryPreset(await readJson(context.request, maxDraftBytes)));
+    });
     router.on('POST', root + '/preview', previewDraft);
 }
