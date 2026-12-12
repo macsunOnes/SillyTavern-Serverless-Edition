@@ -11,6 +11,9 @@ import { archiveStoryVoice, registerStoryVoiceArchive } from './story-voice-arch
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
 import { storySampling, type StoryPreset } from './story-preset';
 import { readStoryMedia } from './story-media';
+import { storyNodeId, storyNodeUnlocks, type StoryNodeUnlock } from './story-nodes';
+
+type StorySnapshot = ReturnType<typeof clientTurn> & { node_unlocks?: StoryNodeUnlock[] };
 
 interface ActiveStory {
     id: string;
@@ -37,6 +40,7 @@ async function startStory({ env, identity, request }: RouteContext) {
     const opened = openingTurn(opening.raw, card.name, character, playerName, card.nickname);
     const video = publishedOpeningVideo(character, opening.id);
     const turn = { ...clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId),
+        opening_id: opening.id,
         ...(video && { opening_video: video }) };
     const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
     const id = crypto.randomUUID();
@@ -86,7 +90,7 @@ async function releaseStory(env: Env, story: Pick<ActiveStory, 'id' | 'lease'>) 
 }
 
 async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], options: string[], shown: string[],
-    actionSetId: string, completed?: { choice: string; raw: string; turn: ReturnType<typeof clientTurn> }) {
+    actionSetId: string, completed?: { choice: string; raw: string; turn: StorySnapshot }) {
     const update = env.DB.prepare(`UPDATE liveavatar_story_turns SET history_json = ?, options_json = ?,
         shown_json = ?, action_set_id = ?, scene_json = COALESCE(?, scene_json),
         title = CASE WHEN title = '' THEN COALESCE(?, '') ELSE title END,
@@ -103,6 +107,33 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
     const [result, inserted] = await env.DB.batch<{ sequence: number }>(statements);
     if (!result?.meta.changes) throw new HttpError(409, '故事已更新，请再试一次。');
     return inserted?.results[0]?.sequence;
+}
+
+async function storyNodeHistory(env: Env, session: string) {
+    const result = await env.DB.batch<{ node_id?: string; opening_id?: string | null }>([
+        env.DB.prepare(`SELECT json_extract(turn_json, '$.opening_id') AS opening_id
+            FROM liveavatar_story_transcript WHERE session_id = ? AND sequence = 0`).bind(session),
+        env.DB.prepare(`SELECT DISTINCT json_extract(unlock.value, '$.id') AS node_id
+            FROM liveavatar_story_transcript AS transcript, json_each(transcript.turn_json, '$.node_unlocks') AS unlock
+            WHERE transcript.session_id = ?`).bind(session),
+    ]);
+    return { openingId: result[0]?.results[0]?.opening_id,
+        seen: new Set(result[1]?.results.flatMap(row => row.node_id ? [row.node_id] : [])) };
+}
+
+async function readUnlockedNodeVideo(context: RouteContext) {
+    const { session, node } = context.params;
+    if (!session || !node || !storyNodeId.test(node)) throw new HttpError(404, '找不到此节点视频。');
+    const story = await context.env.DB.prepare(`SELECT character_id, release_id FROM liveavatar_story_turns AS story
+        WHERE story.id = ? AND story.owner = ? AND EXISTS (
+            SELECT 1 FROM liveavatar_story_transcript AS transcript, json_each(transcript.turn_json, '$.node_unlocks') AS unlock
+            WHERE transcript.session_id = story.id AND json_extract(unlock.value, '$.id') = ?
+        )`).bind(session, context.identity.diagnosticId, node).first<{ character_id: string; release_id: string }>();
+    if (!story) throw new HttpError(404, '找不到此节点视频。');
+    const character = await resolveCharacter(context.env, story.character_id, story.release_id);
+    const video = character.card.data.extensions?.aita_media?.nodes?.find(item => item.id === node)?.video;
+    if (!video) throw new HttpError(404, '找不到此节点视频。');
+    return readStoryMedia(context.env.BUCKET, context.request, 'node_video', video.asset);
 }
 
 async function forkStory(context: RouteContext) {
@@ -381,8 +412,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     : message);
                 const lastTurn = await context.env.DB.prepare(`SELECT turn_json FROM liveavatar_story_transcript
                     WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ turn_json: string }>();
-                const previousStatus = lastTurn?.turn_json
-                    ? (JSON.parse(lastTurn.turn_json) as { status?: StoryStatus }).status : undefined;
+                const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> : {};
+                const previousStatus = previousTurn.status;
                 emit({ type: 'preview', blocks: [] });
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
@@ -443,7 +474,11 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const content = withoutStoryOptions(withoutVoiceCues(continuation));
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn({ ...parsed, blocks: storyDisplayBlocks(parsed.blocks, card) }, actionSetId);
-                    const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block) };
+                    const rules = card.extensions?.aita_media?.nodes;
+                    const nodeHistory = rules?.length ? await storyNodeHistory(context.env, story.id) : undefined;
+                    const unlocks = nodeHistory && storyNodeUnlocks(rules, nodeHistory.openingId, previousTurn, parsed, nodeHistory.seen);
+                    const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block),
+                        ...(unlocks?.length && { node_unlocks: unlocks }) };
                     stage = 'save';
                     const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
                         actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
@@ -822,6 +857,7 @@ async function storyRequest(context: RouteContext) {
 export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/story') {
     if (prefix === '/v1/story') {
         registerStoryVoiceArchive(router, prefix);
+        router.on('GET', prefix + '/node-video/:session/:node', readUnlockedNodeVideo);
         router.on('GET', prefix + '/opening-video/:id/:release/:opening', async context => {
             const params = context.params;
             if (!/^(0|[1-9]\d*)$/u.test(params.opening ?? '')) throw new HttpError(404, '找不到此开场视频。');

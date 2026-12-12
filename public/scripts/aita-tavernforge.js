@@ -968,14 +968,17 @@ async function sendChatMessage(char, text) {
     activeReplies.delete(branch.id);
     saveState();
     renderRightSidebar();
+    let resumedVoice;
     if (playingSegment && getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
         const message = document.querySelector(`[data-voice-node="${charNode.id}"]`);
         const audio = message?.querySelectorAll('.story-voice-segment')[playingSegment.index]?.querySelector('audio');
         if (audio) {
             audio.currentTime = playingSegment.time;
+            resumedVoice = audio;
             void audio.play().catch(() => {});
         }
     }
+    autoplayPlaytestNodeVideos(char, tree, branch, charNode, resumedVoice);
 }
 
 async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText = '') {
@@ -1498,53 +1501,103 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
     };
 }
 
+function showPlaytestVideo(aside, path, label, autoplay, trigger, onEnded) {
+    if (!path || aside.querySelector('dialog[data-story-video][open]')) return;
+    aside.querySelectorAll('audio').forEach(audio => audio.pause());
+    const idle = aside.querySelector('[data-story-scene-video]');
+    idle?.pause();
+    const dialog = document.createElement('dialog');
+    dialog.dataset.storyVideo = '';
+    dialog.className = 'rounded-xl bg-slate-900 text-white max-w-full';
+    dialog.setAttribute('aria-label', label);
+    const media = document.createElement('video');
+    media.className = 'max-w-full';
+    media.style.maxHeight = '75vh';
+    media.controls = true;
+    media.playsInline = true;
+    media.muted = autoplay;
+    media.src = path;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'p-3 text-sm';
+    close.textContent = '跳过' + label;
+    close.onclick = () => dialog.close();
+    let finished = false;
+    media.onended = () => {
+        finished = true;
+        dialog.close();
+    };
+    media.onerror = () => {
+        if (!dialog.open) return;
+        dialog.close();
+        showToast(label + '暂时无法播放。', 'error');
+    };
+    dialog.onclose = () => {
+        media.pause();
+        media.removeAttribute('src');
+        dialog.remove();
+        trigger?.focus();
+        if (idle?.isConnected && idle.getAttribute('src')) void idle.play().catch(() => {});
+        if (finished) onEnded?.();
+    };
+    dialog.append(media, close);
+    aside.append(dialog);
+    dialog.showModal();
+    void media.play().catch(() => {});
+}
+
 function bindPlaytestOpeningVideo(aside, branch, video) {
     const trigger = aside.querySelector('#phone-opening-video');
     if (!trigger || !video) return;
     const play = (autoplay) => {
-        if (aside.querySelector('dialog[data-opening-video][open]')) return;
-        aside.querySelectorAll('audio').forEach(audio => audio.pause());
-        const idle = aside.querySelector('[data-story-scene-video]');
-        idle?.pause();
         trigger.setAttribute('aria-label', '重播开场视频');
         trigger.title = '重播开场视频';
         branch.playedOpeningVideo = true;
-        const dialog = document.createElement('dialog');
-        dialog.dataset.openingVideo = '';
-        dialog.className = 'rounded-xl bg-slate-900 text-white max-w-full';
-        dialog.setAttribute('aria-label', '开场视频');
-        const media = document.createElement('video');
-        media.className = 'max-w-full';
-        media.style.maxHeight = '75vh';
-        media.controls = true;
-        media.playsInline = true;
-        media.muted = autoplay;
-        media.src = video.path;
-        const close = document.createElement('button');
-        close.type = 'button';
-        close.className = 'p-3 text-sm';
-        close.textContent = '跳过开场视频';
-        close.onclick = () => dialog.close();
-        media.onended = () => dialog.close();
-        media.onerror = () => {
-            dialog.close();
-            showToast('开场视频暂时无法播放。', 'error');
-        };
-        dialog.onclose = () => {
-            media.pause();
-            media.removeAttribute('src');
-            dialog.remove();
-            trigger.focus();
-            if (idle?.isConnected && idle.getAttribute('src')) void idle.play().catch(() => {});
-        };
-        dialog.append(media, close);
-        aside.append(dialog);
-        dialog.showModal();
-        void media.play().catch(() => { /* The control remains available if autoplay is blocked. */ });
+        showPlaytestVideo(aside, video.path, '开场视频', autoplay, trigger);
     };
     trigger.onclick = () => play(false);
     if (branch.pendingOpeningVideo && video.autoplay) play(true);
     delete branch.pendingOpeningVideo;
+}
+
+function nodeVideoPath(char, branch, id) {
+    if (branch.publishedSession) return '/v1/story/node-video/' + encodeURIComponent(branch.publishedSession) + '/' + encodeURIComponent(id);
+    const video = char.data.extensions?.aita_media?.nodes?.find(node => node.id === id)?.video;
+    return video ? ApiService.characterMediaPath('node_video', video.asset) : '';
+}
+
+function playtestNodeUnlocks(node) {
+    return (node.storyTurn?.node_unlocks ?? []).map(unlock => {
+        const label = escapeHtml('已解锁 · ' + unlock.name);
+        return unlock.video
+            ? `<button type="button" class="story-preview-narration underline" data-node-video="${escapeHtml(unlock.id)}">${label} · 播放视频</button>`
+            : `<p class="story-preview-narration">${label}</p>`;
+    }).join('');
+}
+
+function autoplayPlaytestNodeVideos(char, tree, branch, reply, voice) {
+    const pending = (reply.storyTurn?.node_unlocks ?? []).filter(node => node.video?.autoplay);
+    if (!pending.length) return;
+    const aside = document.getElementById('right-chat-sidebar');
+    const message = aside?.querySelector(`[data-voice-node="${reply.id}"]`);
+    function playNext() {
+        if (getSelectedCharacter()?._id !== char._id || tree.activeBranchId !== branch.id
+            || branch.nodes.at(-1) !== reply || (message && !message.isConnected)) return;
+        const node = pending.shift();
+        if (!node || !aside) return;
+        const trigger = [...aside.querySelectorAll('[data-node-video]')].find(button => button.dataset.nodeVideo === node.id);
+        if (!trigger) return;
+        showPlaytestVideo(aside, nodeVideoPath(char, branch, node.id), '节点视频', true, trigger, playNext);
+    }
+    if (voice && !voice.paused) {
+        const finished = () => {
+            voice.removeEventListener('ended', finished);
+            voice.removeEventListener('pause', finished);
+            playNext();
+        };
+        voice.addEventListener('ended', finished);
+        voice.addEventListener('pause', finished);
+    } else playNext();
 }
 
 function openingSceneName(greeting) {
@@ -1672,14 +1725,15 @@ function renderRightSidebar() {
         if (appPreview) {
             if (isUser) return `<div class="story-preview-user">${escapeHtml(node.content)}</div>`;
             const segments = playtestAudio.get(node.id);
-            if (segments) return `<div data-voice-node="${node.id}">${renderVoiceSegments(segments, avatarHtml, char.data.name)}</div>`;
+            const unlocks = playtestNodeUnlocks(node);
+            if (segments) return `<div data-voice-node="${node.id}">${renderVoiceSegments(segments, avatarHtml, char.data.name)}</div>${unlocks}`;
             if (node.storyTurn) {
                 const text = storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name) +
                     (node.audioUnavailable ? '<p class="story-preview-narration">本轮语音生成失败</p>' : '');
                 if (branch.publishedSession && node.storySequence > 0) {
-                    return `<div data-archived-voice="${node.storySequence}">${text}</div>`;
+                    return `<div data-archived-voice="${node.storySequence}">${text}</div>${unlocks}`;
                 }
-                return text;
+                return text + unlocks;
             }
             if (node === opening) return '<div data-story-preview-opening class="story-preview-narration">正在加载开场…</div>';
         }
@@ -1823,6 +1877,10 @@ function renderRightSidebar() {
 
     bindPlaytestStories(aside, char, tree, branch, gIdx);
     bindPlaytestOpeningVideo(aside, branch, openingVideo);
+    aside.querySelectorAll('[data-node-video]').forEach(trigger => {
+        trigger.onclick = () => showPlaytestVideo(aside, nodeVideoPath(char, branch, trigger.dataset.nodeVideo),
+            '节点视频', false, trigger);
+    });
     if (appPreview) showPlaytestSceneIdle(aside, char, branch, latestStoryTurn?.scene?.[0] ?? openingSceneName(opening?.content));
     if (!ApiService.isOfficial && branch.publishedSession) {
         restorePublishedVoice(aside, branch.publishedSession, visibleNodes, avatarHtml, char.data.name);
@@ -3073,7 +3131,7 @@ function updateCharTotalTokens(char) {
 
 const characterMediaKinds = {
     vlog: ['Vlog', 'video/webm,.webm'], avatar: ['头像', 'image/jpeg,image/png'], card: ['卡牌', 'image/jpeg,image/png'],
-    scene_idle: ['场景待机', 'video/webm,.webm'], opening_video: ['开场视频', 'video/webm,.webm'],
+    scene_idle: ['场景待机', 'video/webm,.webm'], opening_video: ['开场视频', 'video/webm,.webm'], node_video: ['节点视频', 'video/webm,.webm'],
 };
 
 const characterVideoUploadHelp = 'WebM · VP8 · 有声使用 Opus · 最大 24 MiB';
@@ -3081,6 +3139,118 @@ const characterVideoUploadHelp = 'WebM · VP8 · 有声使用 Opus · 最大 24 
 function ensureCharacterMedia(char) {
     const extensions = char.data.extensions ??= {};
     return extensions.aita_media ??= { assets: [], openings: {} };
+}
+
+function renderStoryNodeEditor(body, char) {
+    const media = char.data.extensions?.aita_media;
+    const nodes = media?.nodes ?? [];
+    const videos = (media?.assets ?? []).filter(asset => asset.kind === 'node_video');
+    const greetings = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])];
+    const panel = document.createElement('section');
+    panel.className = 'rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 text-xs';
+    const control = 'rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs';
+    panel.innerHTML = `
+        <div class="flex flex-wrap items-center gap-3">
+            <h3 class="font-semibold text-slate-700 dark:text-slate-200">剧情节点</h3>
+            <button type="button" data-new-story-node class="text-indigo-600 dark:text-indigo-400" ${nodes.length >= 32 ? 'disabled' : ''}>新增节点</button>
+        </div>
+        <p class="text-slate-500">从续写已保存的地点或好感变化判定，每个故事只触发一次。触发地点须与剧情的场景地点一致。</p>
+        ${nodes.map((node, index) => `<div class="flex items-center gap-3 border-t border-slate-200 dark:border-slate-700 pt-2">
+            <button type="button" data-edit-story-node="${index}" class="text-indigo-600 dark:text-indigo-400">${escapeHtml(node.name)}</button>
+            <span class="text-slate-500">${node.trigger.type === 'enter_scene'
+                ? escapeHtml('进入 ' + node.trigger.scene) : '好感达到 ' + node.trigger.threshold}</span>
+        </div>`).join('')}
+        <form hidden class="space-y-3">
+            <div class="flex flex-wrap items-center gap-3">
+                <label>节点名称 <input name="node_name" class="${control}" required maxlength="80"></label>
+                <label>适用开场 <select name="opening" class="${control}"><option value="">全部开场</option>
+                    ${greetings.map((text, index) => `<option value="${index}">${escapeHtml(
+                        (index ? '备用开场 ' + index : '默认开场') + (openingSceneName(text) ? ' · ' + openingSceneName(text) : '')
+                    )}</option>`).join('')}
+                </select></label>
+                <label>触发条件 <select name="trigger" class="${control}">
+                    <option value="enter_scene">首次进入场景</option>
+                    <option value="affinity_crosses">好感跨过阈值</option>
+                </select></label>
+                <label>目标地点 <input name="scene" class="${control}" maxlength="80"></label>
+                <label>好感阈值 <input type="number" name="threshold" class="${control}" min="1" max="100" step="1"></label>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+                <label>解锁视频 <select name="video" class="${control}"><option value="">无</option>
+                    ${videos.map(asset => `<option value="${escapeHtml(asset.id)}">${escapeHtml(asset.name)}</option>`).join('')}
+                </select></label>
+                <label><input type="checkbox" name="autoplay"> 达成时自动播放</label>
+                <button type="submit" class="text-indigo-600 dark:text-indigo-400">保存节点</button>
+                <button type="button" data-delete-story-node class="text-rose-500">删除节点</button>
+                <button type="button" data-cancel-story-node>取消</button>
+            </div>
+            <p role="status" class="text-slate-500"></p>
+        </form>`;
+    body.firstElementChild.append(panel);
+    const form = panel.querySelector('form');
+    const fields = Object.fromEntries([...form.elements].filter(element => element.name).map(element => [element.name, element]));
+    const remove = form.querySelector('[data-delete-story-node]');
+    const status = form.querySelector('[role="status"]');
+    let editing = null;
+    function updateFields() {
+        const isScene = fields.trigger.value === 'enter_scene';
+        for (const [input, active] of [[fields.scene, isScene], [fields.threshold, !isScene]]) {
+            input.parentElement.hidden = !active;
+            input.required = active;
+        }
+        fields.autoplay.disabled = !fields.video.value;
+    }
+    function edit(node) {
+        editing = node;
+        form.hidden = false;
+        status.textContent = '';
+        fields.node_name.value = node?.name ?? '';
+        fields.opening.value = node?.opening_id ?? '';
+        fields.trigger.value = node?.trigger.type ?? 'enter_scene';
+        fields.scene.value = node?.trigger.scene ?? '';
+        fields.threshold.value = node?.trigger.threshold ?? '';
+        fields.video.value = node?.video?.asset ?? '';
+        fields.autoplay.checked = node?.video?.autoplay ?? false;
+        remove.hidden = !node;
+        updateFields();
+        fields.node_name.focus();
+    }
+    async function save(next) {
+        const target = ensureCharacterMedia(char);
+        const original = target.nodes;
+        const buttons = panel.querySelectorAll('button:not([disabled])');
+        buttons.forEach(button => { button.disabled = true; });
+        target.nodes = next;
+        try {
+            await flushCharacterSave(char);
+            saveState();
+            if (panel.isConnected) renderCharacterMedia(body, char);
+        } catch (error) {
+            target.nodes = original;
+            status.textContent = error.message;
+        } finally {
+            buttons.forEach(button => { button.disabled = false; });
+        }
+    }
+    panel.querySelector('[data-new-story-node]').onclick = () => edit(null);
+    panel.querySelectorAll('[data-edit-story-node]').forEach(button => {
+        button.onclick = () => edit(nodes[Number(button.dataset.editStoryNode)]);
+    });
+    fields.trigger.onchange = fields.video.onchange = updateFields;
+    form.querySelector('[data-cancel-story-node]').onclick = () => { form.hidden = true; };
+    remove.onclick = () => void save(nodes.filter(node => node !== editing));
+    form.onsubmit = event => {
+        event.preventDefault();
+        const node = {
+            id: editing?.id ?? crypto.randomUUID(), name: fields.node_name.value.trim(),
+            ...(fields.opening.value && { opening_id: fields.opening.value }),
+            trigger: fields.trigger.value === 'enter_scene'
+                ? { type: 'enter_scene', scene: fields.scene.value.trim() }
+                : { type: 'affinity_crosses', threshold: fields.threshold.valueAsNumber },
+            ...(fields.video.value && { video: { asset: fields.video.value, autoplay: fields.autoplay.checked } }),
+        };
+        void save(editing ? nodes.map(item => item === editing ? node : item) : [...nodes, node]);
+    };
 }
 
 function renderCharacterMedia(body, char) {
@@ -3129,6 +3299,7 @@ function renderCharacterMedia(body, char) {
              </label>`).join('')}
           </section>` : ''}
         </div>`;
+    renderStoryNodeEditor(body, char);
     const kind = body.querySelector('#character-media-kind');
     const file = body.querySelector('#character-media-file');
     const choose = body.querySelector('#character-media-choose');
@@ -3271,6 +3442,10 @@ function renderCharacterMedia(body, char) {
                 status.textContent = '请先取消场景待机绑定。';
                 return;
             }
+            if (asset.kind === 'node_video' && media.nodes?.some(node => node.video?.asset === asset.id)) {
+                status.textContent = '请先取消剧情节点的视频绑定。';
+                return;
+            }
             media.assets.splice(index, 1);
             saveState();
             renderCharacterMedia(body, char);
@@ -3403,8 +3578,15 @@ function renderCharDialogueTab(body, char) {
     document.querySelectorAll('[data-del-alt]').forEach(btn => {
         btn.addEventListener('click', () => {
             const i = Number(btn.getAttribute('data-del-alt'));
-            char.data.alternate_greetings.splice(i, 1);
             const media = char.data.extensions?.aita_media;
+            if (media?.nodes?.some(node => node.opening_id === String(i + 1))) {
+                showToast('请先调整引用此开场的剧情节点。', 'error');
+                return;
+            }
+            char.data.alternate_greetings.splice(i, 1);
+            for (const node of media?.nodes ?? []) {
+                if (Number(node.opening_id) > i + 1) node.opening_id = String(Number(node.opening_id) - 1);
+            }
             if (media) media.openings = Object.fromEntries(Object.entries(media.openings)
                 .filter(([key]) => Number(key) !== i + 1)
                 .map(([key, video]) => [Number(key) > i + 1 ? Number(key) - 1 : key, video]));
