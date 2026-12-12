@@ -1,5 +1,6 @@
 import { HttpError, json, maxUploadBytes, safeName } from '../http';
 import type { RouteContext } from '../router';
+import { checkCharacterVideo } from './character-video-format';
 
 export const storyMediaKinds = ['vlog', 'avatar', 'card', 'scene_idle', 'opening_video'] as const;
 export type StoryMediaKind = typeof storyMediaKinds[number];
@@ -103,14 +104,10 @@ export async function listStoryMedia(context: RouteContext) {
     return json({ assets, ...(listed.truncated && { cursor: listed.cursor }) });
 }
 
-function detectedMime(kind: StoryMediaKind, bytes: Uint8Array) {
-    if (imageKinds.has(kind)) {
-        if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-        if ([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value)) return 'image/png';
-    } else if ([0x66, 0x74, 0x79, 0x70].every((value, index) => bytes[index + 4] === value)) {
-        return [0x71, 0x74, 0x20, 0x20].every((value, index) => bytes[index + 8] === value) ? 'video/quicktime' : 'video/mp4';
-    }
-    throw new HttpError(422, '请选择对应的 JPEG、PNG、MP4 或 MOV 素材。');
+function detectedImageMime(bytes: Uint8Array) {
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if ([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value)) return 'image/png';
+    throw new HttpError(422, '请选择 JPEG 或 PNG 素材。');
 }
 
 export async function uploadStoryMedia(context: RouteContext) {
@@ -138,11 +135,17 @@ export async function uploadStoryMedia(context: RouteContext) {
     }
     if (size < 12) throw new HttpError(422, '素材文件不完整。');
     const bytes = await new Blob(parts).arrayBuffer();
-    const mime = detectedMime(kind, new Uint8Array(bytes));
+    const image = imageKinds.has(kind);
+    if (!image) checkCharacterVideo(bytes, kind === 'scene_idle');
+    const mime = image ? detectedImageMime(new Uint8Array(bytes)) : 'video/mp4';
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     const id = [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, '0')).join('');
-    await context.env.BUCKET.put(assetKey(kind, id), bytes, { httpMetadata: { contentType: mime }, customMetadata: { name } });
-    return json({ id, kind, name } satisfies StoryMediaAsset, { status: 201 });
+    const object = await context.env.BUCKET.put(assetKey(kind, id), bytes, {
+        onlyIf: new Headers({ 'If-None-Match': '*' }),
+        httpMetadata: { contentType: mime },
+        customMetadata: { name },
+    });
+    return json({ id, kind, name } satisfies StoryMediaAsset, { status: object ? 201 : 200 });
 }
 
 export async function readStoryMedia(bucket: R2Bucket, request: Request, kindValue: unknown, idValue: unknown) {

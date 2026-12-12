@@ -134,6 +134,50 @@ it('holds cover and preset in the published snapshot without exposing draft conf
     expect(JSON.parse(persisted!.content_json).preset).toEqual({ name: '短回复', max_tokens: 400, temperature: 0.2 });
 });
 
+function fixtureVideo(marker: number, codec = 'avc1') {
+    const box = (type: string, ...children: Uint8Array[]) => {
+        const length = 8 + children.reduce((size, part) => size + part.length, 0);
+        const bytes = new Uint8Array(length);
+        new DataView(bytes.buffer).setUint32(0, length);
+        bytes.set(new TextEncoder().encode(type), 4);
+        let offset = 8;
+        for (const part of children) {
+            bytes.set(part, offset);
+            offset += part.length;
+        }
+        return bytes;
+    };
+    const file = box('ftyp', new TextEncoder().encode('isom'), new Uint8Array(4));
+    const hdlr = box('hdlr', new Uint8Array(8), new TextEncoder().encode('vide'));
+    const config = box('avcC', new Uint8Array([1, 100, 0, 31, 255, 225, 0]));
+    const stsd = box('stsd', new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), box(codec, new Uint8Array(78), config));
+    return new Uint8Array([...file, ...box('moov', box('trak', box('mdia', hdlr, box('minf', box('stbl', stsd))))),
+        ...box('mdat', new Uint8Array([marker]))]);
+}
+
+it('accepts compatible video uploads without overwriting stored object metadata', async () => {
+    const upload = (name: string, bytes: Uint8Array<ArrayBuffer>, bindings: Env = actor) => worker.fetch(
+        new Request(root + '/api/aita-content/media/vlog', {
+            method: 'POST', body: bytes, headers: { 'x-aita-media-name': name },
+        }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext(),
+    );
+    const clip = fixtureVideo(33);
+    expect((await upload('clip.mp4', clip, { ...env, AITA_CONTENT_PUBLISHERS: '', AITA_CONTENT_EDITORS: '' })).status).toBe(403);
+    expect((await upload('vp9.mp4', new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, ...new Uint8Array(20)]))).status).toBe(422);
+    expect((await upload('hevc.mp4', fixtureVideo(33, 'hvc1'))).status).toBe(422);
+    expect((await upload('truncated.mp4', clip.slice(0, -1))).status).toBe(422);
+
+    const original = await upload('vlog.mp4', clip);
+    expect(original.status).toBe(201);
+    const { id } = await original.json<{ id: string }>();
+    const duplicate = await upload('renamed.mp4', clip);
+    expect(duplicate.status).toBe(200);
+    expect(await duplicate.json()).toMatchObject({ id });
+    const object = await env.BUCKET.head('aita-character-media/vlog/' + id);
+    expect(object?.httpMetadata?.contentType).toBe('video/mp4');
+    expect(object?.customMetadata?.name).toBe('vlog.mp4');
+});
+
 it('publishes distinct opening and idle bindings, and retains them in the pinned story', async () => {
     const call = (path: string, init?: RequestInit) => worker.fetch(
         new Request(root + path, init) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext(),
@@ -142,7 +186,7 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
     const names = ['御书房', '汴州灾民营'];
     const assets: { id: string; kind: string; name: string }[] = [];
     for (const [index, kind] of ['opening_video', 'opening_video', 'scene_idle', 'scene_idle'].entries()) {
-        const bytes = new Uint8Array([0, 0, 0, 13, 102, 116, 121, 112, 105, 115, 111, 109, index]);
+        const bytes = fixtureVideo(index);
         const reply = await call('/api/aita-content/media/' + kind, {
             method: 'POST', body: bytes, headers: { 'x-aita-media-name': 'isolated-' + index + '.mp4' },
         });
@@ -158,9 +202,10 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
         alternate_greetings: [openingAt(names[1]!)], extensions: { aita_media: media } } };
     const { assets: library } = await (await call('/api/aita-content/media/scene_idle')).json<{ assets: unknown[] }>();
     expect(library).toEqual(expect.arrayContaining(assets.slice(2)));
-    const slice = await call('/api/aita-content/media/scene_idle/' + assets[3]!.id, { headers: { Range: 'bytes=12-' } });
+    const slice = await call('/api/aita-content/media/scene_idle/' + assets[3]!.id, { headers: { Range: 'bytes=-1' } });
     expect(slice.status).toBe(206);
-    expect(slice.headers.get('Content-Range')).toBe('bytes 12-12/13');
+    const length = fixtureVideo(3).byteLength;
+    expect(slice.headers.get('Content-Range')).toBe(`bytes ${length - 1}-${length - 1}/${length}`);
     expect([...new Uint8Array(await slice.arrayBuffer())]).toEqual([3]);
     expect((await send('/opening-media/draft', { ...draft, card }, 'PUT')).status).toBe(200);
     const publish = await send('/opening-media/publish', { revision: 1, active_release: null });

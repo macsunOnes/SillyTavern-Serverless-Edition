@@ -3072,9 +3072,11 @@ function updateCharTotalTokens(char) {
 }
 
 const characterMediaKinds = {
-    vlog: ['Vlog', 'video/mp4,video/quicktime'], avatar: ['头像', 'image/jpeg,image/png'], card: ['卡牌', 'image/jpeg,image/png'],
-    scene_idle: ['场景待机', 'video/mp4,video/quicktime'], opening_video: ['开场视频', 'video/mp4,video/quicktime'],
+    vlog: ['Vlog', 'video/mp4,.mp4'], avatar: ['头像', 'image/jpeg,image/png'], card: ['卡牌', 'image/jpeg,image/png'],
+    scene_idle: ['场景待机', 'video/mp4,.mp4'], opening_video: ['开场视频', 'video/mp4,.mp4'],
 };
+
+const characterVideoUploadHelp = 'MP4 · H.264 · 有声使用 AAC-LC · 快速开始 · 最大 24 MiB';
 
 function ensureCharacterMedia(char) {
     const extensions = char.data.extensions ??= {};
@@ -3105,6 +3107,7 @@ function renderCharacterMedia(body, char) {
               <input type="file" id="character-media-file" hidden />
               <span id="character-media-status" class="text-xs text-slate-500" role="status"></span>
             </div>
+            <p id="character-media-format" class="text-xs text-slate-500"></p>
             <div id="character-media-library" class="space-y-2" hidden></div>
             ${assets.length ? `<div class="divide-y divide-slate-200 dark:divide-slate-800">${assets.map((asset, index) => `
               <div class="py-2 flex flex-wrap items-center gap-3 text-xs">
@@ -3130,15 +3133,31 @@ function renderCharacterMedia(body, char) {
     const file = body.querySelector('#character-media-file');
     const choose = body.querySelector('#character-media-choose');
     const status = body.querySelector('#character-media-status');
+    const format = body.querySelector('#character-media-format');
     const library = body.querySelector('#character-media-library');
     const chooseExisting = body.querySelector('#character-media-existing');
     async function attachAsset(asset) {
         const target = ensureCharacterMedia(char);
-        if (target.assets.some(item => item.kind === asset.kind && item.id === asset.id)) return;
+        if (target.assets.some(item => item.kind === asset.kind && item.id === asset.id)) {
+            status.textContent = '此素材已添加。';
+            return;
+        }
         if (target.assets.length >= 64) throw new Error('每个角色最多登记 64 份素材。');
         target.assets.push(asset);
-        await flushCharacterSave(char);
-        if (body.isConnected && getSelectedCharacter()?._id === char._id && state.charTab === 'media') renderCharacterMedia(body, char);
+        try {
+            await flushCharacterSave(char);
+        } catch (error) {
+            target.assets = target.assets.filter(item => item !== asset);
+            throw error;
+        }
+        if (body.isConnected && getSelectedCharacter()?._id === char._id && state.charTab === 'media') {
+            const selectedKind = kind.value;
+            renderCharacterMedia(body, char);
+            const nextKind = body.querySelector('#character-media-kind');
+            nextKind.value = selectedKind;
+            nextKind.onchange();
+            body.querySelector('#character-media-status').textContent = '素材已入库，角色草稿已保存。';
+        }
     }
     async function loadLibrary(selectedKind, cursor = '') {
         chooseExisting.disabled = true;
@@ -3161,9 +3180,7 @@ function renderCharacterMedia(body, char) {
                     add.disabled = true;
                     try {
                         const asset = available.assets.find(item => item.id === picker.value);
-                        if (asset && assets.some(item => item.id === asset.id && item.kind === asset.kind)) {
-                            status.textContent = '此素材已添加。';
-                        } else if (asset) await attachAsset(asset);
+                        if (asset) await attachAsset(asset);
                     } catch (error) { status.textContent = error.message; }
                     finally { add.disabled = false; }
                 };
@@ -3181,7 +3198,14 @@ function renderCharacterMedia(body, char) {
         finally { chooseExisting.disabled = false; }
     }
     chooseExisting.onclick = () => void loadLibrary(kind.value);
-    kind.onchange = () => { library.hidden = true; };
+    kind.onchange = () => {
+        library.hidden = true;
+        const image = characterMediaKinds[kind.value][1].startsWith('image/');
+        format.textContent = image ? 'JPEG 或 PNG · 最大 5 MiB'
+            : kind.value === 'scene_idle' ? 'MP4 · H.264 · 无音轨 · 快速开始 · 最大 24 MiB'
+                : characterVideoUploadHelp;
+    };
+    kind.onchange();
     body.querySelector('#media-change-cover').onclick = () => document.getElementById('avatar-upload-input').click();
     choose.onclick = () => {
         file.accept = characterMediaKinds[kind.value][1];
@@ -3198,7 +3222,6 @@ function renderCharacterMedia(body, char) {
             if ((char.data.extensions?.aita_media?.assets?.length ?? 0) >= 64) throw new Error('每个角色最多登记 64 份素材。');
             const asset = await ApiService.uploadCharacterMedia(kind.value, selection);
             await attachAsset(asset);
-            status.textContent = '素材已添加。';
         } catch (error) {
             status.textContent = error.message;
             showToast(error.message, 'error');
