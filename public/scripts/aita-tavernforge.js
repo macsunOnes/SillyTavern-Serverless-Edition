@@ -909,14 +909,14 @@ async function sendChatMessage(char, text) {
         replyContent = branch.publishedSession
             ? await ApiService.generatePublishedReply(branch.publishedSession, userNode.content, state.userName, voiceReply, updatePublished)
             : await ApiService.generateReply({
-            char,
-            branch,
-            openingId: branch.openingId ?? 0,
-            voice: voiceReply,
-            onUpdate: updatePublished,
-            triggeredLore: ApiService.isOfficial ? simulateLorebookTriggers(getCombinedLorebookForChar(char),
-                branch.nodes.slice(-4).map(node => node.content).join('\n')).activated : [],
-        });
+                char,
+                branch,
+                openingId: branch.openingId ?? 0,
+                voice: voiceReply,
+                onUpdate: updatePublished,
+                triggeredLore: ApiService.isOfficial ? simulateLorebookTriggers(getCombinedLorebookForChar(char),
+                    branch.nodes.slice(-4).map(node => node.content).join('\n')).activated : [],
+            });
     } catch (err) {
         activeReplies.delete(branch.id);
         branch.nodes.pop();
@@ -957,13 +957,11 @@ async function sendChatMessage(char, text) {
         playtestAudio.set(charNode.id, replyContent.voiceSegments.map(segment => ({
             blocks: segment.blocks, url: segment.audio ? URL.createObjectURL(segment.audio) : null,
         })));
-    }
-    else if (voiceReply) charNode.audioUnavailable = true;
+    } else if (voiceReply) charNode.audioUnavailable = true;
     branch.nodes.push(charNode);
     if (tree.activeBranchId === branch.id) tree.activeNodeId = charNode.id;
     if (!ApiService.isOfficial && !branch.publishedSession) {
-        try { await ApiService.saveDraftStory(char, branch); }
-        catch (error) { showToast('草稿故事未保存：' + error.message, 'error'); }
+        try { await ApiService.saveDraftStory(char, branch); } catch (error) { showToast('草稿故事未保存：' + error.message, 'error'); }
     }
     activeReplies.delete(branch.id);
     saveState();
@@ -1419,9 +1417,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         if (selected) item.setAttribute('aria-current', 'true');
         item.onclick = async () => {
             item.disabled = true;
-            try { await run(); }
-            catch (error) { feedback.textContent = error.message; }
-            finally { item.disabled = false; }
+            try { await run(); } catch (error) { feedback.textContent = error.message; } finally { item.disabled = false; }
         };
         list.append(item);
     }
@@ -1478,9 +1474,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
 
     if (createDraft) createDraft.onclick = async () => {
         createDraft.disabled = true;
-        try { await newDraftStory(); }
-        catch (error) { feedback.textContent = error.message; }
-        finally { createDraft.disabled = false; }
+        try { await newDraftStory(); } catch (error) { feedback.textContent = error.message; } finally { createDraft.disabled = false; }
     };
     create.onclick = async () => {
         create.disabled = true;
@@ -1566,12 +1560,14 @@ function nodeVideoPath(char, branch, id) {
     return video ? ApiService.characterMediaPath('node_video', video.asset) : '';
 }
 
-function playtestNodeUnlocks(node) {
+function playtestNodeUnlocks(node, char) {
     return (node.storyTurn?.node_unlocks ?? []).map(unlock => {
         const label = escapeHtml('已解锁 · ' + unlock.name);
-        return unlock.video
+        const achievement = char.data.extensions?.aita_media?.achievements?.find(item => item.id === unlock.achievement_id);
+        const badge = achievement ? `<p class="story-preview-narration">成就条件达成 · ${escapeHtml(achievement.name)}</p>` : '';
+        return (unlock.video
             ? `<button type="button" class="story-preview-narration underline" data-node-video="${escapeHtml(unlock.id)}">${label} · 播放视频</button>`
-            : `<p class="story-preview-narration">${label}</p>`;
+            : `<p class="story-preview-narration">${label}</p>`) + badge;
     }).join('');
 }
 
@@ -1725,7 +1721,7 @@ function renderRightSidebar() {
         if (appPreview) {
             if (isUser) return `<div class="story-preview-user">${escapeHtml(node.content)}</div>`;
             const segments = playtestAudio.get(node.id);
-            const unlocks = playtestNodeUnlocks(node);
+            const unlocks = playtestNodeUnlocks(node, char);
             if (segments) return `<div data-voice-node="${node.id}">${renderVoiceSegments(segments, avatarHtml, char.data.name)}</div>${unlocks}`;
             if (node.storyTurn) {
                 const text = storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name) +
@@ -1950,8 +1946,7 @@ function renderRightSidebar() {
         btn.addEventListener('click', async (e) => {
             e.stopPropagation();
             btn.disabled = true;
-            try { await forkBranchFromNode(char, tree.activeBranchId, btn.getAttribute('data-fork-node')); }
-            finally { btn.disabled = false; }
+            try { await forkBranchFromNode(char, tree.activeBranchId, btn.getAttribute('data-fork-node')); } finally { btn.disabled = false; }
         });
     });
 
@@ -2087,8 +2082,7 @@ async function flushCharacterSave(char) {
         setCharacterSaveStatus(char, '草稿已保存');
     })();
     characterSaves.set(char._id, operation);
-    try { await operation; }
-    finally { characterSaves.delete(char._id); }
+    try { await operation; } finally { characterSaves.delete(char._id); }
 }
 
 function bindHeaderName(heading, char) {
@@ -2139,7 +2133,7 @@ async function runStudioAction(publish) {
     const mode = state.mode;
     const status = document.getElementById('studio-status');
     document.activeElement?.blur();
-    const invalid = document.querySelector("#char-settings :invalid");
+    const invalid = document.querySelector('#char-settings :invalid');
     if (invalid) { invalid.reportValidity(); return; }
     if (publish && (mode !== 'characters' || !char || !ApiService.canPublish)) return;
     if (publish && !window.confirm('发布当前草稿到 App 角色目录？')) return;
@@ -2330,7 +2324,7 @@ function renderSidebar() {
               ${backlinks.length > 0 ? `
                 <div class="mt-2 flex items-center gap-1 flex-wrap">
                   <span class="text-[10px] text-slate-400">关联:</span>
-                  ${backlinks.map(({char, embedded}) => `<span class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-medium">${escapeHtml(char.data.name)}${embedded ? '（内嵌）' : ''}</span>`).join('')}
+                  ${backlinks.map(({ char, embedded }) => `<span class="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px] font-medium">${escapeHtml(char.data.name)}${embedded ? '（内嵌）' : ''}</span>`).join('')}
                 </div>
               ` : ''}
             </div>
@@ -3132,7 +3126,10 @@ function updateCharTotalTokens(char) {
 const characterMediaKinds = {
     vlog: ['Vlog', 'video/webm,.webm'], avatar: ['头像', 'image/jpeg,image/png'], card: ['卡牌', 'image/jpeg,image/png'],
     scene_idle: ['场景待机', 'video/webm,.webm'], opening_video: ['开场视频', 'video/webm,.webm'], node_video: ['节点视频', 'video/webm,.webm'],
+    achievement_badge: ['成就展示图', 'image/jpeg,image/png'], reward_card: ['专属收藏卡', 'image/jpeg,image/png'],
+    reward_video: ['专属视频', 'video/webm,.webm'], reward_voice: ['专属语音', 'audio/mpeg,.mp3'],
 };
+const storyRewardKinds = new Set(['reward_video', 'reward_voice', 'reward_card']);
 
 const characterVideoUploadHelp = 'WebM · VP8 · 有声使用 Opus · 最大 24 MiB';
 
@@ -3144,6 +3141,7 @@ function ensureCharacterMedia(char) {
 function renderStoryNodeEditor(body, char) {
     const media = char.data.extensions?.aita_media;
     const nodes = media?.nodes ?? [];
+    const achievements = media?.achievements ?? [];
     const videos = (media?.assets ?? []).filter(asset => asset.kind === 'node_video');
     const greetings = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])];
     const panel = document.createElement('section');
@@ -3158,15 +3156,16 @@ function renderStoryNodeEditor(body, char) {
         ${nodes.map((node, index) => `<div class="flex items-center gap-3 border-t border-slate-200 dark:border-slate-700 pt-2">
             <button type="button" data-edit-story-node="${index}" class="text-indigo-600 dark:text-indigo-400">${escapeHtml(node.name)}</button>
             <span class="text-slate-500">${node.trigger.type === 'enter_scene'
-                ? escapeHtml('进入 ' + node.trigger.scene) : '好感达到 ' + node.trigger.threshold}</span>
+        ? escapeHtml('进入 ' + node.trigger.scene) : '好感达到 ' + node.trigger.threshold}</span>
+            ${node.achievement_id ? `<span class="text-slate-500">${escapeHtml(achievements.find(item => item.id === node.achievement_id)?.name ?? '')}</span>` : ''}
         </div>`).join('')}
         <form hidden class="space-y-3">
             <div class="flex flex-wrap items-center gap-3">
                 <label>节点名称 <input name="node_name" class="${control}" required maxlength="80"></label>
                 <label>适用开场 <select name="opening" class="${control}"><option value="">全部开场</option>
                     ${greetings.map((text, index) => `<option value="${index}">${escapeHtml(
-                        (index ? '备用开场 ' + index : '默认开场') + (openingSceneName(text) ? ' · ' + openingSceneName(text) : '')
-                    )}</option>`).join('')}
+        (index ? '备用开场 ' + index : '默认开场') + (openingSceneName(text) ? ' · ' + openingSceneName(text) : ''),
+    )}</option>`).join('')}
                 </select></label>
                 <label>触发条件 <select name="trigger" class="${control}">
                     <option value="enter_scene">首次进入场景</option>
@@ -3180,6 +3179,9 @@ function renderStoryNodeEditor(body, char) {
                     ${videos.map(asset => `<option value="${escapeHtml(asset.id)}">${escapeHtml(asset.name)}</option>`).join('')}
                 </select></label>
                 <label><input type="checkbox" name="autoplay"> 达成时自动播放</label>
+                <label>关联成就 <select name="achievement" class="${control}"><option value="">无</option>
+                    ${achievements.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('')}
+                </select></label>
                 <button type="submit" class="text-indigo-600 dark:text-indigo-400">保存节点</button>
                 <button type="button" data-delete-story-node class="text-rose-500">删除节点</button>
                 <button type="button" data-cancel-story-node>取消</button>
@@ -3210,6 +3212,7 @@ function renderStoryNodeEditor(body, char) {
         fields.scene.value = node?.trigger.scene ?? '';
         fields.threshold.value = node?.trigger.threshold ?? '';
         fields.video.value = node?.video?.asset ?? '';
+        fields.achievement.value = node?.achievement_id ?? '';
         fields.autoplay.checked = node?.video?.autoplay ?? false;
         remove.hidden = !node;
         updateFields();
@@ -3244,12 +3247,130 @@ function renderStoryNodeEditor(body, char) {
         const node = {
             id: editing?.id ?? crypto.randomUUID(), name: fields.node_name.value.trim(),
             ...(fields.opening.value && { opening_id: fields.opening.value }),
+            ...(fields.achievement.value && { achievement_id: fields.achievement.value }),
             trigger: fields.trigger.value === 'enter_scene'
                 ? { type: 'enter_scene', scene: fields.scene.value.trim() }
                 : { type: 'affinity_crosses', threshold: fields.threshold.valueAsNumber },
             ...(fields.video.value && { video: { asset: fields.video.value, autoplay: fields.autoplay.checked } }),
         };
         void save(editing ? nodes.map(item => item === editing ? node : item) : [...nodes, node]);
+    };
+}
+
+function renderAchievementEditor(body, char) {
+    const media = char.data.extensions?.aita_media;
+    const achievements = media?.achievements ?? [];
+    const rewardAssets = (media?.assets ?? []).filter(asset => storyRewardKinds.has(asset.kind));
+    const badges = (media?.assets ?? []).filter(asset => asset.kind === 'achievement_badge');
+    const panel = document.createElement('section');
+    panel.className = 'rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 text-xs';
+    const control = 'rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs';
+    panel.innerHTML = `
+        <div class="flex flex-wrap items-center gap-3">
+            <h3 class="font-semibold text-slate-700 dark:text-slate-200">成就与奖励</h3>
+            <button type="button" data-new-achievement class="text-indigo-600 dark:text-indigo-400" ${achievements.length >= 32 ? 'disabled' : ''}>新增成就</button>
+        </div>
+        <p class="text-slate-500">保存成就后，在剧情节点中关联。玩家首次达成时获得成就，领取后可打开专属奖励。</p>
+        ${achievements.map((item, index) => {
+        const matching = (media.nodes ?? []).filter(node => node.achievement_id === item.id).map(node => node.name);
+        return `<div class="flex items-center gap-3 border-t border-slate-200 dark:border-slate-700 pt-2">
+                <button type="button" data-edit-achievement="${index}" class="text-indigo-600 dark:text-indigo-400">${escapeHtml(item.name)}</button>
+                <span class="text-slate-500">${escapeHtml(matching.join('、') || '尚未关联节点')}</span>
+                <span class="text-slate-500">${item.rewards.length} 件奖励</span>
+            </div>`;
+    }).join('')}
+        <form hidden class="space-y-3">
+            <div class="flex flex-wrap items-center gap-3">
+                <label>成就名称 <input name="achievement_name" class="${control}" maxlength="80" required></label>
+                <label>展示图 <select name="badge" class="${control}"><option value="">无</option>
+                    ${badges.map(asset => `<option value="${escapeHtml(asset.id)}">${escapeHtml(asset.name)}</option>`).join('')}
+                </select></label>
+            </div>
+            <label class="block">成就说明 <textarea name="description" maxlength="400" rows="2" class="${control} w-full"></textarea></label>
+            <fieldset class="max-h-60 overflow-y-auto space-y-2">
+                <legend>专属奖励</legend>
+                ${rewardAssets.map((asset, index) => `<div class="flex flex-wrap items-center gap-3" data-achievement-reward="${index}">
+                    <label><input type="checkbox"> ${escapeHtml(characterMediaKinds[asset.kind][0] + ' · ' + asset.name)}</label>
+                    <label>奖励名称 <input type="text" class="${control}" maxlength="80" disabled></label>
+                </div>`).join('') || '<p class="text-slate-500">可在素材库添加专属视频、语音或收藏卡。</p>'}
+            </fieldset>
+            <div class="flex items-center gap-3">
+                <button type="submit" class="text-indigo-600 dark:text-indigo-400">保存成就</button>
+                <button type="button" data-delete-achievement class="text-rose-500">删除成就</button>
+                <button type="button" data-cancel-achievement>取消</button>
+            </div>
+            <p role="status" class="text-slate-500"></p>
+        </form>`;
+    body.firstElementChild.append(panel);
+    const form = panel.querySelector('form');
+    const remove = form.querySelector('[data-delete-achievement]');
+    const status = form.querySelector('[role="status"]');
+    let editing = null;
+    const rows = [...form.querySelectorAll('[data-achievement-reward]')].map((row, index) => {
+        const [checkbox, name] = row.querySelectorAll('input');
+        checkbox.onchange = () => {
+            name.required = checkbox.checked;
+            name.disabled = !checkbox.checked;
+        };
+        return { checkbox, name, asset: rewardAssets[index] };
+    });
+    function edit(item) {
+        editing = item;
+        form.hidden = false;
+        status.textContent = '';
+        form.elements.achievement_name.value = item?.name ?? '';
+        form.elements.description.value = item?.description ?? '';
+        form.elements.badge.value = item?.badge ?? '';
+        for (const { checkbox, name, asset } of rows) {
+            const saved = item?.rewards.find(reward => reward.kind === asset.kind && reward.asset === asset.id);
+            checkbox.checked = Boolean(saved);
+            name.value = saved?.name ?? asset.name.slice(0, 80);
+            checkbox.onchange();
+        }
+        remove.hidden = !item;
+        form.elements.achievement_name.focus();
+    }
+    async function save(next) {
+        const target = ensureCharacterMedia(char);
+        const original = target.achievements;
+        const buttons = panel.querySelectorAll('button:not([disabled])');
+        buttons.forEach(button => { button.disabled = true; });
+        target.achievements = next;
+        try {
+            await flushCharacterSave(char);
+            saveState();
+            if (panel.isConnected) renderCharacterMedia(body, char);
+        } catch (error) {
+            target.achievements = original;
+            status.textContent = error.message;
+        } finally {
+            buttons.forEach(button => { button.disabled = false; });
+        }
+    }
+    panel.querySelector('[data-new-achievement]').onclick = () => edit(null);
+    panel.querySelectorAll('[data-edit-achievement]').forEach(button => {
+        button.onclick = () => edit(achievements[Number(button.dataset.editAchievement)]);
+    });
+    form.querySelector('[data-cancel-achievement]').onclick = () => { form.hidden = true; };
+    remove.onclick = () => {
+        if (media?.nodes?.some(node => node.achievement_id === editing?.id)) {
+            status.textContent = '请先解除剧情节点与该成就的关联。';
+            return;
+        }
+        void save(achievements.filter(item => item !== editing));
+    };
+    form.onsubmit = event => {
+        event.preventDefault();
+        const rewards = rows.filter(row => row.checkbox.checked)
+            .map(({ asset, name }) => ({ kind: asset.kind, asset: asset.id, name: name.value.trim() }));
+        if (rewards.length > 8) {
+            status.textContent = '每项成就最多绑定 8 件奖励。';
+            return;
+        }
+        const badge = form.elements.badge.value;
+        const item = { id: editing?.id ?? crypto.randomUUID(), name: form.elements.achievement_name.value.trim(),
+            description: form.elements.description.value.trim(), ...(badge && { badge }), rewards };
+        void save(editing ? achievements.map(value => value === editing ? item : value) : [...achievements, item]);
     };
 }
 
@@ -3300,6 +3421,7 @@ function renderCharacterMedia(body, char) {
           </section>` : ''}
         </div>`;
     renderStoryNodeEditor(body, char);
+    renderAchievementEditor(body, char);
     const kind = body.querySelector('#character-media-kind');
     const file = body.querySelector('#character-media-file');
     const choose = body.querySelector('#character-media-choose');
@@ -3352,8 +3474,7 @@ function renderCharacterMedia(body, char) {
                     try {
                         const asset = available.assets.find(item => item.id === picker.value);
                         if (asset) await attachAsset(asset);
-                    } catch (error) { status.textContent = error.message; }
-                    finally { add.disabled = false; }
+                    } catch (error) { status.textContent = error.message; } finally { add.disabled = false; }
                 };
                 library.append(picker, ' ', add);
             } else library.textContent = '此类型暂无已有素材。';
@@ -3365,16 +3486,16 @@ function renderCharacterMedia(body, char) {
                 next.onclick = () => void loadLibrary(selectedKind, available.cursor);
                 library.append(' ', next);
             }
-        } catch (error) { library.textContent = error.message; }
-        finally { chooseExisting.disabled = false; }
+        } catch (error) { library.textContent = error.message; } finally { chooseExisting.disabled = false; }
     }
     chooseExisting.onclick = () => void loadLibrary(kind.value);
     kind.onchange = () => {
         library.hidden = true;
         const image = characterMediaKinds[kind.value][1].startsWith('image/');
         format.textContent = image ? 'JPEG 或 PNG · 最大 5 MiB'
-            : kind.value === 'scene_idle' ? 'WebM · VP8 · 无音轨 · 最大 24 MiB'
-                : characterVideoUploadHelp;
+            : kind.value === 'reward_voice' ? 'MP3 · 最大 8 MiB'
+                : kind.value === 'scene_idle' ? 'WebM · VP8 · 无音轨 · 最大 24 MiB'
+                    : characterVideoUploadHelp;
     };
     kind.onchange();
     body.querySelector('#media-change-cover').onclick = () => document.getElementById('avatar-upload-input').click();
@@ -3444,6 +3565,11 @@ function renderCharacterMedia(body, char) {
             }
             if (asset.kind === 'node_video' && media.nodes?.some(node => node.video?.asset === asset.id)) {
                 status.textContent = '请先取消剧情节点的视频绑定。';
+                return;
+            }
+            if (media.achievements?.some(item => (asset.kind === 'achievement_badge' && item.badge === asset.id)
+                || item.rewards.some(reward => reward.kind === asset.kind && reward.asset === asset.id))) {
+                status.textContent = '请先解除成就对该素材的引用。';
                 return;
             }
             media.assets.splice(index, 1);
