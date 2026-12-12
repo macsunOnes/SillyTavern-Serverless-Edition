@@ -2352,21 +2352,33 @@ function wireCharHeaderEvents(char) {
         renderAll();
         showToast('已复制角色卡', 'success');
     });
-    document.getElementById('btn-char-delete').hidden = Boolean(char._aita?.revision);
     document.getElementById('btn-char-delete').addEventListener('click', () => {
-        if (char._aita?.revision) return;
+        if (studioActionRunning) return;
         openModal({
             title: '删除角色卡',
-            bodyHtml: `确定要删除角色卡 <strong class="text-slate-900 dark:text-white">${escapeHtml(char.data.name)}</strong> 吗？此操作无法撤销。`,
+            bodyHtml: `确定要删除角色卡 <strong class="text-slate-900 dark:text-white">${escapeHtml(char.data.name)}</strong> 吗？${char._aita?.active_release ? '角色将从发布目录下架，已有故事仍可继续。' : ''}此操作无法撤销。`,
             confirmText: '确认删除',
             confirmClass: 'bg-rose-600 hover:bg-rose-500 text-white',
             onConfirm: async () => {
-                try { await ApiService.deleteCharacter?.(char); } catch (error) { showToast(error.message, 'error'); return; }
-                state.characters = state.characters.filter(c => c._id !== char._id);
-                state.selectedCharId = state.characters[0]?._id || null;
-
-                renderAll();
-                showToast('角色卡已删除');
+                if (studioActionRunning) return;
+                studioActionRunning = true;
+                clearTimeout(characterSaveTimers.get(char._id));
+                characterSaveTimers.delete(char._id);
+                try {
+                    await characterSaves.get(char._id);
+                    await ApiService.deleteCharacter?.(char);
+                    clearTimeout(characterSaveTimers.get(char._id));
+                    characterSaveTimers.delete(char._id);
+                    savedRecords.delete(char._id);
+                    state.characters = state.characters.filter(c => c._id !== char._id);
+                    if (state.selectedCharId === char._id) state.selectedCharId = state.characters[0]?._id || null;
+                    showToast('角色卡已删除');
+                } catch (error) {
+                    showToast(error.message, 'error');
+                } finally {
+                    studioActionRunning = false;
+                    renderAll();
+                }
             },
         });
     });
@@ -3674,6 +3686,7 @@ function wireLoreHeaderEvents(lore) {
     document.getElementById('btn-lore-duplicate').addEventListener('click', () => {
         const copy = JSON.parse(JSON.stringify(lore));
         copy._id = uidGen('lore');
+        delete copy._stFileId;
         copy.name = (copy.name || '世界书') + ' (副本)';
         state.lorebooks.unshift(copy);
         state.selectedLoreId = copy._id;
@@ -3682,6 +3695,10 @@ function wireLoreHeaderEvents(lore) {
         showToast('已复制世界书', 'success');
     });
     document.getElementById('btn-lore-delete').addEventListener('click', () => {
+        if (state.characters.some(char => char._linkedLoreIds?.includes(lore._id))) {
+            showToast('请先解除角色与这本世界书的关联。', 'error');
+            return;
+        }
         openModal({
             title: '删除世界书',
             bodyHtml: `确定要删除世界书 <strong class="text-slate-900 dark:text-white">${escapeHtml(lore.name)}</strong> 吗？`,

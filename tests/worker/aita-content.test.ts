@@ -37,6 +37,32 @@ it('keeps invalid openings out of the directory and reports both missing fields'
     expect(await storyCatalog(env)).toEqual([]);
 });
 
+it('allows deleting a test world book only after draft and active release links are removed', async () => {
+    const name = 'test-linked-book';
+    const bindings = { ...actor, AITA_CONTENT: env.DB };
+    function world(action: string, payload: object) {
+        return worker.fetch(new Request(root + '/api/worldinfo/' + action, {
+            method: 'POST', body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' },
+        }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext());
+    }
+    expect((await world('edit', { name, data: { entries: {} } })).status).toBe(200);
+    const path = '/test-book-link';
+    const card = { ...draft.card, data: { ...draft.card.data, extensions: { world: name } } };
+    expect((await send(path + '/draft', { ...draft, card }, 'PUT')).status).toBe(200);
+    expect((await world('delete', { name })).status).toBe(409);
+    const published = await send(path + '/publish', { revision: 1, active_release: null });
+    expect(published.status).toBe(200);
+    const { release_id } = await published.json<{ release_id: string }>();
+    expect((await send(path + '/draft', { ...draft, revision: 1 }, 'PUT')).status).toBe(200);
+    expect((await world('delete', { name })).status).toBe(409);
+    const unlinked = await send(path + '/publish', { revision: 2, active_release: release_id });
+    expect(unlinked.status).toBe(200);
+    const latest = await unlinked.json<{ release_id: string }>();
+    expect((await world('delete', { name })).status).toBe(200);
+    expect(await (await world('list', {})).json()).not.toEqual(expect.arrayContaining([expect.objectContaining({ file_id: name })]));
+    expect((await send(path + '/draft', { revision: 2, active_release: latest.release_id }, 'DELETE')).status).toBe(200);
+});
+
 it('stores the original file, previews lore, guards publication, and publishes and restores revisions', async () => {
     const uploaded = await worker.fetch(new Request(root + '/api/aita-content/source', {
         method: 'POST', body: JSON.stringify(draft.card),
