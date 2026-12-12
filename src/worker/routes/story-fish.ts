@@ -48,7 +48,7 @@ export async function transcribeStoryAudio(env: Env, audio: Uint8Array, signal: 
     return typeof result.text === 'string' ? cleanStoryTranscript(result.text) : '';
 }
 
-async function synthesize(env: Env, text: string, emit: VoiceEvent, signal: AbortSignal, voice?: string): Promise<void> {
+async function synthesize(env: Env, text: string, emit: VoiceEvent, signal: AbortSignal, voice?: string, capture?: (audio: Uint8Array<ArrayBuffer>) => void): Promise<void> {
     if (!env.FISH_AUDIO_API_KEY) throw new Error('Fish Audio is not configured');
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     const response = await fetch(FISH_TTS, {
@@ -77,6 +77,7 @@ async function synthesize(env: Env, text: string, emit: VoiceEvent, signal: Abor
                     if (event.event === 'audio' && event.audio?.length) {
                         size += event.audio.length;
                         if (size > maxAudio) return fail('audio_limit');
+                        capture?.(new Uint8Array(event.audio));
                         // Keep each event bounded for the native client's NDJSON reader.
                         for (let offset = 0; offset < event.audio.length; offset += 8192) {
                             const audio = event.audio.subarray(offset, offset + 8192);
@@ -105,10 +106,22 @@ async function synthesize(env: Env, text: string, emit: VoiceEvent, signal: Abor
     }
 }
 
+function speechText(group: StoryBlock[]): string {
+    const dialogue = group.filter(block => block.speaker);
+    return (dialogue.length ? dialogue : group)
+        .map(block => block.voice_cue ? `[${block.voice_cue}]${block.text}` : block.text)
+        .join('\n');
+}
+
 export class StorySpeech {
     private readonly cancelSignal = new AbortController();
     private readonly jobs: Promise<void>[] = [];
     private emitted = 0;
+
+    private readonly completed = new Map<number, {
+        text: string; chunks: Uint8Array<ArrayBuffer>[];
+    }>();
+    private finalGroups: StoryBlock[][] = [];
 
     constructor(private readonly env: Env, private readonly emit: VoiceEvent, private readonly voice?: string) {}
 
@@ -123,13 +136,11 @@ export class StorySpeech {
             else opening.push(block);
         }
         if (final && !groups.length && opening.length) groups.push(opening);
+        if (final) this.finalGroups = groups;
         while (this.emitted < groups.length - (final ? 0 : 1)) {
             const segment = this.emitted++;
             const group = groups[segment] ?? [];
-            const dialogue = group.filter(block => block.speaker);
-            const text = (dialogue.length ? dialogue : group)
-                .map(block => block.voice_cue ? `[${block.voice_cue}]${block.text}` : block.text)
-                .join('\n');
+            const text = speechText(group);
             const emit = (event: Record<string, unknown>) => {
                 if (!this.cancelSignal.signal.aborted) this.emit({ ...event, segment });
             };
@@ -139,7 +150,10 @@ export class StorySpeech {
             const job = previous.then(async () => {
                 if (this.cancelSignal.signal.aborted) return;
                 try {
-                    await synthesize(this.env, text, emit, this.cancelSignal.signal, this.voice);
+                    const chunks: Uint8Array<ArrayBuffer>[] = [];
+                    const capture = this.env.AITA_STORY_VOICE ? (chunk: Uint8Array<ArrayBuffer>) => chunks.push(chunk) : undefined;
+                    await synthesize(this.env, text, emit, this.cancelSignal.signal, this.voice, capture);
+                    if (!this.cancelSignal.signal.aborted && chunks.length) this.completed.set(segment, { text, chunks });
                     emit({ type: 'voice.end' });
                 } catch (error) {
                     emit({ type: 'voice.error', error: '语音生成失败，可查看原文。',
@@ -151,6 +165,17 @@ export class StorySpeech {
     }
 
     finish(): Promise<void[]> { return Promise.all(this.jobs); }
+    async archive(save: (index: number, group: StoryBlock[], chunks: Uint8Array<ArrayBuffer>[]) => Promise<void>) {
+        const results = await Promise.allSettled(Array.from(this.completed, async ([index, audio]) => {
+            const group = this.finalGroups[index];
+            if (group && audio.text === speechText(group)) {
+                await save(index, group.map(({ voice_cue: _cue, ...block }) => block), audio.chunks);
+            }
+        }));
+        const failures = results.filter(result => result.status === 'rejected').length;
+        if (failures) console.warn('Story voice archive writes failed', { failures });
+    }
+
     cancel(): void { this.cancelSignal.abort(); }
 }
 

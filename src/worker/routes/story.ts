@@ -7,6 +7,7 @@ import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseT
     type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
 import { openingCatalog, publicCharacter, resolveCharacter, storyCatalog, storyCover,
     type StoryCharacter, type StoryContent } from './story-characters';
+import { archiveStoryVoice, registerStoryVoiceArchive } from './story-voice-archive';
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
 import { storySampling, type StoryPreset } from './story-preset';
 
@@ -144,6 +145,10 @@ async function forkStory(context: RouteContext) {
             SELECT ?, sequence, choice, raw, CASE WHEN sequence = ? THEN ? ELSE turn_json END
             FROM liveavatar_story_transcript WHERE session_id = ? AND sequence <= ?`)
             .bind(id, sequence, JSON.stringify(snapshot), session, sequence),
+        ...(env.AITA_STORY_VOICE ? [env.DB.prepare(`INSERT INTO aita_story_voice
+            (session_id, sequence, segment, audio_id, blocks_json)
+            SELECT ?, sequence, segment, audio_id, blocks_json FROM aita_story_voice
+            WHERE session_id = ? AND sequence <= ?`).bind(id, session, sequence)] : []),
     ]);
     return json({ session: id, title, main_chat: session, fork_sequence: sequence }, { status: 201 });
 }
@@ -438,6 +443,10 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     speech?.feed(storyDisplayBlocks(parsed.blocks, card), true);
                     emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId });
                     await speech?.finish();
+                    if (sequence !== undefined) {
+                        await speech?.archive((segment, blocks, chunks) =>
+                            archiveStoryVoice(context.env, story.id, sequence, segment, blocks, chunks));
+                    }
                     return;
                 }
             };
@@ -801,6 +810,7 @@ async function storyRequest(context: RouteContext) {
 }
 
 export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/story') {
+    if (prefix === '/v1/story') registerStoryVoiceArchive(router, prefix);
     router.on('GET', prefix + '/portrait/:id/:release', async context => {
         const character = await resolveCharacter(context.env, context.params.id, context.params.release);
         return storyCover(context.env, character.cover);
