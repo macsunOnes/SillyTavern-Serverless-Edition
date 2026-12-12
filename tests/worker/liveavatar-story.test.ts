@@ -99,8 +99,9 @@ it('keeps existing QA stories on their pinned card while opening new stories wit
 });
 
 it('removes a test character from the catalog while its existing story stays playable', async () => {
+    const replyWithoutScene = reply.split('\n').slice(1).join('\n');
     const run = vi.fn(async () => new Response(
-        `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\ndata: [DONE]\n\n`,
+        `data: ${JSON.stringify({ choices: [{ delta: { content: replyWithoutScene } }] })}\n\ndata: [DONE]\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } },
     ));
     const bindings = { ...env, AITA_CONTENT_PUBLISHERS: 'test', AI: { run } as unknown as Ai };
@@ -136,9 +137,11 @@ it('removes a test character from the catalog while its existing story stays pla
     expect(await resumed.json()).toMatchObject({ session, character: { release_id } });
     const continuation = await send(story + 'say', { session, text: '赵乾现在是什么修为？' });
     expect(await continuation.text()).toContain('"type":"final"');
+    expect(run).toHaveBeenCalledTimes(2);
     expect(await (await send(story + 'resume', { session, sync: true })).json()).toMatchObject({
         latest_sequence: 1, history: [expect.objectContaining({ sequence: 0 }),
-            expect.objectContaining({ sequence: 1, choice: '赵乾现在是什么修为？' })],
+            expect.objectContaining({ sequence: 1, choice: '赵乾现在是什么修为？',
+                turn: expect.objectContaining({ scene: ['小院', '夜', '静'] }) })],
     });
 });
 
