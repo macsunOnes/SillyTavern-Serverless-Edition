@@ -8,6 +8,7 @@ export interface StoryNode {
     id: string;
     name: string;
     opening_id?: string;
+    achievement_id?: string;
     trigger: { type: 'enter_scene'; scene: string } | { type: 'affinity_crosses'; threshold: number };
     video?: { asset: string; autoplay: boolean };
 }
@@ -16,6 +17,7 @@ export interface StoryNodeUnlock {
     id: string;
     name: string;
     video?: { autoplay: boolean };
+    achievement_id?: string;
 }
 
 function nodeRecord(value: unknown): Record<string, unknown> {
@@ -23,17 +25,20 @@ function nodeRecord(value: unknown): Record<string, unknown> {
     return value as Record<string, unknown>;
 }
 
-export function parseStoryNodes(value: unknown, openingCount: number, assets: ReadonlySet<string>): StoryNode[] | undefined {
+export function parseStoryNodes(value: unknown, openingCount: number, assets: ReadonlySet<string>, achievements: ReadonlySet<string>): StoryNode[] | undefined {
     if (value === undefined) return undefined;
     if (!Array.isArray(value) || value.length > 32) throw new HttpError(422, '每个角色最多配置 32 个剧情节点。');
     const usedIds = new Set<string>();
     return value.map(raw => {
         const input = nodeRecord(raw);
-        const { id, opening_id } = input;
+        const { id, opening_id, achievement_id } = input;
         if (typeof id !== 'string' || !storyNodeId.test(id) || usedIds.has(id)) throw new HttpError(422, '剧情节点标识无效或重复。');
         usedIds.add(id);
         if (opening_id !== undefined && (typeof opening_id !== 'string' || !openingIdPattern.test(opening_id)
             || Number(opening_id) >= openingCount)) throw new HttpError(422, '剧情节点引用了不存在的开场。');
+        if (achievement_id !== undefined && (typeof achievement_id !== 'string' || !achievements.has(achievement_id))) {
+            throw new HttpError(422, '剧情节点引用了不存在的成就。');
+        }
         const name = safeName(input.name, '剧情节点名称', 80);
         const condition = nodeRecord(input.trigger);
         let trigger: StoryNode['trigger'];
@@ -53,7 +58,8 @@ export function parseStoryNodes(value: unknown, openingCount: number, assets: Re
             }
             video = { asset, autoplay };
         }
-        return { id, name, trigger, ...(opening_id !== undefined && { opening_id }), ...(video && { video }) };
+        return { id, name, trigger, ...(opening_id !== undefined && { opening_id }),
+            ...(achievement_id !== undefined && { achievement_id }), ...(video && { video }) };
     });
 }
 
@@ -73,6 +79,7 @@ export function storyNodeUnlocks(
             : Number.isInteger(affinity) && Number.isInteger(nextAffinity) && affinity! < trigger.threshold
                 && nextAffinity! >= trigger.threshold;
         if (!matches) return [];
-        return [{ id: node.id, name: node.name, ...(node.video && { video: { autoplay: node.video.autoplay } }) }];
+        return [{ id: node.id, name: node.name, ...(node.video && { video: { autoplay: node.video.autoplay } }),
+            ...(node.achievement_id && { achievement_id: node.achievement_id }) }];
     });
 }

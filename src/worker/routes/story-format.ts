@@ -117,6 +117,20 @@ export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock
     return blocks;
 }
 
+// Some complete model replies use a bare > where the first or last metadata line needs a closing tag.
+export function normalizeStoryReplyTags(raw: string): string {
+    return raw
+        .replace(/^(\s*<场景>)([^<>\r\n]+)>[ \t]*(?=\r?\n)/u, (line, opening: string, fields: string) =>
+            completeStoryTagFields(fields) ? opening + fields + '</场景>' : line)
+        .replace(/(^|\n)([ \t]*<状态>)([^<>\r\n]+)>[ \t]*(?=\s*$)/u, (line, boundary: string, opening: string, fields: string) =>
+            completeStoryTagFields(fields) ? boundary + opening + fields + '</状态>' : line);
+}
+
+function completeStoryTagFields(body: string): boolean {
+    const values = body.split(/[|｜]/u);
+    return values.length === 3 && values.every(value => Boolean(value.trim()));
+}
+
 export function fields(raw: string, tag: '场景' | '状态'): string[] {
     const inside = new RegExp(`<${tag}>\\s*([^<>\\n]+?)\\s*</${tag}>`, 'u').exec(raw)?.[1];
     const values = inside?.split(/[|｜]/u).map(value => value.trim());

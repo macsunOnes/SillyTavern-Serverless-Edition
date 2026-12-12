@@ -1,9 +1,10 @@
 import { HttpError, json, maxUploadBytes, safeName } from '../http';
 import type { RouteContext } from '../router';
 import { checkCharacterVideo } from './character-video-format';
+import { achievementRewardKinds, parseStoryAchievements, type StoryAchievement } from './story-achievement-definition';
 import { parseStoryNodes, type StoryNode } from './story-nodes';
 
-export const storyMediaKinds = ['vlog', 'avatar', 'card', 'scene_idle', 'opening_video', 'node_video'] as const;
+export const storyMediaKinds = ['vlog', 'avatar', 'card', 'scene_idle', 'opening_video', 'node_video', 'achievement_badge', ...achievementRewardKinds] as const;
 export type StoryMediaKind = typeof storyMediaKinds[number];
 
 export interface StoryMediaAsset {
@@ -22,11 +23,12 @@ export interface StoryMedia {
     openings: Record<string, StoryOpeningVideo>;
     scenes?: Record<string, string>;
     nodes?: StoryNode[];
+    achievements?: StoryAchievement[];
 }
 
 const digestPattern = /^[a-f\d]{64}$/u;
 const mediaPrefix = 'aita-character-media/';
-const imageKinds = new Set<StoryMediaKind>(['avatar', 'card']);
+const imageKinds = new Set<StoryMediaKind>(['avatar', 'card', 'achievement_badge', 'reward_card']);
 
 function mediaKind(value: unknown): StoryMediaKind {
     if (typeof value !== 'string' || !storyMediaKinds.includes(value as StoryMediaKind)) {
@@ -80,8 +82,12 @@ export function parseStoryMedia(value: unknown, openingCount: number): StoryMedi
         return [name, id];
     }));
     if (Object.keys(scenes).length > 64) throw new HttpError(422, '每个角色最多配置 64 处场景待机。');
-    const nodes = parseStoryNodes(input.nodes, openingCount, new Set(assets.filter(asset => asset.kind === 'node_video').map(asset => asset.id)));
-    return { assets, openings, ...(Object.keys(scenes).length && { scenes }), ...(nodes && { nodes }) };
+    const achievements = parseStoryAchievements(input.achievements, new Set(assets.map(asset => asset.kind + '/' + asset.id)));
+    const nodes = parseStoryNodes(input.nodes, openingCount,
+        new Set(assets.filter(asset => asset.kind === 'node_video').map(asset => asset.id)),
+        new Set(achievements?.map(achievement => achievement.id)));
+    return { assets, openings, ...(Object.keys(scenes).length && { scenes }),
+        ...(nodes && { nodes }), ...(achievements && { achievements }) };
 }
 
 export async function verifyStoryMedia(bucket: R2Bucket, media: StoryMedia | undefined) {
@@ -113,12 +119,31 @@ function detectedImageMime(bytes: Uint8Array) {
     throw new HttpError(422, '请选择 JPEG 或 PNG 素材。');
 }
 
+function detectedMp3Mime(bytes: Uint8Array) {
+    // Skip an ID3v2 tag before checking the first MPEG Layer III frame header.
+    const tagged = bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33;
+    let offset = 0;
+    if (tagged) {
+        const tagSize = bytes.slice(6, 10);
+        if (tagSize.some(value => value >= 128)) throw new HttpError(422, 'MP3 文件头无效。');
+        offset = 10 + tagSize.reduce((size, value) => size * 128 + value, 0) + (bytes[3] === 4 && bytes[5]! & 0x10 ? 10 : 0);
+    }
+    const header = bytes[offset + 1] ?? 0;
+    const rate = bytes[offset + 2] ?? 0;
+    if (offset + 4 > bytes.length || bytes[offset] !== 0xff || (header & 0xe0) !== 0xe0
+        || (header & 0x18) === 0x08 || (header & 0x06) !== 0x02 || (rate & 0xf0) === 0xf0 || (rate & 0x0c) === 0x0c) {
+        throw new HttpError(422, '请选择 MP3 专属语音。');
+    }
+    return 'audio/mpeg';
+}
+
 export async function uploadStoryMedia(context: RouteContext) {
     const kind = mediaKind(context.params.kind);
     let name: string;
     try { name = safeName(decodeURIComponent(context.request.headers.get('x-aita-media-name') ?? ''), '素材名称'); }
     catch { throw new HttpError(422, '素材名称无效。'); }
-    const limit = Math.min(maxUploadBytes(context.env), imageKinds.has(kind) ? 5 * 1024 * 1024 : 24 * 1024 * 1024);
+    const sizeMiB = imageKinds.has(kind) ? 5 : kind === 'reward_voice' ? 8 : 24;
+    const limit = Math.min(maxUploadBytes(context.env), sizeMiB * 1024 * 1024);
     const { body } = context.request;
     if (!body) throw new HttpError(422, '请选择素材文件。');
     if (Number(context.request.headers.get('content-length')) > limit) throw new HttpError(413, '素材文件超出大小限制。');
@@ -139,8 +164,10 @@ export async function uploadStoryMedia(context: RouteContext) {
     if (size < 12) throw new HttpError(422, '素材文件不完整。');
     const bytes = await new Blob(parts).arrayBuffer();
     const image = imageKinds.has(kind);
-    if (!image) checkCharacterVideo(bytes, kind === 'scene_idle');
-    const mime = image ? detectedImageMime(new Uint8Array(bytes)) : 'video/webm';
+    const audio = kind === 'reward_voice';
+    if (!image && !audio) checkCharacterVideo(bytes, kind === 'scene_idle');
+    const mime = image ? detectedImageMime(new Uint8Array(bytes))
+        : audio ? detectedMp3Mime(new Uint8Array(bytes)) : 'video/webm';
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     const id = [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, '0')).join('');
     const object = await context.env.BUCKET.put(assetKey(kind, id), bytes, {

@@ -1,7 +1,7 @@
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
-import { actionSet, blocksFor, clientTurn, expandStoryNames, openingTurn, parseTurn,
+import { actionSet, blocksFor, clientTurn, expandStoryNames, normalizeStoryReplyTags, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
@@ -11,6 +11,7 @@ import { archiveStoryVoice, registerStoryVoiceArchive } from './story-voice-arch
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
 import { storySampling, type StoryPreset } from './story-preset';
 import { readStoryMedia } from './story-media';
+import { registerStoryAchievements, stageAchievementGrants } from './story-achievements';
 import { storyNodeId, storyNodeUnlocks, type StoryNodeUnlock } from './story-nodes';
 
 type StorySnapshot = ReturnType<typeof clientTurn> & { node_unlocks?: StoryNodeUnlock[] };
@@ -104,9 +105,12 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
         SELECT id, COALESCE((SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = id), -1) + 1, ?, ?, ?
         FROM liveavatar_story_turns WHERE id = ? AND lease = ? RETURNING sequence`)
         .bind(completed.choice, completed.raw, JSON.stringify(completed.turn), story.id, story.lease));
-    const [result, inserted] = await env.DB.batch<{ sequence: number }>(statements);
+    const grants = stageAchievementGrants(env, story, story.character.card.data.extensions?.aita_media?.achievements,
+        completed?.turn.node_unlocks, Date.now());
+    if (grants) statements.push(grants);
+    const [result, inserted, awarded] = await env.DB.batch<{ sequence?: number; achievement_id?: string }>(statements);
     if (!result?.meta.changes) throw new HttpError(409, '故事已更新，请再试一次。');
-    return inserted?.results[0]?.sequence;
+    return { sequence: inserted?.results[0]?.sequence, achievements: awarded?.results.map(row => row.achievement_id) ?? [] };
 }
 
 async function storyNodeHistory(env: Env, session: string) {
@@ -456,7 +460,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         speech?.feed(display);
                         emit({ type: 'preview', blocks: display });
                     }, story.character.preset);
-                    const continuation = withoutStoryPlayerDialogue(raw, card.name, playerInput);
+                    const continuation = normalizeStoryReplyTags(withoutStoryPlayerDialogue(raw, card.name, playerInput));
                     let parsed: StoryTurn;
                     stage = 'format';
                     try {
@@ -480,13 +484,14 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block),
                         ...(unlocks?.length && { node_unlocks: unlocks }) };
                     stage = 'save';
-                    const sequence = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
+                    const { sequence, achievements } = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
                         actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
                     saved = true;
                     console.info('Story continuation saved', { session: story.id, sequence, attempt,
                         archivedSceneFallback: format !== story.character });
                     speech?.feed(storyDisplayBlocks(parsed.blocks, card), true);
-                    emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId });
+                    emit({ type: 'final', session: story.id, turn: snapshot, sequence, revision: actionSetId,
+                        ...(achievements.length && { achievement_unlocks: achievements }) });
                     await speech?.finish();
                     if (sequence !== undefined) {
                         await speech?.archive((segment, blocks, chunks) =>
@@ -857,6 +862,7 @@ async function storyRequest(context: RouteContext) {
 export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/story') {
     if (prefix === '/v1/story') {
         registerStoryVoiceArchive(router, prefix);
+        registerStoryAchievements(router, prefix);
         router.on('GET', prefix + '/node-video/:session/:node', readUnlockedNodeVideo);
         router.on('GET', prefix + '/opening-video/:id/:release/:opening', async context => {
             const params = context.params;
