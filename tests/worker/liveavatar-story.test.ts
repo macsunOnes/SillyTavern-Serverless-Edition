@@ -835,6 +835,8 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
     expect(prompts.at(-1)).toContain('只说自己的反应');
     for (const prompt of prompts.slice(-2)) {
         expect(prompt).toContain('七片银叶');
+        expect(prompt).toContain('已共同守夜多轮');
+        expect(prompt).not.toContain('刚睡醒后加入守夜');
         expect(prompt).not.toMatch(/玄冰九|青玉718/);
     }
     await request('say', { session, audience: 'private', text: '改过的暗号是什么？' });
