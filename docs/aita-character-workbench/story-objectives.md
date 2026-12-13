@@ -2,7 +2,7 @@
 
 [方案与 H5 同步契约](https://github.com/macsunOnes/aita/blob/codex/story-objectives/docs/aita-story-objectives.md)
 
-本地联调将 AITA_STORY_OBJECTIVES 设为以下 JSON 字符串。标识均为示例，使用测试库的发布版本和实际角色 ID 替换。生产配置未开启。
+本地联调将 AITA_STORY_OBJECTIVES 设为以下 JSON 字符串。标识均为示例，使用测试库的发布版本和实际角色 ID 替换。正式环境由 Studio 发布，静态 JSON 仅作联调或兼容回退。
 
 ```json
 [{
@@ -24,7 +24,15 @@
 
 进度随 D1 transcript 的 turn_json 保存。给步骤配置 achievement_id 并在同一方案的 achievements 定义奖励。使用 obj- 前缀，避免与角色已有成就冲突。同一角色不同方案应使用不同成就 ID，除非有意共用领取记录。奖励沿用原有素材类型和 SHA-256。带奖地点要求玩家首句明确抵达且本轮地点精确命中 scene 或 aliases，允许先切场后补确认。只讨论出发不能发奖。好感条件沿用阈值跨越规则，数值来自生成内容，勿用于高价值权益。发奖与正文同批入库，目标成就解锁后才出现在领取记录中。领取前读取文件返回 404。
 
-Studio 的「作品目标」按作品整理角色入口与开场，可编辑地点、别名、知情角色与奖励，导出 JSON。草稿仅存当前页面内存，刷新前请导出。素材上传和方案发布是分开的操作。部署前检查素材实际可读，审核别名、知情范围及剧透，合并完整方案列表再配置 Worker。没有自动发布或 D1 迁移。
+## Studio 保存和发布
+
+在同一个作品下选择入口和开场，添加里程碑并上传可选奖励。点击「保存目标草稿」后才可跨设备读取。检查后点击「发布作品目标」。移除全部步骤、保存并确认发布空方案可停用新故事的目标。保留 JSON 导出用于审核。若角色已重新发布，移除旧版本的步骤并在新版本下重建。
+
+将 0015_aita_objectives.sql 应用到 AITA_CONTENT，设置 AITA_OBJECTIVE_CATALOG=1。工作台和剧情 Worker 使用同一内容库，分别绑定 DB 和 STORY_CATALOG。独立的 aita_objective_drafts 保存草稿，aita_objective_releases 固定每次发布的方案。剧情进度仍由剧情库保存。作品标识复用 Studio 世界书分组键，无关联时用角色 ID。不会写入世界书或角色卡。
+
+- GET /api/aita-content/objectives?work=… 返回 revision、published_revision、plans。PUT 同路径提交 revision 和完整 plans。首次保存使用 revision 0，冲突返回 409，请先导出本地修改再刷新。
+- POST /api/aita-content/objectives/publish?work=… 只接受已保存的 revision。需要发布权限。发布时重新核对角色版本、开场和 R2 文件。整个作品在一个 D1 批次切换，重复发布同一版本不生成新记录。
+- 新故事匹配入口、角色版本和开场。存量故事按 turn.objective.plan 查询固定版本。测试行使用专用 audience，普通发布不写测试范围。关闭目录开关可冻结动态推进，保留进度。回滚 Worker 时保留两张表。
 
 ## 隔离 API 验收
 

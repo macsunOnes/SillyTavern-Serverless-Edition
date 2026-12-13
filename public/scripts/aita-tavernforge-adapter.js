@@ -210,6 +210,10 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             delete char._originalFile;
         },
+        workObjectives(work, body, publish = false) {
+            const path = root + '/objectives' + (publish ? '/publish' : '') + '?work=' + encodeURIComponent(work);
+            return request(path, body, publish ? 'POST' : body ? 'PUT' : 'GET');
+        },
         uploadCharacterMedia(kind, file) {
             return request(root + '/media/' + encodeURIComponent(kind), new Blob([file], { type: file.type }), 'POST', {
                 'content-type': file.type || 'application/octet-stream', 'x-aita-media-name': encodeURIComponent(file.name),

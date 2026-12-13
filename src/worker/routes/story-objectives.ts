@@ -23,7 +23,7 @@ function scope(value: unknown) {
 }
 type Entry = Pick<StoryCharacter, 'id' | 'release' | 'card'>;
 
-function resolvePlan(env: Env, entry: Entry, selector: { opening: string } | { plan: string }) {
+export function resolvePlan(env: Env, entry: Entry, selector: { opening: string } | { plan: string }) {
     if (!env.AITA_STORY_OBJECTIVES) return;
     try {
         const plans: unknown = JSON.parse(env.AITA_STORY_OBJECTIVES);

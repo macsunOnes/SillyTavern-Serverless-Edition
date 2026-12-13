@@ -3207,7 +3207,7 @@ function renderWorkObjectives(body, char) {
     panel.className = 'rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 text-sm';
     panel.innerHTML = `
       <h3 class="font-semibold">作品目标 · ${escapeHtml(group.key === 'no-worldbook' ? char.data.name : group.name)}</h3>
-      <p class="text-xs text-slate-500">草稿仅在本页保留。导出后交由剧情服务发布。角色发布不会保存目标。</p>
+      <p class="text-xs text-slate-500">保存后可跨设备继续编辑。发布只影响新故事，已有故事沿用原方案。</p>
       <div class="grid grid-cols-2 gap-3">
         <label>角色入口<select data-entry class="${field}"></select></label>
         <label>开场<select data-opening class="${field}"></select></label>
@@ -3221,12 +3221,27 @@ function renderWorkObjectives(body, char) {
       <fieldset><legend>本轮知情角色（精确匹配）</legend><div data-cast class="flex flex-wrap gap-3"></div></fieldset>
       <button data-add type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2">添加里程碑并上传所选文件</button>
       <div data-list class="space-y-2"></div>
+      <div class="flex gap-3 items-center flex-wrap">
+        <button data-save type="button" class="rounded-lg border px-3 py-2 disabled:opacity-40">保存目标草稿</button>
+        <button data-publish type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2 disabled:opacity-40">发布作品目标</button>
+        <span data-version class="text-xs text-slate-500"></span>
+      </div>
       <button data-export type="button" class="text-indigo-600 font-semibold">导出本作品目标 JSON</button>
       <p data-note role="status" class="text-xs text-slate-500"></p>`;
     body.append(panel);
     const el = name => panel.querySelector('[data-' + name + ']');
-    const plans = objectiveDrafts.get(key) ?? [];
-    objectiveDrafts.set(key, plans);
+    const draft = objectiveDrafts.get(key) ?? { plans:[], revision:0, published:0, dirty:false };
+    objectiveDrafts.set(key, draft);
+    const plans = draft.plans;
+    let busy = false;
+    el('publish').hidden = !ApiService.canPublish;
+    const controls = () => {
+        el('save').disabled = busy || !draft.dirty;
+        el('publish').disabled = busy || draft.dirty || draft.revision === draft.published;
+        el('add').disabled = busy;
+        el('version').textContent = '草稿 v' + draft.revision + ' · ' + (draft.published ? '已发布 v' + draft.published : '未发布') + (draft.dirty ? ' · 有未保存修改' : '');
+        for (const b of el('list').querySelectorAll('button')) b.disabled = busy;
+    };
     const selected = () => members[el('entry').selectedIndex];
     const update = () => {
         const c = selected();
@@ -3248,6 +3263,7 @@ function renderWorkObjectives(body, char) {
             const remove = document.createElement('button');
             remove.type = 'button'; remove.textContent = '移除'; remove.className = 'ml-3 text-red-500';
             remove.onclick = () => {
+                draft.dirty = true;
                 plan.steps = plan.steps.filter(item => item !== step);
                 plan.achievements = plan.achievements.filter(a => a.id !== step.achievement_id);
                 if (!plan.steps.length) plans.splice(plans.indexOf(plan),1);
@@ -3260,11 +3276,34 @@ function renderWorkObjectives(body, char) {
             el('list').append(row);
         }
         el('export').disabled = !plans.length;
+        controls();
     };
     for (const member of members) el('entry').add(new Option(member.data.name,member._id));
     el('entry').value = char._id;
     el('entry').onchange = update;
     update(); render();
+    const sync = async mode => {
+        if (busy) return;
+        const note = el('note');
+        busy = true;
+        controls();
+        try {
+            note.textContent = '正在同步作品目标…';
+            const result = await ApiService.workObjectives(key, mode === 'read' ? undefined :
+                {revision:draft.revision,...(mode === 'save' && {plans})},mode === 'publish');
+            if (mode === 'read') plans.splice(0,plans.length,...result.plans);
+            draft.revision = result.revision ?? draft.revision;
+            draft.published = result.published_revision ?? draft.published;
+            draft.dirty = false;
+            note.textContent = mode === 'read' ? '' : mode === 'save' ? '目标草稿已保存。' : '发布成功，新故事将使用当前方案。';
+        } catch (error) { note.textContent = error.message; }
+        finally { busy = false; render(); }
+    };
+    el('save').onclick = () => sync('save');
+    el('publish').onclick = () => {
+        if (window.confirm(plans.length ? '发布本作品已保存的目标和奖励？' : '停用本作品的新故事目标？')) return sync('publish');
+    };
+    if (!draft.dirty) void sync('read');
     el('add').onclick = async () => {
         const c = selected();
         const release = c._aita?.active_release;
@@ -3280,7 +3319,7 @@ function renderWorkObjectives(body, char) {
             || aliases.length > 16 || aliases.some(v => v.length > 80) || Boolean(award) !== Boolean(file)) {
             note.textContent = '请选已发布入口，填写里程碑和地点，勾选入口角色。成就和奖励文件需同时填写。'; return;
         }
-        el('add').disabled = true;
+        busy = true; controls();
         try {
             const id = crypto.randomUUID();
             let plan = plans.find(p => p.character_id === c._id && p.opening_id === opening);
@@ -3298,11 +3337,12 @@ function renderWorkObjectives(body, char) {
                     rewards:[{kind:asset.kind,asset:asset.id,name:award}]});
             }
             plan.steps.push(step);
+            draft.dirty = true;
             for (const fieldName of ['title','place','alias','award','asset']) el(fieldName).value = '';
-            note.textContent = '已加入本页草稿，请在刷新前导出。';
+            note.textContent = '已添加，请保存目标草稿。';
             render();
         } catch (error) { note.textContent = error.message; }
-        finally { el('add').disabled = false; }
+        finally { busy = false; controls(); }
     };
     el('export').onclick = () => downloadBlob(new Blob([JSON.stringify(plans,null,2)],{type:'application/json'}),'objectives.json');
 }

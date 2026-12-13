@@ -1,3 +1,4 @@
+import { objectiveEnv } from './objective-catalog';
 import { memoryInstruction, memoryEvidence, memoryInstalled, memoryLive, recentMemory, processMemory, observerSnapshot, type Observation } from './story-memory';
 import { campVectorsEnabled, processCampJobs } from './story-camp-vectors';
 import { openCamp, campReply, campHistory, campGuestId, type Camp } from './story-camp';
@@ -94,12 +95,13 @@ async function startStory(context: RouteContext) {
     const playerName = storyPlayerName(body.player_name);
     const opened = openingTurn(opening.raw, card.name, character, playerName, card.nickname);
     const video = publishedOpeningVideo(character, opening.id);
+    const rules = await objectiveEnv(context,character,{opening:opening.id});
     const turn = { ...clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId),
         opening_id: opening.id,
-        ...initialObjective(env, character, opening.id),
+        ...initialObjective(rules, character, opening.id),
         ...(body.camp === true && { camp: await openCamp(env, character, opening.raw, playerName) }),
         ...(video && { opening_video: video }) };
-    await planGuide(context, character, turn.objective, [character.id], opened.scene?.[0] ?? '', request.signal);
+    await planGuide({...context,env:rules}, character, turn.objective, [character.id], opened.scene?.[0] ?? '', request.signal);
     const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
     const id = crypto.randomUUID();
     const now = Date.now();
@@ -493,10 +495,12 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 const lastTurn = await context.env.DB.prepare(`SELECT sequence, turn_json FROM liveavatar_story_transcript
                     WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ sequence: number; turn_json: string }>();
                 const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> & { camp?: Camp; objective?: Objective } : {};
+                const rules = previousTurn.objective?.current
+                    ? await objectiveEnv(context,story.character,{plan:previousTurn.objective.plan}) : context.env;
                 if (lastTurn && previousTurn.camp && previousTurn.status && story.scene) {
                     stage = 'camp';
                     const participants = audience === 'private' ? [story.character.id] : [story.character.id, campGuestId];
-                    const hint = objectiveHint(guidedObjective(context.env, story.character, previousTurn.objective, participants));
+                    const hint = objectiveHint(guidedObjective(rules, story.character, previousTurn.objective, participants));
                     const { guest, raw, observation, ...parsed } = await campReply(context.env, context.identity.diagnosticId,
                         story.id, story.character, previousTurn.camp, previousTurn.status, story.scene, playerInput, audience, lastTurn.sequence,
                         (who, messages) => {
@@ -506,8 +510,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         (blocks, speaker) => emit({ type: 'preview', blocks, speaker }));
                     if (signal.aborted) return;
                     const revision = crypto.randomUUID();
-                    const { grant, ...progress } = advanceObjective(context.env, story.character, previousTurn, parsed, observation.player, playerInput);
-                    await planGuide(context, story.character, progress.objective, observation.player, parsed.scene?.[0] ?? '',
+                    const { grant, ...progress } = advanceObjective(rules, story.character, previousTurn, parsed, observation.player, playerInput);
+                    await planGuide({...context,env:rules}, story.character, progress.objective, observation.player, parsed.scene?.[0] ?? '',
                         signal, playerInput, parsed.blocks);
                     const turn = { ...clientTurn(parsed, revision), ...progress };
                     const { sequence, achievements } = await saveStory(context.env, story, [...history, { role: 'assistant', content: raw }],
@@ -576,7 +580,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const instruction = storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry, live);
                     const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory,
                         instruction, false, playerName, story.character.preset, live ? memoryInstruction(evidence) : '');
-                    const hint = objectiveHint(guidedObjective(context.env, story.character, previousTurn.objective, [story.character.id]));
+                    const hint = objectiveHint(guidedObjective(rules, story.character, previousTurn.objective, [story.character.id]));
                     if (hint) messages.at(-1)!.content += hint;
                     stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
@@ -610,11 +614,11 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const content = withoutStoryOptions(withoutVoiceCues(continuation));
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn({ ...parsed, blocks: storyDisplayBlocks(parsed.blocks, card) }, actionSetId);
-                    const rules = card.extensions?.aita_media?.nodes;
-                    const nodeHistory = rules?.length ? await storyNodeHistory(context.env, story.id) : undefined;
-                    const unlocks = nodeHistory && storyNodeUnlocks(rules, nodeHistory.openingId, previousTurn, parsed, nodeHistory.seen);
-                    const { grant, ...progress } = advanceObjective(context.env, story.character, previousTurn, parsed, [story.character.id], playerInput);
-                    await planGuide(context, story.character, progress.objective, [story.character.id], parsed.scene?.[0] ?? '',
+                    const nodeRules = card.extensions?.aita_media?.nodes;
+                    const nodeHistory = nodeRules?.length ? await storyNodeHistory(context.env, story.id) : undefined;
+                    const unlocks = nodeHistory && storyNodeUnlocks(nodeRules, nodeHistory.openingId, previousTurn, parsed, nodeHistory.seen);
+                    const { grant, ...progress } = advanceObjective(rules, story.character, previousTurn, parsed, [story.character.id], playerInput);
+                    await planGuide({...context,env:rules}, story.character, progress.objective, [story.character.id], parsed.scene?.[0] ?? '',
                         signal, playerInput, turn.blocks);
                     const snapshot = { ...turn, ...progress,
                         blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block),
@@ -756,8 +760,10 @@ async function suggestReplies(context: RouteContext) {
     }
 
     const character = await resolveCharacter(context.env, row.character_id, row.release_id);
+    const objective: Objective | undefined = row.objective ? JSON.parse(row.objective) : undefined;
+    const rules = objective?.current ? await objectiveEnv(context,character,{plan:objective.plan}) : context.env;
     return generateStorySuggestions(context, {
-        recommendation: row.objective && !previous.length ? guidedObjective(context.env, character, JSON.parse(row.objective),
+        recommendation: objective && !previous.length ? guidedObjective(rules, character, objective,
             row.camp != null ? [character.id, campGuestId] : [character.id])?.task?.suggestion : undefined,
         character, history: memoryLive(context.env, session)
             ? await recentMemory(context.env.DB, { session, owner }, row.camp != null ? [character.id, campGuestId] : [character.id])

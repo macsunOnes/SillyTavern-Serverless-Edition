@@ -51,7 +51,7 @@ function record(value: unknown): Record<string, unknown> {
     return value as Record<string, unknown>;
 }
 
-function assetKey(kind: StoryMediaKind, id: string) {
+export function assetKey(kind: StoryMediaKind, id: string) {
     return `${mediaPrefix}${kind}/${id}`;
 }
 

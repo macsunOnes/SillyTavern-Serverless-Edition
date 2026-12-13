@@ -112,6 +112,7 @@
   ],
   "triggers": { "crons": ["* * * * *"] },
   "vars": {
+    "AITA_OBJECTIVE_CATALOG": "1",
     "AITA_CAMP_VECTORS": "1",
     "AITA_STORY_MEMORY": "live",
     "AITA_MEMORY_PERCENT": "100",
