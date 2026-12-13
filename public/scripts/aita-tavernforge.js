@@ -1615,28 +1615,52 @@ function showPlaytestSceneIdle(aside, char, branch, location) {
         ? (publishedImage?.location === location && publishedImage.path?.startsWith('/story/opening-image/')
             ? '/v1' + publishedImage.path : '')
         : (opening?.image_asset ? ApiService.characterMediaPath('opening_image', opening.image_asset) : '');
-    if (poster && poster.getAttribute('src') !== (image || null)) {
-        poster.onerror = () => poster.removeAttribute('src');
-        if (image) poster.src = image;
-        else poster.removeAttribute('src');
-    }
     const openingIdle = opening?.idle_asset;
     const asset = openingIdle ?? media?.scenes?.[location];
     const released = branch.sceneVideos?.[location];
     const path = branch.publishedSession
         ? (typeof released === 'string' && released.startsWith('/story/scene-video/') ? '/v1' + released : '')
         : (typeof asset === 'string' ? ApiService.characterMediaPath('scene_idle', asset) : '');
-    if (player.getAttribute('src') === (path || null)) return;
+    const cover = aside.querySelector('[data-story-fallback-cover]');
+    const refreshCover = () => {
+        if (!cover) return;
+        const hasSceneImage = poster?.hasAttribute('src') && !poster.dataset.failed;
+        const hasSceneVideo = player.hasAttribute('src') && !player.dataset.failed;
+        const show = !hasSceneImage && !hasSceneVideo;
+        if (show && !cover.hasAttribute('src')) cover.src = cover.dataset.storyFallbackCover;
+        cover.hidden = !show;
+    };
+
+    if (poster && poster.getAttribute('src') !== (image || null)) {
+        delete poster.dataset.failed;
+        poster.onerror = () => {
+            poster.dataset.failed = 'true';
+            refreshCover();
+        };
+        if (image) poster.src = image;
+        else poster.removeAttribute('src');
+    }
+    if (player.getAttribute('src') === (path || null)) {
+        refreshCover();
+        return;
+    }
+    delete player.dataset.failed;
     player.style.opacity = '0';
     if (!path) {
         player.removeAttribute('src');
         player.load();
+        refreshCover();
         return;
     }
     player.muted = true;
     player.onplaying = () => { player.style.opacity = '1'; };
-    player.onerror = () => { player.style.opacity = '0'; };
+    player.onerror = () => {
+        player.style.opacity = '0';
+        player.dataset.failed = 'true';
+        refreshCover();
+    };
     player.src = path;
+    refreshCover();
     if (!aside.querySelector('dialog[open]')) void player.play().catch(() => {});
 }
 
@@ -1694,7 +1718,7 @@ function renderRightSidebar() {
         <!-- Top Zone: Full-Width Adaptive Chat Panel -->
         <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden ${appPreview ? 'story-preview-viewport' : ''}">
           <div class="w-full h-full flex flex-col overflow-hidden ${appPreview ? 'story-preview' : ''}">
-            ${appPreview && previewBackground ? `<img class="story-preview-cover" src="${escapeHtml(previewBackground)}" alt="" aria-hidden="true">` : ''}
+            ${appPreview && previewBackground ? `<img class="story-preview-cover" data-story-fallback-cover="${escapeHtml(previewBackground)}" hidden alt="" aria-hidden="true">` : ''}
             ${appPreview ? '<img data-story-scene-image class="story-preview-cover" alt="" aria-hidden="true"><video data-story-scene-video class="story-preview-cover" muted loop playsinline aria-hidden="true" style="opacity: 0"></video>' : ''}
             <!-- Chat Header -->
             <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
