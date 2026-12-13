@@ -400,6 +400,43 @@ it.each(['complete', 'short', 'interrupted', 'short then interrupted', 'global p
     expect(await restored.json()).toMatchObject({ history: [{ choice: null }], actions: opening.turn.actions });
 });
 
+it.each([true, false])('refreshes cached opening artwork only for matching published openings (%s)', async (matches) => {
+    const id = `zz-artwork-test-${matches}`;
+    await publishFixture(id, { name: '苏清漪', first_mes: opening }, []);
+    async function send(action: string, payload: object) {
+        const context = createExecutionContext();
+        const response = await worker.fetch(new Request(`https://sillytavern.test/api/liveavatar/story/${action}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        }) as Parameters<typeof worker.fetch>[0], env, context);
+        await waitOnExecutionContext(context);
+        expect(response.status).toBe(200);
+        return response;
+    }
+
+    const original = await (await send('start', { character_id: id })).json<{ session: string; revision: string }>();
+    const artRelease = `${id}-images`;
+    const firstMes = matches ? opening : opening.replace('来得正好', '来得太晚');
+    const content = JSON.stringify({
+        card: { data: { name: '苏清漪', first_mes: firstMes, extensions: {
+            aita_media: { openings: { '0': { image_asset: 'a'.repeat(64) } } },
+        } } },
+        world: { entries: [] }, subtitle: '', scenePolicy: 'required', optionLength: 28,
+    });
+    await env.DB.batch([
+        env.DB.prepare("INSERT INTO aita_character_releases VALUES (?, ?, 2, ?, 'test', 0)").bind(id, artRelease, content),
+        env.DB.prepare('UPDATE aita_character_directory SET release_id = ? WHERE character_id = ?').bind(artRelease, id),
+    ]);
+    const payload = { session: original.session, sync: true, after_sequence: 0, known_revision: original.revision };
+    const result = await (await send('resume', payload)).json();
+    if (matches) {
+        expect(result).toMatchObject({ mode: 'delta', history: [], story_media: {
+            opening_image: { location: '小院', path: `/story/opening-image/${id}/${artRelease}/0` },
+        } });
+    } else {
+        expect(result).toMatchObject({ mode: 'unchanged' });
+    }
+});
+
 it('returns a bounded snapshot, unchanged confirmation, a delta and older pages', async () => {
     async function send(action: string, payload: object) {
         const context = createExecutionContext();

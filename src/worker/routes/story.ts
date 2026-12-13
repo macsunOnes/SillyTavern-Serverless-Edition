@@ -27,7 +27,9 @@ interface ActiveStory {
 const recordingBytes = 2 * 1024 * 1024;
 const voiceInstruction = '每段台词先在引号内用 [简短可听语气] 标记语气，动作和环境另写在下方圆括号旁白中。';
 
-function storyMedia(character: StoryCharacter, opening?: { opening_id?: string; scene?: string[]; opening_video?: unknown }) {
+type StoryOpening = { opening_id?: string; scene?: string[]; opening_video?: unknown };
+
+function storyMedia(character: StoryCharacter, opening?: StoryOpening) {
     const id = opening?.opening_id;
     const location = opening?.scene?.[0];
     const image = id && character.card.data.extensions?.aita_media?.openings?.[id]?.image_asset;
@@ -39,6 +41,26 @@ function storyMedia(character: StoryCharacter, opening?: { opening_id?: string; 
             location,
         } : null,
     };
+}
+
+async function resumeStoryMedia(env: Env, character: StoryCharacter, opening: StoryOpening | undefined, raw: string | null) {
+    const media = storyMedia(character, opening);
+    const location = opening?.scene?.[0];
+    if (media.opening_image || !raw || !location || media.scene_videos?.[location]) return media;
+
+    const current = await resolveCharacter(env, character.id).catch(error => {
+        if (error instanceof HttpError && error.status === 404) return undefined;
+        throw error;
+    });
+    if (!current || current.release === character.release) return media;
+
+    // An exact, unique match keeps illustrations tied to the historical opening.
+    const matches = [current.card.data.first_mes, ...(current.card.data.alternate_greetings ?? [])]
+        .flatMap((greeting, index) => greeting === raw ? [String(index)] : []);
+    const [openingId, duplicate] = matches;
+    if (!openingId || duplicate) return media;
+    const illustration = storyMedia(current, { opening_id: openingId, scene: [location] }).opening_image;
+    return illustration ? { ...media, opening_image: illustration } : media;
 }
 
 async function startStory({ env, identity, request }: RouteContext) {
@@ -268,7 +290,7 @@ async function resumeStory(context: RouteContext) {
     const options: string[] = [];
     const opening = history[0]?.turn;
     return json({ session, character: publicCharacter(card, character), history, options,
-        story_media: storyMedia(character, opening),
+        story_media: await resumeStoryMedia(context.env, character, opening, rows.results[0]?.raw ?? null),
         main_chat: latest.main_chat, fork_sequence: latest.fork_sequence,
         actions: actionSet(options, latest.action_set_id || session) });
 }
@@ -292,6 +314,8 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
         SELECT id, COALESCE(NULLIF(action_set_id, ''), id) AS revision, character_id, release_id, options_json,
             (SELECT turn_json FROM liveavatar_story_transcript
                 WHERE session_id = s.id AND sequence = 0) AS opening_json,
+            (SELECT raw FROM liveavatar_story_transcript
+                WHERE session_id = s.id AND sequence = 0) AS opening_raw,
             (SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = s.id) AS latest_sequence
         FROM liveavatar_story_turns AS s WHERE id = ?1 AND owner = ?2
     )
@@ -304,7 +328,7 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
             ORDER BY sequence DESC LIMIT 13
         )
     ORDER BY transcript.sequence ASC`).bind(session, context.identity.diagnosticId, before, known, after).all<{
-        revision: string; character_id: string; release_id: string; options_json: string; opening_json: string | null;
+        revision: string; character_id: string; release_id: string; options_json: string; opening_json: string | null; opening_raw: string | null;
         latest_sequence: number | null; sequence: number | null; choice: string | null;
         raw: string | null; turn_json: string | null;
     }>();
@@ -314,7 +338,12 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
         throw new HttpError(404, '没有找到这个故事。');
     }
     const sync = { session, revision: head.revision, latest_sequence: head.latest_sequence };
-    if (before === null && known === head.revision && after === head.latest_sequence) {
+    const character = await resolveCharacter(context.env, head.character_id, head.release_id);
+    const opening = head.opening_json ? JSON.parse(head.opening_json) as StoryOpening : undefined;
+    const originalMedia = storyMedia(character, opening);
+    const media = await resumeStoryMedia(context.env, character, opening, head.opening_raw);
+    const includesNewIllustration = !!media.opening_image && !originalMedia.opening_image;
+    if (before === null && known === head.revision && after === head.latest_sequence && !includesNewIllustration) {
         return json({ ...sync, mode: 'unchanged' });
     }
     const available = rows.results.filter(row => row.sequence !== null);
@@ -323,17 +352,15 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
         && (after === head.latest_sequence || (page[0]?.sequence ?? 0) <= after + 1);
     const records = isDelta ? page.filter(row => row.sequence! > after) : page;
     const needsLegacyCard = records.some(row => !row.turn_json);
-    const character = await resolveCharacter(context.env, head.character_id, head.release_id);
     const card = needsLegacyCard ? character.card.data : undefined;
     const history = records.map(row => ({ sequence: row.sequence!, choice: row.choice,
         turn: row.turn_json ? JSON.parse(row.turn_json)
             : clientTurn(parseTurn(row.raw ?? '', card!.name, false, character), session),
     }));
     const options: string[] = [];
-    const opening = head.opening_json ? JSON.parse(head.opening_json) : undefined;
     return json({ ...sync, mode: before !== null ? 'page' : isDelta ? 'delta' : 'snapshot',
         history, options, actions: actionSet(options, head.revision),
-        story_media: storyMedia(character, opening),
+        story_media: media,
         has_more: available.length > storyPageSize });
 }
 

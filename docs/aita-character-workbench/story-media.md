@@ -18,7 +18,7 @@ Studio 候选按 WebM 规格接收新视频。正式发布按 [视频架构与�
 - Studio 使用管理员登录，通过 `/api/aita-content/media/:kind` 上传和选择素材。App 使用 aita 账号，按故事固定的角色发布版本读取 `/v1/story/opening-video/:id/:release/:opening` 、`/v1/story/scene-video/:id/:release/:asset` 和 `/v1/story/opening-image/:id/:release/:opening`。媒体支持单范围读取。
 - `POST /v1/story/start` 和非 `unchanged` 的增量恢复响应返回 `story_media`。其中 `opening_video` 包含相对 API 路径 `path` 与 `autoplay`，`scene_videos` 按地点给出相对 API 路径，`opening_image` 返回场景图路径和对应地点。开场在 `aita_media.openings[开场序号].idle_asset` 绑定待机。Worker 使用故事第 0 条记录保存的开场和当时的初始地点，将待机覆盖到该故事的 `story_media.scene_videos`。恢复和分支沿用原故事的开场。客户端按原协议缓存媒体引用。
 
-主开场和每条备选开场各有独立的「场景图」素材位，可以上传、复用、预览或移除。场景图引用随角色版本保存。
+主开场和每条备选开场各有独立的「场景图」素材位，可以上传、复用、预览或移除。场景图引用随角色版本保存。 App 恢复旧故事时，如果原版本缺少场景图和该地点的循环待机，且历史开场原文与当前发布版唯一一条开场完全相同，可以读取当前发布的对应场景图。只补齐背景引用，故事使用的角色版本、世界书和对话记录仍固定。正文游标未变化时，恢复接口可以通过空正文增量补发场景图。
 
 ## 上传格式
 
