@@ -1,3 +1,4 @@
+import { recallCampTurns } from './story-camp-vectors';
 import { HttpError } from '../http';
 import { resolveCharacter, type StoryCharacter } from './story-characters';
 import { normalizeStoryReplyTags, parseTurn, storyDisplayBlocks, storyMessages,
@@ -31,7 +32,7 @@ function lines(blocks: StoryBlock[]) {
 
 // Only committed, audible segments are recalled. Never ingest raw replies, thoughts,
 // global summaries or the single-character history buffer in a shared conversation.
-export async function campHistory(db: D1Database, session: string, owner: string, alone: boolean) {
+export async function campHistory(db: D1Database, session: string, owner: string, alone: boolean, candidates: number[] = []) {
     // Keep first encounters and recent encounters per audience even after a long
     // public exchange pushes a private promise beyond the normal history window.
     const { results } = await db.prepare(`WITH visible AS (
@@ -42,10 +43,14 @@ export async function campHistory(db: D1Database, session: string, owner: string
         SELECT sequence FROM (SELECT sequence FROM visible ORDER BY sequence DESC LIMIT 10)
         UNION SELECT MIN(sequence) FROM visible WHERE sequence>0 GROUP BY audience
         UNION SELECT MAX(sequence) FROM visible GROUP BY audience
+    ), extra AS (
+        SELECT v.sequence FROM visible v JOIN json_each(?4) candidate ON candidate.value=v.sequence
+        WHERE v.sequence NOT IN (SELECT sequence FROM recalled WHERE sequence IS NOT NULL)
+        GROUP BY v.sequence ORDER BY MIN(candidate.key) LIMIT 3
     )
     SELECT t.choice, json_extract(t.turn_json,'$.blocks') blocks FROM liveavatar_story_transcript t
-    JOIN recalled r ON t.sequence=r.sequence WHERE t.session_id=?1 ORDER BY t.sequence DESC`)
-        .bind(session, owner, alone ? 'private' : 'public').all<RecordTurn>();
+    JOIN (SELECT sequence FROM recalled UNION SELECT sequence FROM extra) r ON t.sequence=r.sequence WHERE t.session_id=?1 ORDER BY t.sequence DESC`)
+        .bind(session, owner, alone ? 'private' : 'public', JSON.stringify(candidates)).all<RecordTurn>();
     const history: StoryMessage[] = [];
     for (const row of results.reverse()) {
         if (row.choice) history.push({ role: 'user', content: row.choice });
@@ -62,7 +67,8 @@ export async function campReply(env: Env, owner: string, session: string, lead: 
     if (!alone && (audience !== 'public' || !prior.awake)) throw new HttpError(409, '在场状态已变化，请同步故事后再发送。');
     const guest = await resolveCharacter(env, guestId, prior.guestRelease);
     const camp: Camp = { ...prior, awake: true, audience: alone ? 'private' : 'public' };
-    const history = await campHistory(env.DB, session, owner, alone);
+    const candidates = await recallCampTurns(env, { session, owner }, alone, input);
+    const history = await campHistory(env.DB, session, owner, alone, candidates);
     const recollections = history.filter(m => m.role === 'user').map(m => m.content.slice(0, 160));
     const action = alone && prior.awake ? '苏清漪随你走到远离营火的树下，只有她能听见。' : '';
     history.push({ role: 'user', content: input });

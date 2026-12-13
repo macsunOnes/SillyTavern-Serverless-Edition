@@ -1,3 +1,5 @@
+import { indexCampTurn, recallCampTurns } from '../../src/worker/routes/story-camp-vectors';
+import { campHistory } from '../../src/worker/routes/story-camp';
 import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
@@ -725,7 +727,10 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
     await publishFixture(guest, { name: '洛灵溪', first_mes: opening }, []);
     const prompts: string[] = [];
     const queue: string[] = [];
+    const upsert = vi.fn(async (_items: VectorizeVector[]) => ({}));
+    const query = vi.fn(async () => ({ matches: [] }));
     const run = vi.fn(async (_model: unknown, input: unknown) => {
+        if (_model === '@cf/baai/bge-m3') return { data: [Array(1024).fill(0.01)] };
         prompts.push(JSON.stringify(input));
         return new Response('data: ' + JSON.stringify({ response: queue.shift() }) + '\n\ndata: [DONE]\n\n',
             { headers: { 'Content-Type': 'text/event-stream' } });
@@ -735,7 +740,8 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
         registerStoryRoutes(router);
         const url = new URL('https://sillytavern.test/api/liveavatar/story/' + route);
         const execution = createExecutionContext();
-        const response = await router.dispatch({ url, execution, env: { ...env, AI: { run } as unknown as Ai },
+        const response = await router.dispatch({ url, execution, env: { ...env, AI: { run },
+            AITA_CAMP_VECTORS: '1', VECTOR_INDEX: { query, upsert } } as unknown as Env,
             identity: { subject: owner, diagnosticId: owner, expiresAt: 0 },
             request: new Request(url, { method: 'POST', body: JSON.stringify(payload),
                 headers: { 'Content-Type': 'application/json' } }) });
@@ -753,14 +759,20 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
     const rejected = await request('say', { session, audience: 'public', text: '错过同步' });
     expect(rejected.type).toBe('error');
     expect(prompts).toHaveLength(0);
+    expect(upsert).not.toHaveBeenCalled();
     const first = await request('say', { session, audience: 'private', text: '私语暗号青玉718' });
     expect(first.type).toBe('final');
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert.mock.calls[0]![0][0]!.id.endsWith('-' + first.sequence)).toBe(true);
+    upsert.mockRejectedValueOnce(new Error('write unavailable'));
     expect(first.turn.blocks.at(-1).text).toContain('洛灵溪');
     await expect(request('resume', { session }, 'other')).rejects.toThrow();
     const resumed = await request('resume', { session, sync: true });
     expect(resumed.history.at(-1).turn.camp.awake).toBe(true);
     queue.push(luo, answer);
     const second = await request('say', { session, audience: 'public', text: '灵溪，你听到什么？' });
+    expect(upsert).toHaveBeenCalledTimes(2);
+    expect(second.type).toBe('final');
     expect(second.turn.blocks.map((b: StoryBlock) => b.speaker)).toEqual(['洛灵溪', '苏清漪']);
     expect(prompts[1]).toContain('只写洛灵溪');
     expect(prompts[2]).toContain('我才醒呢');
@@ -790,4 +802,57 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
     expect(prompts[9]).toContain('青玉718');
     expect(prompts[9]).not.toContain('灵溪，你听到什么');
 
+});
+
+it('rechecks vector hits against D1 visibility after 500 turns and fails closed on stale hits', async () => {
+    const scope = { session: 'camp-long', owner: 'camp-test-owner' };
+    await env.DB.prepare(`INSERT INTO liveavatar_story_turns(id,owner,history_json,options_json,shown_json,expires_at)
+        VALUES (?,?,'[]','[]','[]',9999999999999)`).bind(scope.session, scope.owner).run();
+    await env.DB.prepare(`WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<500)
+        INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,raw,turn_json)
+        SELECT ?,n,CASE n WHEN 42 THEN '七片银叶' WHEN 43 THEN '青玉718' ELSE '第'||n||'轮' END,
+        '隐藏心声',json_object('camp',json_object('audience',CASE WHEN n IN (1,43,80) THEN 'private' ELSE 'public' END),
+        'blocks',json_array(json_object('speaker','苏清漪','text','我听到了'))) FROM numbers`).bind(scope.session).run();
+    const run = vi.fn(async () => ({ data: [Array(1024).fill(0.01)] }));
+    const upsert = vi.fn(async (_rows: VectorizeVector[]) => ({}));
+    const query = vi.fn(async (_values: number[], opts: { namespace: string }) => ({
+        matches: [43, 500, 42, 42, 501, 44, 45, 46, 47].map(n =>
+            ({ id: opts.namespace + '-' + n, score: n === 44 ? 0.1 : 0.9 })).concat({ id: 'foreign-12', score: 1 }),
+    }));
+    const enabled = { ...env, AITA_CAMP_VECTORS: '1', AI: { run }, VECTOR_INDEX: { query, upsert } } as unknown as Env;
+    const blocks = [{ speaker: '苏清漪', text: '我听到了' }, { text: '未说出口' }];
+    await indexCampTurn(env, scope, 42, 'public', '七片银叶', blocks);
+    expect(await recallCampTurns(env, scope, false, '线索')).toEqual([]);
+    await indexCampTurn(enabled, scope, 42, 'public', '七片银叶', blocks);
+    await indexCampTurn(enabled, scope, 43, 'private', '青玉718', blocks);
+    expect(upsert).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(run.mock.calls)).not.toContain('未说出口');
+    expect(JSON.stringify(upsert.mock.calls)).not.toMatch(/七片银叶|青玉718|camp-test-owner|camp-long/);
+    const [pub, priv] = upsert.mock.calls.map(([rows]) => rows[0]!.namespace);
+    expect(pub).not.toEqual(priv);
+    const read = async (alone: boolean, hits: number[], owner = scope.owner) =>
+        (await campHistory(env.DB, scope.session, owner, alone, hits)).map(m => m.content);
+    expect(await read(true, [])).not.toContain('七片银叶');
+    expect(await read(true, [])).not.toContain('青玉718');
+    const hits = await recallCampTurns(enabled, scope, false, '石台的线索');
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0]![1].namespace).toBe(pub);
+    const shared = await read(false, hits);
+    expect(shared.filter(text => text === '七片银叶')).toHaveLength(1);
+    expect(shared).toContain('第45轮');
+    expect(shared).toContain('第46轮');
+    expect(shared).not.toContain('第47轮');
+    expect(shared).not.toContain('第44轮');
+    expect(shared).not.toContain('第12轮');
+    expect(shared).not.toContain('青玉718');
+    expect(await read(true, hits, 'other')).toEqual([]);
+    const aside = await read(true, await recallCampTurns(enabled, scope, true, '暗号'));
+    expect(query.mock.calls.slice(1).map(call => call[1].namespace).sort()).toEqual([pub, priv].sort());
+    expect(aside).toContain('青玉718');
+    expect(aside).toContain('七片银叶');
+    expect(aside).not.toContain('隐藏心声');
+    await recallCampTurns(enabled, { ...scope, session: 'fork' }, false, '线索');
+    expect(query.mock.calls.at(-1)![1].namespace).not.toBe(pub);
+    run.mockRejectedValueOnce(new Error('offline'));
+    expect(await recallCampTurns(enabled, scope, false, '线索')).toEqual([]);
 });
