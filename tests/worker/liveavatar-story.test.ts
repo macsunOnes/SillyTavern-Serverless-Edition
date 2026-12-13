@@ -18,7 +18,7 @@ import voiceSchema from '../../migrations/0011_aita_story_voice.sql?raw';
 import { archiveStoryVoice } from '../../src/worker/routes/story-voice-archive';
 import branchSchema from '../../migrations/0009_aita_story_branches.sql?raw';
 import suggestionSchema from '../../migrations/0007_aita_story_suggestions.sql?raw';
-import type { StoryCard, StoryEntry } from '../../src/worker/routes/story-format';
+import type { StoryCard, StoryEntry, StoryBlock } from '../../src/worker/routes/story-format';
 
 const opening = '<场景>小院|夜|静</场景>\n苏清漪：「{{user}}，进来吧。」\n<状态>30|平静|来得正好</状态>\n<选项>进屋|留在门口|向她问好</选项>';
 const reply = '<场景>小院|深夜|灯火暖</场景>\n苏清漪：「赵乾炼气圆满。」\n<状态>31|平静|他记得赵乾</状态>';
@@ -713,4 +713,81 @@ it('forks Su Qingyi from a committed turn and restores independently continued s
     expect(restored.history.map((item: {choice: string | null}) => item.choice)).toEqual([
         null, '师姐，我先请教赵乾的事。', '分支留下请师姐教剑。',
     ]);
+});
+
+it('keeps whispers out of both public prompts and restores the two camp perspectives from D1', async () => {
+    const guest = 'char-1e27b65e-2885-4b6e-b69f-d5ca07a4ee1a';
+    const night = '<场景>青冥秘境|秋夜营地|篝火与星河</场景>\n洛灵溪抱着灵宠睡熟了。\n苏清漪：「石台亮了，对吗？」\n<状态>30|担忧|隐藏心声</状态>';
+    const fixture = { card: { data: { name: '苏清漪', first_mes: opening, alternate_greetings: [night] } },
+        world: { entries: [] }, scenePolicy: 'required', optionLength: 28, subtitle: '' };
+    await env.DB.prepare("UPDATE aita_character_releases SET content_json=? WHERE character_id='suqingyi'")
+        .bind(JSON.stringify(fixture)).run();
+    await publishFixture(guest, { name: '洛灵溪', first_mes: opening }, []);
+    const prompts: string[] = [];
+    const queue: string[] = [];
+    const run = vi.fn(async (_model: unknown, input: unknown) => {
+        prompts.push(JSON.stringify(input));
+        return new Response('data: ' + JSON.stringify({ response: queue.shift() }) + '\n\ndata: [DONE]\n\n',
+            { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    async function request(route: string, payload: object, owner = 'camp-owner') {
+        const router = new Router();
+        registerStoryRoutes(router);
+        const url = new URL('https://sillytavern.test/api/liveavatar/story/' + route);
+        const execution = createExecutionContext();
+        const response = await router.dispatch({ url, execution, env: { ...env, AI: { run } as unknown as Ai },
+            identity: { subject: owner, diagnosticId: owner, expiresAt: 0 },
+            request: new Request(url, { method: 'POST', body: JSON.stringify(payload),
+                headers: { 'Content-Type': 'application/json' } }) });
+        const body = await response!.text();
+        await waitOnExecutionContext(execution);
+        return JSON.parse(body.trim().split('\n').at(-1)!);
+    }
+    const start = await request('start', { character_id: 'suqingyi', opening_id: '1', camp: true });
+    const session = start.session;
+    expect(start.turn.camp.awake).toBe(false);
+    const su = '苏清漪：「我替你保密。」\n<状态>32|安静|私下心声</状态>';
+    const luo = '洛灵溪：「我才醒呢，没听见。」\n<状态>12|困倦|独立心声</状态>';
+    const answer = '苏清漪：「看那边的符纹。」\n<状态>33|平静|自己的心声</状态>';
+    queue.push(su);
+    const rejected = await request('say', { session, audience: 'public', text: '错过同步' });
+    expect(rejected.type).toBe('error');
+    expect(prompts).toHaveLength(0);
+    const first = await request('say', { session, audience: 'private', text: '私语暗号青玉718' });
+    expect(first.type).toBe('final');
+    expect(first.turn.blocks.at(-1).text).toContain('洛灵溪');
+    await expect(request('resume', { session }, 'other')).rejects.toThrow();
+    const resumed = await request('resume', { session, sync: true });
+    expect(resumed.history.at(-1).turn.camp.awake).toBe(true);
+    queue.push(luo, answer);
+    const second = await request('say', { session, audience: 'public', text: '灵溪，你听到什么？' });
+    expect(second.turn.blocks.map((b: StoryBlock) => b.speaker)).toEqual(['洛灵溪', '苏清漪']);
+    expect(prompts[1]).toContain('只写洛灵溪');
+    expect(prompts[2]).toContain('我才醒呢');
+    const restored = await request('resume', { session });
+    expect(restored.history.at(-1).turn).toMatchObject({ status: { affinity: 33 }, camp: { guestStatus: { affinity: 12 } } });
+    queue.push(answer, luo);
+    await request('say', { session, audience: 'public', text: '师姐，你看到什么？' });
+    expect(prompts[4]).toContain('灵溪，你听到什么');
+    expect(prompts[4]).toContain('当前好感：12');
+    for (const prompt of prompts.slice(1)) expect(prompt).not.toMatch(/青玉718|替你保密|私下心声|独立心声|隐藏心声|石台亮了，对吗/);
+    queue.push(su);
+    await request('say', { session, audience: 'private', text: '还记得暗号吗？' });
+    expect(prompts[5]).toContain('青玉718');
+    expect(prompts[5]).toContain('替你保密');
+    expect(prompts[5]).not.toContain('独立心声');
+    expect(prompts).toHaveLength(6);
+    const fresh = await request('start', { character_id: 'suqingyi', opening_id: '1', camp: true });
+    queue.push(su);
+    await request('say', { session: fresh.session, audience: 'private', text: '新故事' });
+    expect(prompts[6]).not.toMatch(/青玉718|替你保密|灵溪，你听到什么/);
+    const fork = await request('fork', { session, sequence: 1 });
+    queue.push(luo, answer);
+    await request('say', { session: fork.session, audience: 'public', text: '灵溪，晚上好' });
+    expect(prompts[7]).not.toMatch(/青玉718|替你保密|灵溪，你听到什么/);
+    queue.push(su);
+    await request('say', { session: fork.session, audience: 'private', text: '还记得暗号吗？' });
+    expect(prompts[9]).toContain('青玉718');
+    expect(prompts[9]).not.toContain('灵溪，你听到什么');
+
 });
