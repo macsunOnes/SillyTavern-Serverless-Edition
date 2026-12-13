@@ -15,6 +15,7 @@ import { StorySpeech, transcribeStoryAudio } from './story-fish';
 import { storySampling, type StoryPreset } from './story-preset';
 import { readStoryMedia } from './story-media';
 import { registerStoryAchievements, stageAchievementGrants } from './story-achievements';
+import { initialObjective, advanceObjective, type Objective } from './story-objectives';
 import { storyNodeId, storyNodeUnlocks, type StoryNodeUnlock } from './story-nodes';
 
 type StorySnapshot = ReturnType<typeof clientTurn> & { node_unlocks?: StoryNodeUnlock[] };
@@ -81,6 +82,7 @@ async function startStory({ env, identity, request }: RouteContext) {
     const video = publishedOpeningVideo(character, opening.id);
     const turn = { ...clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId),
         opening_id: opening.id,
+        ...initialObjective(env, character, opening.id),
         ...(body.camp === true && { camp: await openCamp(env, character, opening.raw, playerName) }),
         ...(video && { opening_video: video }) };
     const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
@@ -473,7 +475,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     : message);
                 const lastTurn = await context.env.DB.prepare(`SELECT sequence, turn_json FROM liveavatar_story_transcript
                     WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ sequence: number; turn_json: string }>();
-                const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> & { camp?: Camp } : {};
+                const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> & { camp?: Camp; objective?: Objective } : {};
                 if (lastTurn && previousTurn.camp && previousTurn.status && story.scene) {
                     stage = 'camp';
                     const { guest, raw, observation, ...parsed } = await campReply(context.env, context.identity.diagnosticId,
@@ -482,7 +484,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         (blocks, speaker) => emit({ type: 'preview', blocks, speaker }));
                     if (signal.aborted) return;
                     const revision = crypto.randomUUID();
-                    const turn = clientTurn(parsed, revision);
+                    const turn = { ...clientTurn(parsed, revision),
+                        ...advanceObjective(context.env, story.character, previousTurn, parsed, observation.player) };
                     const { sequence } = await saveStory(context.env, story, [...history, { role: 'assistant', content: raw }],
                         [], [], revision, { choice: playerInput, raw, turn, observation });
                     saved = true;
@@ -583,7 +586,9 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const rules = card.extensions?.aita_media?.nodes;
                     const nodeHistory = rules?.length ? await storyNodeHistory(context.env, story.id) : undefined;
                     const unlocks = nodeHistory && storyNodeUnlocks(rules, nodeHistory.openingId, previousTurn, parsed, nodeHistory.seen);
-                    const snapshot = { ...turn, blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block),
+                    const snapshot = { ...turn,
+                        ...advanceObjective(context.env, story.character, previousTurn, parsed, [story.character.id]),
+                        blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block),
                         ...(unlocks?.length && { node_unlocks: unlocks }) };
                     stage = 'save';
                     const { sequence, achievements } = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,

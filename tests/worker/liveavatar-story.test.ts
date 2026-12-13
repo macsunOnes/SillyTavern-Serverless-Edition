@@ -1155,3 +1155,76 @@ it('switches historical camp sessions to scoped recall, forks and rolls back wit
     expect((await rollback('say',{session,audience:'public',text:'灵溪，天亮了吗？'})).sequence).toBe(18);
     for (const prompt of prompts.slice(-2)) expect(prompt).not.toContain('银杏五');
 });
+
+it('commits one owner objective per turn and restores the fork point without exporting the plan', async () => {
+    await installMemory();
+    const { enabled, prompts, replies } = memoryFixture();
+    const entry = await resolveCharacter(enabled, 'suqingyi');
+    const plan = { id:'night-v1', character_id:entry.id, release_id:entry.release, opening_id:'0', active:true,
+        steps:[
+            { id:'trust', name:'建立信任', observers:[entry.id], trigger:{type:'affinity_crosses',threshold:31} },
+            { id:'lake', name:'调查旧湖', observers:[entry.id], trigger:{type:'enter_scene',scene:'旧湖'} },
+        ] };
+    const call = memoryRoutes({ ...enabled, AITA_STORY_OBJECTIVES:JSON.stringify([plan]) });
+    const start = await call('start',{character_id:entry.id,objective:{completed:2}});
+    const {session} = start;
+    expect(start.turn.objective).toEqual({plan:plan.id,completed:0,total:2,current:{id:'trust',title:'建立信任'}});
+    expect(JSON.stringify(start)).not.toContain('调查旧湖');
+    replies.push(reply,reply.replace('小院','旧湖').replace('赵乾炼气圆满','这里水深'));
+    const first = await call('say',{session,text:'师姐，慢一点。'});
+    expect(first.turn.objective.completed).toBe(1);
+    const second = await call('say',{session,text:'去湖边看看。'});
+    expect(second.turn.objective).toEqual({plan:plan.id,completed:2,total:2,current:null});
+    expect(prompts.join('')).not.toContain('调查旧湖');
+    const delta = await call('resume',{session,sync:true,after_sequence:1,known_revision:first.revision});
+    expect(delta.history.at(-1).turn.objective).toEqual(second.turn.objective);
+    const fork = await call('fork',{session,sequence:1});
+    const cold = memoryRoutes(enabled);
+    expect((await cold('resume',{session:fork.session})).history.at(-1).turn.objective).toEqual(first.turn.objective);
+    expect((await cold('resume',{session})).history.at(-1).turn.objective).toEqual(second.turn.objective);
+    expect((await cold('start',{character_id:entry.id})).turn.objective).toBeUndefined();
+});
+
+it('uses actual witnesses for objectives, including the private turn that wakes a guest', async () => {
+    await installMemory();
+    const guest = 'char-1e27b65e-2885-4b6e-b69f-d5ca07a4ee1a';
+    const night = '<场景>青冥秘境|秋夜营地|篝火与星河</场景>\n洛灵溪睡熟了。\n苏清漪：「师弟。」\n<状态>30|担忧|心声</状态>';
+    const fixture = { card: { data: { name: '苏清漪', first_mes: opening, alternate_greetings: [night] } },
+        world: { entries: [] }, scenePolicy: 'required', optionLength: 28, subtitle: '' };
+    await env.DB.prepare("UPDATE aita_character_releases SET content_json=? WHERE character_id='suqingyi'")
+        .bind(JSON.stringify(fixture)).run();
+    if (!await env.DB.prepare('SELECT 1 FROM aita_character_directory WHERE character_id=?').bind(guest).first()) {
+        await publishFixture(guest, { name: '洛灵溪', first_mes: opening }, []);
+    }
+    const { enabled, prompts, replies } = memoryFixture();
+    const entry = await resolveCharacter(enabled, 'suqingyi');
+    const plan = { id:'watch-v1', character_id:entry.id, release_id:entry.release, active:true, opening_id:'1',
+        steps:[{id:'team',name:'秘密目标标题',observers:[guest,entry.id],trigger:{type:'affinity_crosses',threshold:31}}] };
+    const call = memoryRoutes({...enabled,AITA_STORY_OBJECTIVES:JSON.stringify([plan])});
+    const { session } = await call('start',{character_id:entry.id,opening_id:'1',camp:true});
+    const su = (n:number) => '苏清漪：「师弟，风凉。」\n<状态>'+n+'|安静|心声</状态>';
+    const luo = '洛灵溪：「夜深了。」\n<状态>12|困倦|心声</状态>';
+    replies.push(su(32),su(29),luo,su(33),luo);
+    const privateTurn = await call('say',{session,audience:'private',text:'青玉718',observers:[entry.id,guest]});
+    expect(privateTurn.turn.camp.awake).toBe(true);
+    expect(privateTurn.turn.objective.completed).toBe(0);
+    expect((await call('say',{session,audience:'public',text:'晚安'})).turn.objective.completed).toBe(0);
+    expect((await call('say',{session,audience:'public',text:'一起守夜'})).turn.objective.completed).toBe(1);
+    expect(prompts.join('')).not.toContain('秘密目标标题');
+    expect(prompts.slice(1).join('')).not.toContain('青玉718');
+});
+
+it('ignores invalid, ambiguous or unrelated objective plans and never attaches a plan retroactively', async () => {
+    const { enabled } = memoryFixture();
+    const entry = await resolveCharacter(enabled, 'suqingyi');
+    const plan = { id:'walk-v1', character_id:entry.id, release_id:entry.release, active:true, opening_id:'0',
+        steps:[{id:'lake',name:'去湖边',observers:[entry.id],trigger:{type:'enter_scene',scene:'旧湖'}}] };
+    for (const value of ['{', JSON.stringify([plan,plan]),JSON.stringify([{...plan,opening_id:'1'}]),
+        JSON.stringify([{...plan,release_id:'other'}]),JSON.stringify([{...plan,steps:[]}])]) {
+        const call = memoryRoutes({...enabled,AITA_STORY_OBJECTIVES:value});
+        expect((await call('start',{character_id:entry.id})).turn.objective).toBeUndefined();
+    }
+    const {session} = await memoryRoutes(enabled)('start',{character_id:entry.id});
+    const call = memoryRoutes({...enabled,AITA_STORY_OBJECTIVES:JSON.stringify([plan])});
+    expect((await call('say',{session,text:'你好',objective:plan})).turn.objective).toBeUndefined();
+});
