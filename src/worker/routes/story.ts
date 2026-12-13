@@ -6,7 +6,7 @@ import { actionSet, blocksFor, clientTurn, expandStoryNames, normalizeStoryReply
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
-import { openingCatalog, publicCharacter, publishedOpeningVideo, publishedSceneVideos, resolveCharacter, storyCatalog, storyCover,
+import { openingCatalog, publicCharacter, publishedOpeningImagePath, publishedOpeningVideo, publishedSceneVideos, resolveCharacter, storyCatalog, storyCover,
     type StoryCharacter, type StoryContent } from './story-characters';
 import { archiveStoryVoice, registerStoryVoiceArchive } from './story-voice-archive';
 import { StorySpeech, transcribeStoryAudio } from './story-fish';
@@ -33,14 +33,11 @@ type StoryOpening = { opening_id?: string; scene?: string[]; opening_video?: unk
 function storyMedia(character: StoryCharacter, opening?: StoryOpening) {
     const id = opening?.opening_id;
     const location = opening?.scene?.[0];
-    const image = id && character.card.data.extensions?.aita_media?.openings?.[id]?.image_asset;
+    const image = id && publishedOpeningImagePath(character, id);
     return {
         opening_video: opening?.opening_video,
         scene_videos: publishedSceneVideos(character, id, location),
-        opening_image: image && location ? {
-            path: '/story/opening-image/' + [character.id, character.release, id].map(encodeURIComponent).join('/'),
-            location,
-        } : null,
+        opening_image: image && location ? { path: image, location } : null,
     };
 }
 

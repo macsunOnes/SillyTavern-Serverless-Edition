@@ -259,6 +259,17 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
     const published = await env.DB.prepare('SELECT content_json FROM aita_character_releases WHERE release_id = ?')
         .bind(release_id).first<{ content_json: string }>();
     expect(JSON.parse(published!.content_json).card.data.extensions.aita_media.openings).toEqual(media.openings);
+    const preview = (await storyCatalog(env)).find(character => character.id === 'opening-media')!.openings;
+    expect(preview[0]).toMatchObject({
+        id: '0', title: names[0], preview: expect.any(String), affinity: expect.any(Number), mood: expect.any(String),
+        image_path: `/story/opening-image/opening-media/${release_id}/0`,
+    });
+    expect(preview[0]).not.toHaveProperty('thought');
+    expect(preview[0]!.preview).not.toContain('<状态>');
+    expect(preview[1]).not.toHaveProperty('image_path');
+    expect(preview[2]).toMatchObject({
+        id: '2', title: names[0], image_path: `/story/opening-image/opening-media/${release_id}/2`,
+    });
     const sceneVideos = Object.fromEntries(names.map((name, index) =>
         [name, '/story/scene-video/opening-media/' + release_id + '/' + assets[index + 2]!.id]));
     const cases = [
@@ -615,4 +626,19 @@ it('commits and inherits story unlocks and grants a versioned achievement once p
     expect((await send('/' + character_id + '/draft', { revision: 2, active_release: published!.release_id }, 'DELETE')).status).toBe(200);
     expect(await (await app(catalog, undefined, secondToken)).json()).toMatchObject({ achievements: [claimed] });
     expect((await app(achievement + '/reward/0', undefined, secondToken)).status).toBe(200);
+});
+
+it('publishes explicit work metadata independently of world names and never leaks private lore', async () => {
+    const work = { id: 'example', title: '问道', summary: '同门相遇' };
+    const content = { ...draft, world: { ...draft.world, name: '私有辅助书' } };
+    expect((await send('/sample/draft', { ...content, work: { ...work, id: 'a/b' } }, 'PUT')).status).toBe(400);
+    for (const key of ['alpha', 'beta', 'solo']) {
+        expect((await send('/' + key + '/draft', { ...content, work: key === 'solo' ? undefined : work }, 'PUT')).status).toBe(200);
+        expect((await send('/' + key + '/publish', { revision: 1, active_release: null })).status).toBe(200);
+    }
+    const rows = await storyCatalog(env);
+    expect(rows.filter(row => row.work_id === 'example').map(row => row.id)).toEqual(['alpha', 'beta']);
+    expect(rows[0]).toMatchObject({ work_title: work.title, work_summary: work.summary });
+    expect(rows[2]).not.toHaveProperty('work_id');
+    expect(JSON.stringify(rows)).not.toContain('私有辅助书');
 });

@@ -199,7 +199,16 @@ function parseDraft(input: Input): DraftContent {
     const preset = parseStoryPreset(input.preset);
     const cover = imageDigest(input.cover);
     const voice = voiceReference(input.voice);
+    let work: StoryContent['work'];
+    if (input.work != null) {
+        const fields = object(input.work, '作品');
+        const id = requireString(fields.id, '作品 ID', 64);
+        const title = requireString(fields.title, '作品名', 60).trim();
+        if (!/^[a-z0-9][a-z0-9_-]*$/u.test(id) || !title) throw new HttpError(400, '请检查作品 ID 与作品名。');
+        work = { id, title, summary: fields.summary ? requireString(fields.summary, '作品简介', 160).trim() : '' };
+    }
     return {
+        ...(work && { work }),
         ...(preset ? { preset } : {}), ...(cover ? { cover } : {}), ...(voice ? { voice } : {}),
         card: card as unknown as { data: StoryCard },
         world: { ...world, entries: entries as StoryEntry[] },
