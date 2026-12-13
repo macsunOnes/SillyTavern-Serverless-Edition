@@ -804,6 +804,7 @@ function ensureCharChatTree(char) {
                     name: '主线',
                     parentBranchId: null,
                     forkFromNodeId: null,
+                    pendingOpeningVideo: true,
                     nodes: [
                         {
                             id: 'node_0',
@@ -1014,7 +1015,7 @@ async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText 
     tree.branches[newBranchId] = {
         id: newBranchId,
         name: fork?.title ?? draftFork?.name ?? `分支 ${branchCount}（从第 ${idx + 1} 条消息）`,
-        ...(fork && { publishedSession: fork.session, main_chat: fork.main_chat, sceneVideos: srcBranch.sceneVideos }),
+        ...(fork && { publishedSession: fork.session, main_chat: fork.main_chat, sceneVideos: srcBranch.sceneVideos, openingImage: srcBranch.openingImage }),
         ...(draftFork && { draftStoryId: draftFork.id, draftRevision: draftFork.revision, main_chat: draftFork.main_chat }),
         parentBranchId: sourceBranchId,
         forkFromNodeId: nodeId,
@@ -1406,7 +1407,8 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         }
         const id = uidGen('branch');
         const created = { id, name: title || '故事', openingId: history[0]?.turn?.opening_id ?? openingId,
-            publishedSession: session, main_chat: parent, sceneVideos: storyMedia?.scene_videos ?? character?.scene_videos, nodes };
+            publishedSession: session, main_chat: parent, sceneVideos: storyMedia?.scene_videos ?? character?.scene_videos,
+            openingImage: storyMedia?.opening_image, nodes };
         tree.branches[id] = created;
         return created;
     }
@@ -1550,7 +1552,7 @@ function bindPlaytestOpeningVideo(aside, branch, video) {
         showPlaytestVideo(aside, video.path, '开场视频', autoplay, trigger);
     };
     trigger.onclick = () => play(false);
-    if (branch.pendingOpeningVideo && video.autoplay) play(true);
+    if (branch.pendingOpeningVideo) play(true);
     delete branch.pendingOpeningVideo;
 }
 
@@ -1606,7 +1608,19 @@ function showPlaytestSceneIdle(aside, char, branch, location) {
     const media = char.data.extensions?.aita_media;
     const index = branch.openingId ?? state.chatTrees[char._id]?.greetingIdx ?? 0;
     const greeting = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][index];
-    const openingIdle = openingSceneName(greeting) === location ? media?.openings?.[index]?.idle_asset : undefined;
+    const opening = openingSceneName(greeting) === location ? media?.openings?.[index] : undefined;
+    const poster = aside.querySelector('[data-story-scene-image]');
+    const publishedImage = branch.openingImage;
+    const image = branch.publishedSession
+        ? (publishedImage?.location === location && publishedImage.path?.startsWith('/story/opening-image/')
+            ? '/v1' + publishedImage.path : '')
+        : (opening?.image_asset ? ApiService.characterMediaPath('opening_image', opening.image_asset) : '');
+    if (poster && poster.getAttribute('src') !== (image || null)) {
+        poster.onerror = () => poster.removeAttribute('src');
+        if (image) poster.src = image;
+        else poster.removeAttribute('src');
+    }
+    const openingIdle = opening?.idle_asset;
     const asset = openingIdle ?? media?.scenes?.[location];
     const released = branch.sceneVideos?.[location];
     const path = branch.publishedSession
@@ -1681,7 +1695,7 @@ function renderRightSidebar() {
         <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden ${appPreview ? 'story-preview-viewport' : ''}">
           <div class="w-full h-full flex flex-col overflow-hidden ${appPreview ? 'story-preview' : ''}">
             ${appPreview && previewBackground ? `<img class="story-preview-cover" src="${escapeHtml(previewBackground)}" alt="" aria-hidden="true">` : ''}
-            ${appPreview ? '<video data-story-scene-video class="story-preview-cover" muted loop playsinline aria-hidden="true" style="opacity: 0"></video>' : ''}
+            ${appPreview ? '<img data-story-scene-image class="story-preview-cover" alt="" aria-hidden="true"><video data-story-scene-video class="story-preview-cover" muted loop playsinline aria-hidden="true" style="opacity: 0"></video>' : ''}
             <!-- Chat Header -->
             <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
               <div class="flex items-center gap-2.5 min-w-0">
@@ -1867,6 +1881,7 @@ function renderRightSidebar() {
         tree.greetingIdx = (gIdx + delta + allGreetings.length) % allGreetings.length;
         if (branch.nodes[0] && branch.nodes[0].role === 'char') {
             branch.openingId = tree.greetingIdx;
+            branch.pendingOpeningVideo = branch.nodes.length === 1;
             branch.nodes[0].content = allGreetings[tree.greetingIdx];
         }
         saveState();
@@ -3420,7 +3435,7 @@ function mediaTile(title, label, asset, cover) {
         ? ApiService.characterMediaPath(asset.kind, asset.id) : '');
     return `<button type="button" class="${mediaSlotClass}${asset || cover ? '' : ' border-dashed'}"
         aria-label="${escapeHtml(label)}" title="${escapeHtml(title)}">${image
-    ? `<img src="${escapeHtml(image)}" alt="" class="absolute inset-0 h-full w-full object-cover" loading="lazy">`
+    ? `<img src="${escapeHtml(image)}" alt="" class="absolute inset-0 h-full w-full object-cover${asset?.kind === 'opening_image' ? ' object-top' : ''}" loading="lazy">`
     : `<span aria-hidden="true" class="text-xl text-indigo-600 dark:text-indigo-400">${asset ? '▷' : '+'}</span>`}</button>`;
 }
 
@@ -3640,20 +3655,15 @@ function renderOpeningMedia(row, char) {
         group.innerHTML = `<h4 class="text-xs font-semibold text-slate-700 dark:text-slate-200">${label}</h4>
           ${mediaTile(asset?.name ?? label, (asset ? '更换' : '添加') + label, asset)}
           ${asset ? `<p class="w-24 truncate text-xs text-slate-500" title="${escapeHtml(asset.name)}">${!id ? '继承 · ' : ''}${escapeHtml(asset.name)}</p>` : ''}
-          ${field === 'asset' && id ? `<label class="block text-xs text-slate-500">播放方式
-            <select class="block max-w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1 py-1 text-xs">
-              <option value="manual">手动播放</option>
-              <option value="auto" ${binding.autoplay ? 'selected' : ''}>自动播放</option>
-            </select></label>` : ''}`;
-        const mode = group.querySelector('select');
-        async function update(selected, autoplay = mode?.value === 'auto') {
+          ${field === 'asset' && id ? '<p class="text-xs text-slate-500">新开场自动播放</p>' : ''}`;
+        async function update(selected) {
             await editCharacterMedia(char, target => {
                 const opening = target.openings[index] ??= {};
                 const previousId = opening[field];
                 if (selected) {
                     registerMediaAsset(target, selected);
                     opening[field] = selected.id;
-                    if (field === 'asset') opening.autoplay = autoplay;
+                    if (field === 'asset') opening.autoplay = true;
                 } else {
                     delete opening[field];
                     if (field === 'asset') delete opening.autoplay;
@@ -3670,13 +3680,6 @@ function renderOpeningMedia(row, char) {
         }
         group.querySelector('button').onclick = () => showMediaPicker(kind, label, asset, update,
             id ? () => update(undefined) : undefined);
-        if (mode) mode.onchange = async () => {
-            mode.disabled = true;
-            try { await update(asset); } catch (error) {
-                mode.value = binding.autoplay ? 'auto' : 'manual';
-                showToast(error.message, 'error');
-            } finally { mode.disabled = false; }
-        };
         row.append(group);
     }
 }

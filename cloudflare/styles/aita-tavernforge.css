@@ -77,6 +77,12 @@
     object-fit: cover;
     object-position: center 18%;
 }
+[data-story-scene-image] {
+    object-position: center top;
+}
+[data-story-scene-image]:not([src]) {
+    display: none;
+}
 .story-preview::after {
     content: '';
     z-index: -1;
