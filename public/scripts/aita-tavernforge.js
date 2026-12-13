@@ -3141,7 +3141,7 @@ function updateCharTotalTokens(char) {
 const characterMediaKinds = {
     vlog: ['Vlog', 'video/webm,.webm'], avatar: ['头像', 'image/jpeg,image/png'], card: ['卡牌', 'image/jpeg,image/png'],
     scene_idle: ['场景待机', 'video/webm,.webm'], opening_video: ['开场视频', 'video/webm,.webm'], node_video: ['节点视频', 'video/webm,.webm'],
-    achievement_badge: ['成就展示图', 'image/jpeg,image/png'], reward_card: ['专属收藏卡', 'image/jpeg,image/png'],
+    opening_image: ['场景图', 'image/jpeg,image/png'], achievement_badge: ['成就展示图', 'image/jpeg,image/png'], reward_card: ['专属收藏卡', 'image/jpeg,image/png'],
     reward_video: ['专属视频', 'video/webm,.webm'], reward_voice: ['专属语音', 'audio/mpeg,.mp3'],
 };
 const storyRewardKinds = new Set(['reward_video', 'reward_voice', 'reward_card']);
@@ -3529,6 +3529,7 @@ function showMediaPicker(kind, label, selected, apply, clear) {
 }
 
 function mediaAssetIsUsed(media, { kind, id }) {
+    if (kind === 'opening_image') return Object.values(media.openings).some(opening => opening.image_asset === id);
     if (kind === 'opening_video') return Object.values(media.openings).some(opening => opening.asset === id);
     if (kind === 'scene_idle') return Object.values(media.scenes ?? {}).includes(id)
         || Object.values(media.openings).some(opening => opening.idle_asset === id);
@@ -3625,7 +3626,12 @@ function renderOpeningMedia(row, char) {
     const inherited = media?.scenes?.[openingSceneName(greeting)];
     row.className = mediaSlotsClass;
     row.innerHTML = '';
-    for (const [kind, field, label] of [['scene_idle', 'idle_asset', '循环待机视频'], ['opening_video', 'asset', '开场视频']]) {
+    const slots = [
+        ['opening_image', 'image_asset', '场景图'],
+        ['scene_idle', 'idle_asset', '循环待机视频'],
+        ['opening_video', 'asset', '开场视频'],
+    ];
+    for (const [kind, field, label] of slots) {
         const id = binding?.[field];
         const asset = media?.assets.find(item => item.kind === kind && item.id === (id ?? (kind === 'scene_idle' ? inherited : undefined)));
         const group = document.createElement('section');
@@ -3651,7 +3657,7 @@ function renderOpeningMedia(row, char) {
                 } else {
                     delete opening[field];
                     if (field === 'asset') delete opening.autoplay;
-                    if (!opening.asset && !opening.idle_asset) delete target.openings[index];
+                    if (!opening.asset && !opening.idle_asset && !opening.image_asset) delete target.openings[index];
                 }
                 if (previousId && previousId !== selected?.id && !mediaAssetIsUsed(target, { kind, id: previousId })) {
                     target.assets = target.assets.filter(item => item.kind !== kind || item.id !== previousId);

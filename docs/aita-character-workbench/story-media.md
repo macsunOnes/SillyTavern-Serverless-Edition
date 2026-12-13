@@ -18,13 +18,15 @@ Studio 候选按 WebM 规格接收新视频。正式发布按 [视频架构与�
 - Studio 使用管理员登录，通过 `/api/aita-content/media/:kind` 上传和选择素材。App 使用 aita 账号，按故事固定的角色发布版本读取 `/v1/story/opening-video/:id/:release/:opening` 和 `/v1/story/scene-video/:id/:release/:asset`。媒体支持单范围读取。
 - `POST /v1/story/start` 和非 `unchanged` 的增量恢复响应返回 `story_media`。其中 `opening_video` 包含相对 API 路径 `path` 与 `autoplay`，`scene_videos` 按地点给出相对 API 路径。开场在 `aita_media.openings[开场序号].idle_asset` 绑定待机。Worker 使用故事第 0 条记录保存的开场和当时的初始地点，将待机覆盖到该故事的 `story_media.scene_videos`。恢复和分支沿用原故事的开场。客户端按原协议缓存媒体引用。
 
+主开场和每条备选开场各有独立的「场景图」素材位，可以上传、复用、预览或移除。场景图引用随角色版本保存。
+
 ## 上传格式
 
 | 素材用途 | Studio 接收格式 | 限制 |
 | --- | --- | --- |
 | 开场视频、Vlog、节点视频和成就视频 | WebM，VP8，有声用 Opus | 单文件最大 24 MiB。节点视频和专属奖励在对应阶段开放。 |
 | 场景待机 | WebM，VP8 | 单文件最大 24 MiB，移除音轨。取景和循环规格按场景交付约定。 |
-| 头像、卡牌、成就展示图、专属收藏卡 | JPEG 或 PNG | 单文件最大 5 MiB。 |
+| 开场场景图、头像、卡牌、成就展示图、专属收藏卡 | JPEG 或 PNG | 单文件最大 5 MiB。 |
 | 专属语音 | MP3 | 单文件最大 8 MiB。 |
 | 角色封面 | JPEG | Studio 保存时沿用角色封面的 JPEG 转换和入库流程。 |
 
