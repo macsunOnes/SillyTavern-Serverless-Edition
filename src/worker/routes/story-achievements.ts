@@ -57,8 +57,9 @@ function disclosedAchievement(character: string, definition: StoryAchievement, g
 }
 
 export function stageAchievementGrants(env: Env, story: { id: string; lease: string; character: { release: string } },
-    definitions: StoryAchievement[] | undefined, unlocks: StoryNodeUnlock[] | undefined, awardedAt: number) {
+    definitions: StoryAchievement[] | undefined, unlocks: StoryNodeUnlock[] | undefined, awardedAt: number, objectiveId?: string) {
     const ids = new Set(unlocks?.flatMap(node => node.achievement_id ? [node.achievement_id] : []));
+    if (objectiveId) ids.add(objectiveId);
     const earned = definitions?.filter(achievement => ids.has(achievement.id));
     if (!earned?.length) return undefined;
     // The story lease and the INSERT live in the same D1 batch as the completed transcript.

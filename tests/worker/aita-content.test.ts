@@ -1,3 +1,4 @@
+import objectiveSchema from '../../migrations/0015_aita_objectives.sql?raw';
 import { applyD1Migrations, createExecutionContext, env } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
 import schema from '../../migrations/0001_single_instance.sql?raw';
@@ -54,7 +55,7 @@ beforeAll(async () => {
     await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema],
         ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema],
         ['0006_aita_character_publication.sql', publication], ['0009_aita_story_branches.sql', branchSchema],
-        ['0010_aita_studio_draft_stories.sql', draftStories], ['0012_aita_story_achievements.sql', achievementSchema]]
+        ['0010_aita_studio_draft_stories.sql', draftStories], ['0012_aita_story_achievements.sql', achievementSchema], ['0015_aita_objectives.sql',objectiveSchema]]
         .map(([name, text]) => ({ name: name!, queries: text!.split(';').map(sql => sql.trim()).filter(Boolean) })));
     await createStoryTestAccounts();
 });
@@ -615,4 +616,35 @@ it('commits and inherits story unlocks and grants a versioned achievement once p
     expect((await send('/' + character_id + '/draft', { revision: 2, active_release: published!.release_id }, 'DELETE')).status).toBe(200);
     expect(await (await app(catalog, undefined, secondToken)).json()).toMatchObject({ achievements: [claimed] });
     expect((await app(achievement + '/reward/0', undefined, secondToken)).status).toBe(200);
+});
+
+it('persists scoped objective drafts, publishes atomically and preserves old releases', async () => {
+    await send('/lead/draft',draft,'PUT');
+    const {release_id} = await (await send('/lead/publish',{revision:1,active_release:null})).json<{release_id:string}>();
+    const path = '/objectives?work=novel';
+    const publish = (revision:number,who=actor as Env) => send('/objectives/publish?work=novel',{revision},'POST',who);
+    const asset = 'c'.repeat(64);
+    const plans = [{id:'entry',character_id:'lead',release_id,opening_id:'0',active:true,dynamic:true,
+        steps:[{id:'step',name:'相遇',observers:['lead'],trigger:{type:'enter_scene',scene:'桥头'},achievement_id:'obj-visit'}],
+        achievements:[{id:'obj-visit',name:'赴约',description:'见面',rewards:[{kind:'reward_card',name:'约定',asset}]}]}];
+    const save = (revision:number,items=plans) => send(path,{revision,plans:items},'PUT',editor);
+    expect((await save(0)).status).toBe(200);
+    expect((await save(0)).status).toBe(409);
+    const get = await worker.fetch(new Request(root+'/api/aita-content'+path) as Parameters<typeof worker.fetch>[0],actor,createExecutionContext());
+    expect(await get.json()).toMatchObject({plans,revision:1,published_revision:0});
+    expect((await publish(1,editor)).status).toBe(403);
+    expect((await publish(1)).status).toBe(422);
+    await env.BUCKET.put('aita-character-media/reward_card/'+asset,'card');
+    expect((await publish(1)).status).toBe(200);
+    expect((await publish(1)).status).toBe(200);
+    const rows = () => env.DB.prepare('SELECT id,active FROM aita_objective_releases ORDER BY revision').all();
+    const first = (await rows()).results[0]!;
+    expect(first.active).toBe(1);
+    expect((await save(1)).status).toBe(200);
+    expect((await publish(1)).status).toBe(409);
+    expect((await publish(2)).status).toBe(200);
+    expect((await rows()).results).toMatchObject([{id:first.id,active:0},{active:1}]);
+    expect((await save(2,[])).status).toBe(200);
+    expect((await publish(3)).status).toBe(200);
+    expect((await rows()).results.map(r=>r.active)).toEqual([0,0]);
 });
