@@ -1,3 +1,4 @@
+import { processMemory } from './routes/story-memory';
 import { processCampJobs } from './routes/story-camp-vectors';
 import { HttpError, json, withSecurityHeaders } from './http';
 import { Router } from './router';
@@ -66,7 +67,10 @@ function mayFallBackToAssets(request: Request): boolean {
 
 export default {
     async scheduled(_event, env) {
-        if (env.AITA_STORY_DATA) await processCampJobs({ ...env, DB: env.AITA_STORY_DATA });
+        if (env.AITA_STORY_DATA) {
+            const story = { ...env, DB: env.AITA_STORY_DATA };
+            await Promise.all([processCampJobs(story), processMemory(story)]);
+        }
     },
     async fetch(request, env, execution): Promise<Response> {
         const url = new URL(request.url);

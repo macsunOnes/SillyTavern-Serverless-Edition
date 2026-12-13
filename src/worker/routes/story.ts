@@ -1,5 +1,6 @@
+import { memoryEvidence, memoryInstalled, memoryLive, recentMemory, processMemory, observerSnapshot, type Observation } from './story-memory';
 import { campVectorsEnabled, processCampJobs } from './story-camp-vectors';
-import { openCamp, campReply, campHistory, type Camp } from './story-camp';
+import { openCamp, campReply, campHistory, campGuestId, type Camp } from './story-camp';
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
@@ -130,7 +131,7 @@ async function releaseStory(env: Env, story: Pick<ActiveStory, 'id' | 'lease'>) 
 }
 
 async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], options: string[], shown: string[],
-    actionSetId: string, completed?: { choice: string; raw: string; turn: StorySnapshot }) {
+    actionSetId: string, completed?: { choice: string; raw: string; turn: StorySnapshot; observation?: Observation }) {
     const update = env.DB.prepare(`UPDATE liveavatar_story_turns SET history_json = ?, options_json = ?,
         shown_json = ?, action_set_id = ?, scene_json = COALESCE(?, scene_json),
         title = CASE WHEN title = '' THEN COALESCE(?, '') ELSE title END,
@@ -139,11 +140,15 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
             completed ? JSON.stringify(completed.turn.scene) : null,
             completed?.choice.slice(0, 64) ?? null, completed ? Date.now() : null, story.id, story.lease);
     const statements = [update];
+    const installed = memoryInstalled(env);
+    const snapshot = installed && completed ? observerSnapshot(completed.observation ?? {
+        player: [story.character.id], blocks: completed.turn.blocks.map(() => [story.character.id]),
+    }) : null;
     if (completed) statements.push(env.DB.prepare(`INSERT INTO liveavatar_story_transcript
-        (session_id, sequence, choice, raw, turn_json)
-        SELECT id, COALESCE((SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = id), -1) + 1, ?, ?, ?
+        (session_id, sequence, choice, raw, turn_json${installed ? ', memory_observers' : ''})
+        SELECT id, COALESCE((SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = id), -1) + 1, ?, ?, ?${installed ? ', ?' : ''}
         FROM liveavatar_story_turns WHERE id = ? AND lease = ? RETURNING sequence`)
-        .bind(completed.choice, completed.raw, JSON.stringify(completed.turn), story.id, story.lease));
+        .bind(completed.choice, completed.raw, JSON.stringify(completed.turn), ...(installed ? [snapshot] : []), story.id, story.lease));
     const grants = stageAchievementGrants(env, story, story.character.card.data.extensions?.aita_media?.achievements,
         completed?.turn.node_unlocks, Date.now());
     if (grants) statements.push(grants);
@@ -219,9 +224,9 @@ async function forkStory(context: RouteContext) {
             .bind(id, owner, JSON.stringify(history.slice(-21)), JSON.stringify(snapshot.options),
                 JSON.stringify(snapshot.options), Date.now(), title, character.id, character.release,
                 JSON.stringify(snapshot.scene), revision, session, sequence),
-        env.DB.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, choice, raw, turn_json)
-            SELECT ?, sequence, choice, raw, CASE WHEN sequence = ? THEN ? ELSE turn_json END
-            FROM liveavatar_story_transcript WHERE session_id = ? AND sequence <= ?`)
+        env.DB.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, choice, raw, turn_json${memoryInstalled(env) ? ', memory_observers' : ''})
+            SELECT ?, sequence, choice, raw, CASE WHEN sequence = ? THEN ? ELSE turn_json END${memoryInstalled(env) ? ', memory_observers' : ''}
+            FROM liveavatar_story_transcript WHERE session_id = ? AND sequence <= ? ORDER BY sequence`)
             .bind(id, sequence, JSON.stringify(snapshot), session, sequence),
         ...(env.AITA_STORY_VOICE ? [env.DB.prepare(`INSERT INTO aita_story_voice
             (session_id, sequence, segment, audio_id, blocks_json)
@@ -453,11 +458,17 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
             const emit = (event: Record<string, unknown>) => {
                 if (!signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
             };
+            const indexTurn = (sequence?: number) => {
+                if (sequence !== undefined && memoryInstalled(context.env)) {
+                    context.execution.waitUntil(processMemory(context.env, { session: story.id, sequence })
+                        .catch(() => console.warn('story.memory.write_failed')));
+                }
+            };
             const complete = async () => {
                 const playerInput = history.at(-1)?.content ?? '';
                 const lastReply = story.history.at(-1)?.content ?? '';
                 const lastDialogue = storyDialogueSignature(blocksFor(lastReply, card.name, true));
-                const dialogueHistory = history.map(message => message.role === 'assistant'
+                let dialogueHistory = history.map(message => message.role === 'assistant'
                     ? { ...message, content: storyNarrative(message.content) || message.content }
                     : message);
                 const lastTurn = await context.env.DB.prepare(`SELECT sequence, turn_json FROM liveavatar_story_transcript
@@ -465,7 +476,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> & { camp?: Camp } : {};
                 if (lastTurn && previousTurn.camp && previousTurn.status && story.scene) {
                     stage = 'camp';
-                    const { guest, raw, ...parsed } = await campReply(context.env, context.identity.diagnosticId,
+                    const { guest, raw, observation, ...parsed } = await campReply(context.env, context.identity.diagnosticId,
                         story.id, story.character, previousTurn.camp, previousTurn.status, story.scene, playerInput, audience, lastTurn.sequence,
                         (who, messages) => streamCompletion(context, messages, 512, signal, () => {}, who.preset),
                         (blocks, speaker) => emit({ type: 'preview', blocks, speaker }));
@@ -473,8 +484,9 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const revision = crypto.randomUUID();
                     const turn = clientTurn(parsed, revision);
                     const { sequence } = await saveStory(context.env, story, [...history, { role: 'assistant', content: raw }],
-                        [], [], revision, { choice: playerInput, raw, turn });
+                        [], [], revision, { choice: playerInput, raw, turn, observation });
                     saved = true;
+                    indexTurn(sequence);
                     if (sequence !== undefined && campVectorsEnabled(context.env)) {
                         context.execution.waitUntil(processCampJobs(context.env, { session: story.id, sequence })
                             .catch(() => console.warn('camp.vector.write_failed')));
@@ -495,6 +507,18 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 if (audience !== undefined) throw new HttpError(409, '请同步守夜故事后再发送。');
                 const previousStatus = previousTurn.status;
                 emit({ type: 'preview', blocks: [] });
+                const scope = { session: story.id, owner: context.identity.diagnosticId };
+                if (memoryLive(context.env, story.id) && lastTurn?.sequence) {
+                    dialogueHistory = await recentMemory(context.env.DB, scope, [story.character.id]);
+                    if (lastTurn.sequence < 10) {
+                        const opening = await context.env.DB.prepare('SELECT raw FROM liveavatar_story_transcript WHERE session_id=? AND sequence=0')
+                            .bind(story.id).first<string>('raw');
+                        if (opening) dialogueHistory.unshift({ role: 'assistant', content: storyNarrative(expandStoryNames(opening, card.name, playerName)) });
+                    }
+                    dialogueHistory.push({ role: 'user', content: playerInput });
+                }
+                const evidence = await memoryEvidence(context.env, scope,
+                    [story.character.id], playerInput, lastTurn?.sequence ?? 0);
                 for (const budget of [768, 1024]) {
                     if (signal.aborted) return;
                     const retry = budget === 1024;
@@ -521,7 +545,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         if (!listed) format = { scenePolicy: 'inherit' };
                     }
                     const instruction = storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry);
-                    const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory, instruction, false, playerName, story.character.preset);
+                    const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory, instruction + evidence, false, playerName, story.character.preset);
                     stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
@@ -563,6 +587,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const { sequence, achievements } = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
                         actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
                     saved = true;
+                    indexTurn(sequence);
                     console.info('Story continuation saved', { session: story.id, sequence, attempt,
                         archivedSceneFallback: format !== story.character });
                     speech?.feed(storyDisplayBlocks(parsed.blocks, card), true);
@@ -672,7 +697,7 @@ async function suggestReplies(context: RouteContext) {
     const playerName = storyPlayerName(body.player_name);
     const settings = await readStorySuggestionSettings(context.env.STORY_CATALOG ?? context.env.DB);
     const persona = body.mode === 'impersonate' ? '' : await boundStoryPersona(context.env.DB, session, owner);
-    const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, settings.version, playerName ?? '', persona]);
+    const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, memoryLive(context.env, session), settings.version, playerName ?? '', persona]);
     const row = await context.env.DB.prepare(`SELECT story.history_json, story.scene_json, story.character_id, story.release_id,
             COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json, opening.raw AS opening_raw, json_extract(opening.turn_json, '$.camp.awake') AS camp
         FROM liveavatar_story_turns story
@@ -685,7 +710,7 @@ async function suggestReplies(context: RouteContext) {
         .first<{ history_json: string; scene_json: string | null; character_id: string;
             release_id: string; revision: string; opening_raw: string | null; camp: number | null; suggestions_json: string | null }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
-    const saved = row.suggestions_json ? JSON.parse(row.suggestions_json) as SavedBatch : null;
+    const saved = row.suggestions_json && !memoryLive(context.env, session) ? JSON.parse(row.suggestions_json) as SavedBatch : null;
     if (body.mode !== 'impersonate' && !previous.length && saved) {
         const suggestions = saved.suggestions;
         const events = [...suggestions.map(suggestionEvent), { type: 'done' }];
@@ -694,8 +719,11 @@ async function suggestReplies(context: RouteContext) {
 
     const character = await resolveCharacter(context.env, row.character_id, row.release_id);
     return generateStorySuggestions(context, {
-        character, history: row.camp != null ? await campHistory(context.env.DB, session, owner, false)
-            : JSON.parse(row.history_json) as StoryMessage[], openingRaw: row.camp != null ? null : row.opening_raw,
+        character, history: memoryLive(context.env, session)
+            ? await recentMemory(context.env.DB, { session, owner }, row.camp != null ? [character.id, campGuestId] : [character.id])
+            : row.camp != null ? await campHistory(context.env.DB, session, owner, false)
+                : JSON.parse(row.history_json) as StoryMessage[],
+        openingRaw: row.camp != null ? null : row.opening_raw,
         scene: row.scene_json ? JSON.parse(row.scene_json) as string[] : undefined,
         impersonate: body.mode === 'impersonate', playerName, persona, settings, previous, saved,
         persist: async value => {

@@ -1,3 +1,5 @@
+import memorySchema from '../../migrations/0014_story_memory.sql?raw';
+import { processMemory, backfillMemory, memoryEvidence, recentMemory, observerSnapshot } from '../../src/worker/routes/story-memory';
 import vectorSchema from '../../migrations/0013_aita_camp_vectors.sql?raw';
 import { processCampJobs, recallCampTurns } from '../../src/worker/routes/story-camp-vectors';
 import { campHistory } from '../../src/worker/routes/story-camp';
@@ -982,4 +984,173 @@ it('batches scheduled embeddings without mixing the private and public vectors',
     await tick();
     expect(deleteByIds).toHaveBeenCalledTimes(1);
     expect(deleteByIds.mock.calls[0]![0].sort()).toEqual(batch.map(item => item.id).sort());
+});
+
+it('backfills speech only and rechecks every recalled segment after entry, exit, edit and deletion', async () => {
+    const session = crypto.randomUUID();
+    const scope = { session, owner: 'reader' };
+    const db = env.DB;
+    await db.prepare(`INSERT INTO liveavatar_story_turns(id,owner,history_json,options_json,shown_json,expires_at)
+        VALUES (?,'reader','[]','[]','[]',0)`).bind(session).run();
+    const insert = db.prepare(`INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,raw,turn_json) VALUES (?,?,?,'',?)`);
+    await insert.bind(session, 0, null, '{"blocks":[]}').run();
+    await insert.bind(session, 1, '井边', JSON.stringify({ blocks: [{ text:'旁白' }, { speaker:'师姐', text:'约好了' }],
+        status: { thought: '不公开' } })).run();
+    await installMemory();
+    const cursor = await db.prepare('SELECT scanned,stop FROM aita_memory_cursor').first<{ scanned:number; stop:number }>();
+    for (let n=0; n<=Math.ceil(cursor!.stop / 32); n++) await backfillMemory(db);
+    const count = () => db.prepare('SELECT count(*) n FROM aita_memory_events WHERE session_id=? AND revoked=0').bind(session).first('n');
+    expect(await count()).toBe(2);
+    const guests = ['suqingyi', 'guest'];
+    const lead = ['suqingyi'];
+    const permissions = observerSnapshot({ player: lead, blocks: [lead, guests] });
+    await db.prepare(`INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,raw,turn_json,memory_observers)
+        VALUES (?,2,?,'',?,?)`).bind(session, '私语', JSON.stringify({ blocks: [
+        { speaker:'师姐', text:'青玉' }, { speaker:'师妹', text:'七片' },
+    ] }), permissions).run();
+    expect(await count()).toBe(5);
+    expect(JSON.stringify(await recentMemory(db, scope, guests))).not.toMatch(/私语|青玉|井边/);
+    expect(JSON.stringify(await recentMemory(db, scope, guests))).toContain('七片');
+    expect(JSON.stringify(await recentMemory(db, scope, lead))).toContain('私语');
+    const { enabled, vectors, inputs, remove, query } = memoryFixture();
+    for (const sequence of [1,2]) await processMemory(enabled, { session, sequence });
+    expect(inputs.join()).not.toMatch(/旁白|不公开/);
+    expect(vectors).toHaveLength(5);
+    const recall = (members: string[], as = enabled) => memoryEvidence(as, scope, members, '约定', 500);
+    expect(await recall(lead)).toContain('青玉');
+    expect(await recall(guests)).toContain('七片');
+    expect(await recall(guests)).not.toMatch(/私语|青玉|井边/);
+    expect(await recall([...guests, 'late'])).toBe('');
+    expect(await recall(lead)).toContain('青玉');
+    expect(await memoryEvidence(enabled, { ...scope, owner:'studio' }, lead, '约定', 500)).toBe('');
+    expect(await memoryEvidence(enabled, { ...scope, session:'fork' }, lead, '约定', 500)).toBe('');
+    expect(await recall(lead, { ...enabled, AITA_STORY_MEMORY:'shadow' })).toBe('');
+    expect(await recall(lead, { ...enabled, AITA_MEMORY_PERCENT:'0' })).toBe('');
+    query.mockRejectedValueOnce(new Error('offline'));
+    expect(await recall(guests)).toBe('');
+    await db.prepare('UPDATE liveavatar_story_transcript SET choice=? WHERE session_id=? AND sequence=2').bind('改约明天', session).run();
+    expect(await recall(lead)).not.toContain('青玉');
+    await processMemory(enabled, { session, sequence:2 });
+    expect(remove).toHaveBeenCalled();
+    expect(await recall(lead)).toContain('改约明天');
+    await db.prepare(`INSERT INTO liveavatar_story_turns(id,owner,history_json,options_json,shown_json,expires_at)
+        VALUES ('other-memory','other-player','[]','[]','[]',0)`).run();
+    await insert.bind('other-memory', 0, null, '{"blocks":[]}').run();
+    await insert.bind('other-memory', 80, '另一个账号的秘密', '{"blocks":[]}').run();
+    await processMemory(enabled,{session:'other-memory',sequence:80});
+    expect(await recall(lead)).not.toContain('另一个账号的秘密');
+    const other = await memoryEvidence(enabled,{session:'other-memory',owner:'other-player'},lead,'约定',500);
+    expect(other).toContain('另一个账号的秘密');
+    expect(other).not.toMatch(/青玉|改约明天/);
+    await db.prepare('DELETE FROM liveavatar_story_transcript WHERE session_id=? AND sequence=2').bind(session).run();
+    expect(await recall(lead)).not.toContain('改约明天');
+    await db.prepare('UPDATE liveavatar_story_turns SET expires_at=1 WHERE id=?').bind(session).run();
+    expect(await recall(lead)).toBe('');
+});
+
+async function installMemory() {
+    await applyD1Migrations(env.DB, [{ name:'0014_story_memory.sql',
+        queries: memorySchema.trim().split(/;\n(?=CREATE |INSERT )/u),
+    }]);
+}
+
+function memoryFixture() {
+    const replies: string[] = [];
+    const inputs: string[] = [];
+    const vectors: VectorizeVector[] = [];
+    const prompts: string[] = [];
+    const run = async (model: string, input: {text: string[]}) => {
+        if (model === '@cf/baai/bge-m3') {
+            inputs.push(...input.text);
+            return { data: input.text.map(() => Array(1024).fill(0.01)) };
+        }
+        prompts.push(JSON.stringify(input));
+        return new Response('data: ' + JSON.stringify({response:replies.shift() ?? reply}) + '\n\ndata: [DONE]\n\n',
+            { headers: { 'Content-Type':'text/event-stream' } });
+    };
+    // Deliberately return other namespaces and deleted IDs. Only D1 may grant access.
+    const query = vi.fn(async () => ({ matches: vectors.map(v => ({id:v.id, score:0.91})) }));
+    const remove = vi.fn(async () => ({}));
+    const enabled = { ...env, AITA_STORY_MEMORY:'live', AITA_MEMORY_PERCENT:'100', AI:{run}, VECTOR_INDEX:{
+        upsert: async (batch: VectorizeVector[]) => vectors.push(...batch), query, deleteByIds: remove,
+    } } as unknown as Env;
+    return { enabled, vectors, inputs, prompts, remove, query, replies };
+}
+
+it('recalls a distant agreement through the standard story route after cold resume', async () => {
+    await installMemory();
+    const { enabled, prompts, vectors } = memoryFixture();
+    const call = memoryRoutes(enabled);
+    const {session} = await call('start', {character_id:'suqingyi'});
+    const first = await call('say', { session, text:'旧井边练引气' });
+    expect(first.sequence).toBe(1);
+    expect(vectors.length).toBeGreaterThan(0);
+    await env.DB.prepare(`WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<500)
+        INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,raw,turn_json)
+        SELECT ?1,i,'巡夜','',turn_json FROM n,liveavatar_story_transcript WHERE session_id=?1 AND sequence=1`).bind(session).run();
+    await env.DB.prepare("UPDATE liveavatar_story_turns SET history_json='[]' WHERE id=?").bind(session).run();
+    await call('resume',{session});
+    expect((await call('say',{session,text:'今晚去哪里练？'})).sequence).toBe(501);
+    expect(prompts.at(-1)).toContain('旧井边练引气');
+});
+
+function memoryRoutes(enabled: Env) {
+    const router = new Router();
+    registerStoryRoutes(router);
+    const call = async (action: string, body: object) => {
+        const url = new URL('https://sillytavern.test/api/liveavatar/story/' + action);
+        const execution = createExecutionContext();
+        const res = await router.dispatch({ url, execution, env:enabled,
+            identity:{ subject:'actor', diagnosticId:'actor', expiresAt:0 },
+            request:new Request(url, { method:'POST', body:JSON.stringify(body), headers:{ 'Content-Type':'application/json' } }) });
+        const text = await res!.text();
+        await waitOnExecutionContext(execution);
+        return JSON.parse(text.trim().split('\n').at(-1)!);
+    };
+    return call;
+}
+
+it('switches historical camp sessions to scoped recall, forks and rolls back without exposing a whisper', async () => {
+    await installMemory();
+    const guest = 'char-1e27b65e-2885-4b6e-b69f-d5ca07a4ee1a';
+    const night = '<场景>青冥秘境|秋夜营地|篝火与星河</场景>\n洛灵溪睡熟了。\n苏清漪：「师弟。」\n<状态>30|担忧|心声</状态>';
+    const fixture = { card: { data: { name: '苏清漪', first_mes: opening, alternate_greetings: [night] } },
+        world: { entries: [] }, scenePolicy: 'required', optionLength: 28, subtitle: '' };
+    await env.DB.prepare("UPDATE aita_character_releases SET content_json=? WHERE character_id='suqingyi'")
+        .bind(JSON.stringify(fixture)).run();
+    if (!await env.DB.prepare('SELECT 1 FROM aita_character_directory WHERE character_id=?').bind(guest).first()) {
+        await publishFixture(guest, { name: '洛灵溪', first_mes: opening }, []);
+    }
+    const { enabled, prompts, replies } = memoryFixture();
+    const old = memoryRoutes({ ...enabled, AITA_STORY_MEMORY:'' });
+    const call = memoryRoutes(enabled);
+    const { session } = await old('start',{character_id:'suqingyi',opening_id:'1',camp:true});
+    const su = '苏清漪：「我记得。」\n<状态>32|安静|内心独白</状态>';
+    const luo = '洛灵溪：「夜深了。」\n<状态>12|困倦|内心独白</状态>';
+    replies.push(su,su,luo);
+    await old('say',{ session, audience:'private', text:'口令银杏五' });
+    await old('say',{ session, audience:'public', text:'石台七片叶子' });
+    const db = env.DB;
+    await db.prepare(`WITH RECURSIVE n(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM n WHERE i<15)
+        INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,raw,turn_json)
+        SELECT ?1,i,'巡夜','',turn_json FROM n,liveavatar_story_transcript WHERE session_id=?1 AND sequence=2`).bind(session).run();
+    for (const sequence of [1,2]) await processMemory(enabled, {session,sequence});
+    await call('resume',{session});
+    replies.push(luo,su,su,luo,su);
+    expect((await call('say',{session,audience:'public',text:'灵溪，石台呢？'})).sequence).toBe(16);
+    for (const prompt of prompts.slice(-2)) {
+        expect(prompt).toContain('石台七片叶子');
+        expect(prompt).not.toMatch(/银杏五|内心独白/);
+    }
+    await call('say',{session,audience:'private',text:'口令是什么？'});
+    expect(prompts.at(-1)).toContain('银杏五');
+    const fork = await call('fork',{session,sequence:16});
+    const snapshot = await db.prepare('SELECT memory_observers FROM liveavatar_story_transcript WHERE session_id=? AND sequence=16')
+        .bind(fork.session).first<string>('memory_observers');
+    expect(snapshot).toContain(guest);
+    expect(await recentMemory(db,{session:fork.session,owner:'actor'},['suqingyi',guest])).not.toContainEqual(
+        expect.objectContaining({content:'口令是什么？'}));
+    const rollback = memoryRoutes({ ...enabled, AITA_STORY_MEMORY:'paused' });
+    expect((await rollback('say',{session,audience:'public',text:'灵溪，天亮了吗？'})).sequence).toBe(18);
+    for (const prompt of prompts.slice(-2)) expect(prompt).not.toContain('银杏五');
 });
