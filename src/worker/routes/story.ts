@@ -27,6 +27,20 @@ interface ActiveStory {
 const recordingBytes = 2 * 1024 * 1024;
 const voiceInstruction = '每段台词先在引号内用 [简短可听语气] 标记语气，动作和环境另写在下方圆括号旁白中。';
 
+function storyMedia(character: StoryCharacter, opening?: { opening_id?: string; scene?: string[]; opening_video?: unknown }) {
+    const id = opening?.opening_id;
+    const location = opening?.scene?.[0];
+    const image = id && character.card.data.extensions?.aita_media?.openings?.[id]?.image_asset;
+    return {
+        opening_video: opening?.opening_video,
+        scene_videos: publishedSceneVideos(character, id, location),
+        opening_image: image && location ? {
+            path: '/story/opening-image/' + [character.id, character.release, id].map(encodeURIComponent).join('/'),
+            location,
+        } : null,
+    };
+}
+
 async function startStory({ env, identity, request }: RouteContext) {
     const body = request.body ? await readJson(request, 4096) : {};
     const character = await resolveCharacter(env, body.character_id);
@@ -58,7 +72,7 @@ async function startStory({ env, identity, request }: RouteContext) {
             VALUES (?, 0, ?, ?)`).bind(id, opening.raw, JSON.stringify(turn)),
     ]);
     return json({ session: id, character: publicCharacter(card, character), turn, revision: actionSetId, sequence: 0,
-        story_media: { opening_video: video, scene_videos: publishedSceneVideos(character, opening.id, turn.scene[0]) } });
+        story_media: storyMedia(character, turn) });
 }
 
 async function acquireStory(context: RouteContext, id: string): Promise<ActiveStory> {
@@ -254,8 +268,7 @@ async function resumeStory(context: RouteContext) {
     const options: string[] = [];
     const opening = history[0]?.turn;
     return json({ session, character: publicCharacter(card, character), history, options,
-        story_media: { opening_video: opening?.opening_video,
-            scene_videos: publishedSceneVideos(character, opening?.opening_id, opening?.scene?.[0]) },
+        story_media: storyMedia(character, opening),
         main_chat: latest.main_chat, fork_sequence: latest.fork_sequence,
         actions: actionSet(options, latest.action_set_id || session) });
 }
@@ -320,8 +333,7 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
     const opening = head.opening_json ? JSON.parse(head.opening_json) : undefined;
     return json({ ...sync, mode: before !== null ? 'page' : isDelta ? 'delta' : 'snapshot',
         history, options, actions: actionSet(options, head.revision),
-        story_media: { opening_video: opening?.opening_video,
-            scene_videos: publishedSceneVideos(character, opening?.opening_id, opening?.scene?.[0]) },
+        story_media: storyMedia(character, opening),
         has_more: available.length > storyPageSize });
 }
 
@@ -875,6 +887,14 @@ export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/st
             const video = character.card.data.extensions?.aita_media?.openings?.[params.opening!];
             if (!video?.asset) throw new HttpError(404, '找不到此开场视频。');
             return readStoryMedia(context.env.BUCKET, context.request, 'opening_video', video.asset);
+        });
+        router.on('GET', prefix + '/opening-image/:id/:release/:opening', async context => {
+            const { id, release, opening } = context.params;
+            if (!opening || !/^(0|[1-9]\d*)$/u.test(opening)) throw new HttpError(404, '找不到此开场场景图。');
+            const character = await resolveCharacter(context.env, id, release);
+            const image = character.card.data.extensions?.aita_media?.openings?.[opening]?.image_asset;
+            if (!image) throw new HttpError(404, '找不到此开场场景图。');
+            return readStoryMedia(context.env.BUCKET, context.request, 'opening_image', image);
         });
         router.on('GET', prefix + '/scene-video/:id/:release/:asset', async context => {
             const { id, release, asset } = context.params;

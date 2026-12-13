@@ -239,11 +239,12 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
             '0': { asset: assets[0]!.id, autoplay: false, idle_asset: assets[3]!.id, image_asset: assets[5]!.id },
             '1': { asset: assets[1]!.id, autoplay: true },
             '2': { image_asset: assets[6]!.id, idle_asset: assets[4]!.id },
+            '3': { image_asset: assets[5]!.id },
         },
         scenes: { [names[0]!]: assets[2]!.id, [names[1]!]: assets[3]!.id },
     };
     const card = { ...draft.card, data: { ...draft.card.data, first_mes: openingAt(names[0]!),
-        alternate_greetings: [openingAt(names[1]!), openingAt(names[0]!)], extensions: { aita_media: media } } };
+        alternate_greetings: [openingAt(names[1]!), openingAt(names[0]!), openingAt('画廊')], extensions: { aita_media: media } } };
     const { assets: library } = await (await call('/api/aita-content/media/scene_idle')).json<{ assets: unknown[] }>();
     expect(library).toEqual(expect.arrayContaining(assets.slice(2, 5)));
     const slice = await call('/api/aita-content/media/scene_idle/' + assets[3]!.id, { headers: { Range: 'bytes=-1' } });
@@ -261,14 +262,18 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
     const sceneVideos = Object.fromEntries(names.map((name, index) =>
         [name, '/story/scene-video/opening-media/' + release_id + '/' + assets[index + 2]!.id]));
     const cases = [
-        { index: 0, name: names[0]!, idle: assets[3]!.id },
+        { index: 0, name: names[0]!, idle: assets[3]!.id, imageMarker: 5 },
         { index: 1, name: names[1]! },
-        { index: 2, name: names[0]!, idle: assets[4]!.id },
+        { index: 2, name: names[0]!, idle: assets[4]!.id, imageMarker: 6 },
+        { index: 3, name: '画廊', imageMarker: 5 },
     ];
-    for (const { index, name, idle } of cases) {
-        const video = index === 2 ? undefined : {
-            path: '/story/opening-video/opening-media/' + release_id + '/' + index, autoplay: index === 1,
+    for (const { index, name, idle, imageMarker } of cases) {
+        const video = index >= 2 ? undefined : {
+            path: '/story/opening-video/opening-media/' + release_id + '/' + index, autoplay: true,
         };
+        const image = imageMarker ? {
+            path: '/story/opening-image/opening-media/' + release_id + '/' + index, location: name,
+        } : null;
         const idlePath = idle && '/story/scene-video/opening-media/' + release_id + '/' + idle;
         const storyScenes = idlePath ? { ...sceneVideos, [name]: idlePath } : sceneVideos;
         const body = { character_id: 'opening-media', opening_id: String(index) };
@@ -276,14 +281,20 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
         expect(start.status).toBe(200);
         const opened = await start.json<{ session: string; turn: { opening_video?: unknown } }>();
         expect(opened).toMatchObject({ character: { scene_videos: sceneVideos },
-            turn: { scene: [name, '夜', '安静'] }, story_media: { scene_videos: storyScenes } });
+            turn: { scene: [name, '夜', '安静'] }, story_media: { scene_videos: storyScenes, opening_image: image } });
         expect(opened.turn.opening_video).toEqual(video);
+        const imageResponse = await app('/story/opening-image/opening-media/' + release_id + '/' + index);
+        expect(imageResponse.status).toBe(image ? 200 : 404);
+        if (image) {
+            expect(imageResponse.headers.get('Content-Type')).toBe('image/png');
+            expect(new Uint8Array(await imageResponse.arrayBuffer())[8]).toBe(imageMarker);
+        }
         for (const sync of [false, true]) {
             const resumed = await app('/story/resume', {
                 method: 'POST', body: JSON.stringify({ session: opened.session, sync }),
             });
             const restored = await resumed.json<{ story_media: { opening_video?: unknown } }>();
-            expect(restored).toMatchObject({ story_media: { scene_videos: storyScenes } });
+            expect(restored).toMatchObject({ story_media: { scene_videos: storyScenes, opening_image: image } });
             expect(restored.story_media.opening_video).toEqual(video);
         }
         if (idlePath) {
@@ -295,7 +306,7 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
             expect(fork.status).toBe(201);
             const { session } = await fork.json<{ session: string }>();
             const branched = await app('/story/resume', { method: 'POST', body: JSON.stringify({ session, sync: true }) });
-            expect(await branched.json()).toMatchObject({ story_media: { scene_videos: storyScenes } });
+            expect(await branched.json()).toMatchObject({ story_media: { scene_videos: storyScenes, opening_image: image } });
         }
     }
     expect((await app('/story/opening-video/opening-media/' + release_id + '/2')).status).toBe(404);

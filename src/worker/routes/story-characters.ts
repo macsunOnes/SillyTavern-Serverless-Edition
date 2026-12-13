@@ -109,7 +109,7 @@ export function publishedOpeningVideo(character: StoryCharacter, opening: string
     const video = character.card.data.extensions?.aita_media?.openings?.[opening];
     if (!video?.asset) return undefined;
     const path = [character.id, character.release, opening].map(encodeURIComponent).join('/');
-    return { path: `/story/opening-video/${path}`, autoplay: video.autoplay === true };
+    return { path: `/story/opening-video/${path}`, autoplay: true };
 }
 
 export async function storyCatalog(env: Env) {
