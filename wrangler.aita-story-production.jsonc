@@ -110,7 +110,9 @@
       "class_name": "MaintenanceWorkflow"
     }
   ],
+  "triggers": { "crons": ["* * * * *"] },
   "vars": {
+    "AITA_CAMP_VECTORS": "1",
     "ACCESS_AUD": "ef5628ab9fefabb302cf75bae3ad2da9af60625733a3ab064e19a1d00a439b6e",
     "ACCESS_TEAM_DOMAIN": "https://jacksonones.cloudflareaccess.com",
     "AI_GATEWAY_ID": "sillytavern-private",

@@ -1,3 +1,4 @@
+import { campVectorsEnabled, processCampJobs } from './story-camp-vectors';
 import { openCamp, campReply, campHistory, type Camp } from './story-camp';
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
@@ -459,13 +460,13 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 const dialogueHistory = history.map(message => message.role === 'assistant'
                     ? { ...message, content: storyNarrative(message.content) || message.content }
                     : message);
-                const lastTurn = await context.env.DB.prepare(`SELECT turn_json FROM liveavatar_story_transcript
-                    WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ turn_json: string }>();
+                const lastTurn = await context.env.DB.prepare(`SELECT sequence, turn_json FROM liveavatar_story_transcript
+                    WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ sequence: number; turn_json: string }>();
                 const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> & { camp?: Camp } : {};
-                if (previousTurn.camp && previousTurn.status && story.scene) {
+                if (lastTurn && previousTurn.camp && previousTurn.status && story.scene) {
                     stage = 'camp';
                     const { guest, raw, ...parsed } = await campReply(context.env, context.identity.diagnosticId,
-                        story.id, story.character, previousTurn.camp, previousTurn.status, story.scene, playerInput, audience,
+                        story.id, story.character, previousTurn.camp, previousTurn.status, story.scene, playerInput, audience, lastTurn.sequence,
                         (who, messages) => streamCompletion(context, messages, 512, signal, () => {}, who.preset),
                         (blocks, speaker) => emit({ type: 'preview', blocks, speaker }));
                     if (signal.aborted) return;
@@ -474,6 +475,10 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const { sequence } = await saveStory(context.env, story, [...history, { role: 'assistant', content: raw }],
                         [], [], revision, { choice: playerInput, raw, turn });
                     saved = true;
+                    if (sequence !== undefined && campVectorsEnabled(context.env)) {
+                        context.execution.waitUntil(processCampJobs(context.env, { session: story.id, sequence })
+                            .catch(() => console.warn('camp.vector.write_failed')));
+                    }
                     if (voice) {
                         speech = new StorySpeech(context.env, emit, story.character.voice,
                             Boolean(context.env.AITA_STORY_VOICE) && context.url.pathname.startsWith('/v1/story/'),
