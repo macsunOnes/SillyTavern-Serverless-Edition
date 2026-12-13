@@ -22,7 +22,7 @@ let state = initialState;
 const savedRecords = new Map();
 function recordFingerprint(record) {
     return JSON.stringify(record.data
-        ? [record.data, record._avatar, record._linkedLoreIds, record._originalFile?.name, (record._settings ?? record._aita?.draft)?.voice, (record._settings ?? record._aita?.draft)?.preset]
+        ? [record.data, record._avatar, record._linkedLoreIds, record._originalFile?.name, (record._settings ?? record._aita?.draft)?.voice, (record._settings ?? record._aita?.draft)?.preset, (record._settings ?? record._aita?.draft)?.work]
         : record);
 }
 
@@ -2770,7 +2770,7 @@ function playtestMessageHtml(content, char, isUser) {
 
 function renderCharSettingsTab(body, char) {
     const saved = char._aita?.draft;
-    const settings = char._settings ??= { voice: saved?.voice, preset: structuredClone(saved?.preset) };
+    const settings = char._settings ??= { voice: saved?.voice, work: structuredClone(saved?.work), preset: structuredClone(saved?.preset) };
     const releases = char._aita?.releases ?? [];
     const field = 'w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm';
     body.innerHTML = `
@@ -2785,6 +2785,13 @@ function renderCharSettingsTab(body, char) {
         <label class="block text-xs font-medium">关联世界书
           <select id="char-world-link" class="${field}"></select>
         </label>
+        <fieldset class="space-y-2">
+          <legend class="text-sm font-medium">作品归属</legend>
+          <p class="text-xs">同一系列使用相同 ID。独立作品留空。仅影响发布目录，不修改世界书。</p>
+          <label class="block text-xs">作品 ID<input id="work-id" maxlength="64" placeholder="如 lingyuan 或 yangong" class="${field}"></label>
+          <label class="block text-xs">作品名<input id="work-title" maxlength="60" class="${field}"></label>
+          <label class="block text-xs">作品简介<textarea id="work-summary" maxlength="160" class="${field}"></textarea></label>
+        </fieldset>
         <section id="char-regex" class="space-y-2"></section>
         <div class="space-y-2">
           <label class="block text-xs font-medium">正则测试文本
@@ -2808,6 +2815,15 @@ function renderCharSettingsTab(body, char) {
           </label>
         </div>` : ''}
       </div>`;
+    const workFields = ['id', 'title', 'summary'];
+    for (const key of workFields) {
+        const input = body.querySelector('#work-' + key);
+        input.value = settings.work?.[key] ?? '';
+        input.oninput = () => {
+            const work = Object.fromEntries(workFields.map(name => [name, body.querySelector('#work-' + name).value.trim()]));
+            settings.work = work.id || work.title || work.summary ? work : undefined;
+        };
+    }
     const voice = body.querySelector('#char-voice');
     voice.oninput = () => {
         char._settings.voice = voice.value.trim() || undefined;
