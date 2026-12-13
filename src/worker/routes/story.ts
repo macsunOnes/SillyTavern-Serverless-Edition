@@ -1,4 +1,4 @@
-import { campVectorsEnabled, indexCampTurn } from './story-camp-vectors';
+import { campVectorsEnabled, processCampJobs } from './story-camp-vectors';
 import { openCamp, campReply, campHistory, type Camp } from './story-camp';
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
@@ -476,9 +476,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         [], [], revision, { choice: playerInput, raw, turn });
                     saved = true;
                     if (sequence !== undefined && campVectorsEnabled(context.env)) {
-                        context.execution.waitUntil(indexCampTurn(context.env,
-                            { session: story.id, owner: context.identity.diagnosticId }, sequence,
-                            parsed.camp.audience, playerInput, parsed.blocks).catch(() => console.warn('camp.vector.write_failed')));
+                        context.execution.waitUntil(processCampJobs(context.env, { session: story.id, sequence })
+                            .catch(() => console.warn('camp.vector.write_failed')));
                     }
                     if (voice) {
                         speech = new StorySpeech(context.env, emit, story.character.voice,

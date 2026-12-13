@@ -38,7 +38,7 @@ export async function campHistory(db: D1Database, session: string, owner: string
     const { results } = await db.prepare(`WITH visible AS (
         SELECT t.sequence, json_extract(t.turn_json,'$.camp.audience') audience
         FROM liveavatar_story_transcript t JOIN liveavatar_story_turns s ON s.id=t.session_id
-        WHERE s.id=?1 AND s.owner=?2 AND json_extract(t.turn_json,'$.camp.audience') IN ('public',?3)
+        WHERE s.id=?1 AND s.owner=?2 AND (s.expires_at=0 OR s.expires_at>?5) AND json_extract(t.turn_json,'$.camp.audience') IN ('public',?3)
     ), recalled AS (
         SELECT sequence FROM (SELECT sequence FROM visible ORDER BY sequence DESC LIMIT 10)
         UNION SELECT MIN(sequence) FROM visible WHERE sequence>0 GROUP BY audience
@@ -50,7 +50,7 @@ export async function campHistory(db: D1Database, session: string, owner: string
     )
     SELECT t.choice, json_extract(t.turn_json,'$.blocks') blocks FROM liveavatar_story_transcript t
     JOIN (SELECT sequence FROM recalled UNION SELECT sequence FROM extra) r ON t.sequence=r.sequence WHERE t.session_id=?1 ORDER BY t.sequence DESC`)
-        .bind(session, owner, alone ? 'private' : 'public', JSON.stringify(candidates)).all<RecordTurn>();
+        .bind(session, owner, alone ? 'private' : 'public', JSON.stringify(candidates), Date.now()).all<RecordTurn>();
     const history: StoryMessage[] = [];
     for (const row of results.reverse()) {
         if (row.choice) history.push({ role: 'user', content: row.choice });

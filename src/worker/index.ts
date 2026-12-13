@@ -1,3 +1,4 @@
+import { processCampJobs } from './routes/story-camp-vectors';
 import { HttpError, json, withSecurityHeaders } from './http';
 import { Router } from './router';
 import { requireAitaStoryAccount } from './security/aita-account';
@@ -64,6 +65,9 @@ function mayFallBackToAssets(request: Request): boolean {
 }
 
 export default {
+    async scheduled(_event, env) {
+        if (env.AITA_STORY_DATA) await processCampJobs({ ...env, DB: env.AITA_STORY_DATA });
+    },
     async fetch(request, env, execution): Promise<Response> {
         const url = new URL(request.url);
         let origin: string | undefined;

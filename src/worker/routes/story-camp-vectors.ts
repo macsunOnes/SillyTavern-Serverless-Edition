@@ -37,7 +37,7 @@ export async function recallCampTurns(env: Env, scope: Scope, alone: boolean, in
             const { matches } = await env.VECTOR_INDEX.query(values!, { namespace, topK: 16, returnValues: false });
             return matches.flatMap(({ id, score }) => {
                 const suffix = id.slice(namespace.length + 1);
-                if (!id.startsWith(namespace + '-') || !/^[1-9]\d{0,9}$/u.test(suffix) || !(score >= 0.55)) return [];
+                if (!id.startsWith(namespace + '-') || !/^[1-9]\d{0,9}$/u.test(suffix) || !(score >= 0.48)) return [];
                 return [{ sequence: Number(suffix), score }];
             });
         }));
@@ -45,7 +45,7 @@ export async function recallCampTurns(env: Env, scope: Scope, alone: boolean, in
     };
     try {
         return await Promise.race([search(), new Promise<number[]>(resolve => {
-            timer = setTimeout(() => { controller.abort(); resolve([]); }, 1200);
+            timer = setTimeout(() => { controller.abort(); resolve([]); }, 2500);
         })]);
     } catch {
         console.warn('camp.vector.read_failed');
@@ -53,4 +53,48 @@ export async function recallCampTurns(env: Env, scope: Scope, alone: boolean, in
     } finally {
         clearTimeout(timer);
     }
+}
+
+type Job = { session_id: string; sequence: number; audience: Audience; owner: string; indexed: number };
+
+// A lease prevents a late upload from racing cleanup. An interrupted job can be
+// reclaimed. Repeating either mutation uses exactly the same scoped vector ID.
+export async function processCampJobs(env: Env, target?: { session: string; sequence: number }) {
+    if (!campVectorsEnabled(env)) return;
+    const now = Date.now();
+    const lease = crypto.randomUUID();
+    const selection = target ? 'session_id=?4 AND sequence=?5'
+        : 'rowid IN (SELECT rowid FROM aita_camp_vector_jobs WHERE due<=?3 ORDER BY due LIMIT 8)';
+    const { results } = await env.DB.prepare(`UPDATE aita_camp_vector_jobs SET lease=?1,due=?2
+        WHERE due<=?3 AND ${selection}
+        RETURNING session_id,sequence,owner,audience,indexed`)
+        .bind(lease, now + 120000, now, ...(target ? [target.session, target.sequence] : [])).all<Job>();
+    await Promise.all(results.map(async job => {
+        const scope = { owner: job.owner, session: job.session_id };
+        const key = [job.session_id, job.sequence, lease];
+        const condition = 'session_id=? AND sequence=? AND lease=?';
+        try {
+            const row = await env.DB.prepare(`SELECT t.choice,json_extract(t.turn_json,'$.blocks') blocks,s.expires_at
+                FROM liveavatar_story_transcript t JOIN liveavatar_story_turns s ON s.id=t.session_id
+                WHERE t.session_id=? AND t.sequence=? AND s.owner=? AND json_extract(t.turn_json,'$.camp.audience')=?
+                AND (s.expires_at=0 OR s.expires_at>?)`)
+                .bind(job.session_id, job.sequence, job.owner, job.audience, now)
+                .first<{ choice: string; blocks: string; expires_at: number }>();
+            if (!row) {
+                await env.VECTOR_INDEX.deleteByIds([(await namespaceFor(scope, job.audience)) + '-' + job.sequence]);
+                await env.DB.prepare('DELETE FROM aita_camp_vector_jobs WHERE ' + condition).bind(...key).run();
+                return;
+            }
+            if (!job.indexed) await indexCampTurn(env, scope, job.sequence, job.audience,
+                row.choice ?? '', JSON.parse(row.blocks) as StoryBlock[]);
+            const due = Math.min(row.expires_at || Number.MAX_SAFE_INTEGER, now + 86400000);
+            await env.DB.prepare(`UPDATE aita_camp_vector_jobs SET lease=NULL,indexed=1,due=CASE
+                WHEN EXISTS(SELECT 1 FROM liveavatar_story_transcript WHERE session_id=? AND sequence=?)
+                THEN ? ELSE 0 END WHERE ` + condition).bind(job.session_id, job.sequence, due, ...key).run();
+        } catch {
+            console.warn('camp.vector.retry');
+            await env.DB.prepare('UPDATE aita_camp_vector_jobs SET lease=NULL,due=? WHERE ' + condition)
+                .bind(now + 60000, ...key).run();
+        }
+    }));
 }

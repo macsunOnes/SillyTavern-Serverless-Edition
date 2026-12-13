@@ -1,4 +1,5 @@
-import { indexCampTurn, recallCampTurns } from '../../src/worker/routes/story-camp-vectors';
+import vectorSchema from '../../migrations/0013_aita_camp_vectors.sql?raw';
+import { indexCampTurn, processCampJobs, recallCampTurns } from '../../src/worker/routes/story-camp-vectors';
 import { campHistory } from '../../src/worker/routes/story-camp';
 import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
@@ -84,6 +85,9 @@ beforeAll(async () => {
     await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema], ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema], ['0006_aita_character_publication.sql', releaseSchema], ['0007_aita_story_suggestions.sql', suggestionSchema], ['0008_aita_story_st_chat.sql', linkSchema], ['0009_aita_story_branches.sql', branchSchema], ['0011_aita_story_voice.sql', voiceSchema]].map(([name, sql]) => ({
         name: name!, queries: sql!.split(';').map(query => query.trim()).filter(Boolean),
     })));
+    await applyD1Migrations(env.DB, [{ name: '0013_aita_camp_vectors.sql',
+        queries: vectorSchema.trim().split(/;\n(?=CREATE |INSERT )/u),
+    }]);
     await publishFixture('suqingyi', { name: '苏清漪', first_mes: opening, description: '{{char}}认得{{user}}。' },
         [{ keys: ['赵乾'], content: '赵乾的修为是炼气圆满。' }]);
     await env.DB.prepare(`INSERT INTO ai_capability_profiles
@@ -735,13 +739,14 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
         return new Response('data: ' + JSON.stringify({ response: queue.shift() }) + '\n\ndata: [DONE]\n\n',
             { headers: { 'Content-Type': 'text/event-stream' } });
     });
+    const enabled = { ...env, AI: { run },
+            AITA_CAMP_VECTORS: '1', VECTOR_INDEX: { query, upsert } } as unknown as Env;
     async function request(route: string, payload: object, owner = 'camp-owner') {
         const router = new Router();
         registerStoryRoutes(router);
         const url = new URL('https://sillytavern.test/api/liveavatar/story/' + route);
         const execution = createExecutionContext();
-        const response = await router.dispatch({ url, execution, env: { ...env, AI: { run },
-            AITA_CAMP_VECTORS: '1', VECTOR_INDEX: { query, upsert } } as unknown as Env,
+        const response = await router.dispatch({ url, execution, env: enabled,
             identity: { subject: owner, diagnosticId: owner, expiresAt: 0 },
             request: new Request(url, { method: 'POST', body: JSON.stringify(payload),
                 headers: { 'Content-Type': 'application/json' } }) });
@@ -801,6 +806,14 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
     await request('say', { session: fork.session, audience: 'private', text: '还记得暗号吗？' });
     expect(prompts[9]).toContain('青玉718');
     expect(prompts[9]).not.toContain('灵溪，你听到什么');
+    const inherited = await env.DB.prepare('SELECT sequence FROM aita_camp_vector_jobs WHERE session_id=? ORDER BY sequence')
+        .bind(fork.session).all<{ sequence: number }>();
+    expect(inherited.results.map(row => row.sequence)).toEqual([1, 2, 3]);
+    const priorCount = upsert.mock.calls.length;
+    await processCampJobs(enabled);
+    expect(upsert.mock.calls.length).toBeGreaterThan(priorCount);
+    expect(upsert.mock.calls.slice(priorCount).some(([rows]) =>
+        rows[0]!.id.endsWith('-1') && rows[0]!.namespace !== upsert.mock.calls[0]![0][0]!.namespace)).toBe(true);
 
 });
 
@@ -855,4 +868,46 @@ it('rechecks vector hits against D1 visibility after 500 turns and fails closed 
     expect(query.mock.calls.at(-1)![1].namespace).not.toBe(pub);
     run.mockRejectedValueOnce(new Error('offline'));
     expect(await recallCampTurns(enabled, scope, false, '线索')).toEqual([]);
+});
+
+it('backfills committed camp turns, retries a failure and removes deleted and expired vectors', async () => {
+    const run = vi.fn(async () => ({ data: [Array(1024).fill(0.01)] }));
+    const upsert = vi.fn(async (_items: VectorizeVector[]) => ({}));
+    const deleteByIds = vi.fn(async (_ids: string[]) => ({}));
+    const enabled = { ...env, AITA_CAMP_VECTORS: '1', AI: { run },
+        VECTOR_INDEX: { upsert, deleteByIds } } as unknown as Env;
+    await env.DB.prepare(`INSERT INTO liveavatar_story_turns(id,owner,history_json,options_json,shown_json,expires_at)
+        VALUES ('old','owner','[]','[]','[]',0)`).run();
+    await env.DB.prepare(`INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,raw,turn_json)
+        VALUES ('old',0,NULL,'','{}'),('old',1,'叶子','','{"camp":{"audience":"public"},"blocks":[]}'),
+        ('old',2,'暗号','','{"camp":{"audience":"private"},"blocks":[]}')`).run();
+    await env.DB.prepare("DELETE FROM aita_camp_vector_jobs WHERE session_id='old'").run();
+    await env.DB.prepare(vectorSchema.slice(vectorSchema.lastIndexOf('INSERT OR IGNORE'))).run();
+    const count = () => env.DB.prepare("SELECT COUNT(*) n FROM aita_camp_vector_jobs WHERE session_id='old'").first('n');
+    expect(await count()).toBe(2);
+    const target = { session: 'old', sequence: 1 };
+    upsert.mockRejectedValueOnce(new Error('busy'));
+    await processCampJobs(enabled, target);
+    await processCampJobs(enabled, target);
+    expect(upsert).toHaveBeenCalledTimes(1);
+    await env.DB.prepare("UPDATE aita_camp_vector_jobs SET due=0 WHERE session_id='old'").run();
+    await Promise.all([processCampJobs(enabled, target), processCampJobs(enabled, target)]);
+    const other = { ...target, sequence: 2 };
+    await processCampJobs(enabled, other);
+    expect(upsert).toHaveBeenCalledTimes(3);
+    const ids = upsert.mock.calls.map(([rows]) => rows[0]!.id);
+    expect(new Set(ids).size).toBe(2);
+    await env.DB.prepare("DELETE FROM liveavatar_story_transcript WHERE session_id='old' AND sequence=1").run();
+    await processCampJobs(enabled, target);
+    expect(deleteByIds).toHaveBeenCalledWith([ids[0]]);
+    expect(await count()).toBe(1);
+    await env.DB.prepare("UPDATE liveavatar_story_turns SET expires_at=1 WHERE id='old'").run();
+    expect(await campHistory(env.DB, 'old', 'owner', true, [2])).toEqual([]);
+    deleteByIds.mockRejectedValueOnce(new Error('busy'));
+    await processCampJobs(enabled, other);
+    expect(await count()).toBe(1);
+    await env.DB.prepare("UPDATE aita_camp_vector_jobs SET due=0 WHERE session_id='old'").run();
+    await processCampJobs(enabled, other);
+    expect(await count()).toBe(0);
+    expect(deleteByIds).toHaveBeenCalledWith([ids.find(id => id !== ids[0])]);
 });
