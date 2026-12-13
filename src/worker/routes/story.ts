@@ -1,4 +1,4 @@
-import { memoryEvidence, memoryInstalled, memoryLive, recentMemory, processMemory, observerSnapshot, type Observation } from './story-memory';
+import { memoryInstruction, memoryEvidence, memoryInstalled, memoryLive, recentMemory, processMemory, observerSnapshot, type Observation } from './story-memory';
 import { campVectorsEnabled, processCampJobs } from './story-camp-vectors';
 import { openCamp, campReply, campHistory, campGuestId, type Camp } from './story-camp';
 import { HttpError, json, readJson, requireString } from '../http';
@@ -427,11 +427,11 @@ export async function streamCompletion(
 }
 
 export function storyReplyInstruction(card: StoryCard, character: Pick<StoryCharacter, 'scenePolicy'>,
-    scene?: string[], previousStatus?: StoryStatus, playerName?: string, voice = false, retry = false,
+    scene?: string[], previousStatus?: StoryStatus, playerName?: string, voice = false, retry = false, recall = false,
 ) {
     return [
         withoutStoryOptions(card.post_history_instructions ?? ''),
-        '接着玩家刚发的这句话行动或回答。给出一条新信息、一个新反应或一个后果，让故事往下走。',
+        recall ? '若在询问往事，只回答所问事实，用即时反应表达情绪。其余情况自然推进故事。' : '接着玩家刚发的这句话行动或回答。给出一条新信息、一个新反应或一个后果，让故事往下走。',
         '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
         previousStatus ? `上一轮状态（好感｜心情｜心声）：${[previousStatus.affinity, previousStatus.mood, previousStatus.thought].join('｜')}。根据本轮发展决定是否更新。` : '',
         playerName ? '可在合适时用玩家名字称呼对方，也可沿用剧情中的称谓。' : '',
@@ -544,8 +544,10 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                             .bind(story.character.id).first();
                         if (!listed) format = { scenePolicy: 'inherit' };
                     }
-                    const instruction = storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry);
-                    const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory, instruction + evidence, false, playerName, story.character.preset);
+                    const live = memoryLive(context.env, story.id);
+                    const instruction = storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry, live);
+                    const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory,
+                        instruction, false, playerName, story.character.preset, live ? memoryInstruction(evidence) : '');
                     stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;

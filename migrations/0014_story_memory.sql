@@ -48,12 +48,12 @@ BEGIN
 END;
 CREATE TRIGGER aita_memory_delete AFTER DELETE ON liveavatar_story_transcript
 BEGIN
-    UPDATE aita_memory_events SET revoked=1,due=CASE WHEN lease IS NULL THEN 0 ELSE due END
+    UPDATE aita_memory_events SET revoked=1,due=iif(lease IS NULL,0,due)
     WHERE session_id=OLD.session_id AND sequence=OLD.sequence AND revoked=0;
 END;
 CREATE TRIGGER aita_memory_revise AFTER UPDATE OF choice,turn_json,memory_observers ON liveavatar_story_transcript
 BEGIN
-    UPDATE aita_memory_events SET revoked=1,due=CASE WHEN lease IS NULL THEN 0 ELSE due END
+    UPDATE aita_memory_events SET revoked=1,due=iif(lease IS NULL,0,due)
     WHERE session_id=OLD.session_id AND sequence=OLD.sequence AND revoked=0;
     INSERT OR IGNORE INTO aita_memory_events(session_id,sequence,segment,owner,observers)
     SELECT session_id,sequence,segment,owner,observers FROM aita_memory_sources
@@ -62,6 +62,6 @@ END;
 CREATE TRIGGER aita_memory_expiry AFTER UPDATE OF expires_at,owner ON liveavatar_story_turns
 WHEN NEW.expires_at>0 OR NEW.owner<>OLD.owner
 BEGIN
-    UPDATE aita_memory_events SET due=CASE WHEN NEW.owner<>OLD.owner THEN 0 ELSE min(due,NEW.expires_at) END
+    UPDATE aita_memory_events SET due=iif(NEW.owner<>OLD.owner,0,min(due,NEW.expires_at))
     WHERE session_id=OLD.id AND lease IS NULL;
 END;

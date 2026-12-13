@@ -90,7 +90,7 @@ export async function memoryEvidence(env: Env, scope: Scope, participants: reado
     }
     try {
         return await Promise.race([search(), new Promise<string>(resolve => {
-            timer = setTimeout(() => { controller.abort(); console.warn('story.memory.timeout'); resolve(''); }, 2500);
+            timer = setTimeout(() => { controller.abort(); console.warn('story.memory.timeout'); resolve(''); }, 6000);
         })]);
     } catch { console.warn('story.memory.unavailable'); return ''; }
     finally { clearTimeout(timer); }
@@ -118,6 +118,14 @@ export async function processMemory(env: Env, target?: { session: string; sequen
         // A malformed historical row must not starve revocations or current writes.
         await backfillMemory(env.DB).catch(() => console.warn('story.memory.backfill_failed'));
     }
+    // Limit scheduled catch-up work. A foreground commit processes its own batch only.
+    const deadline = Date.now() + 15000;
+    for (let i = 0; i < (target ? 1 : 6) && Date.now() < deadline; i++) {
+        if (await processBatch(env, paused, target) < 8) break;
+    }
+}
+
+async function processBatch(env: Env, paused: boolean, target?: { session: string; sequence: number }) {
     const now = Date.now();
     const lease = crypto.randomUUID();
     const where = target ? 'AND session_id=?4 AND sequence=?5' : paused ? 'AND (revoked=1 OR indexed=1)' : '';
@@ -125,7 +133,7 @@ export async function processMemory(env: Env, target?: { session: string; sequen
         WHERE id IN (SELECT id FROM aita_memory_events WHERE due<=?3 ${where}
         ORDER BY revoked DESC,due LIMIT 8) RETURNING *`)
         .bind(lease, now + 120000, now, ...(target ? [target.session, target.sequence] : [])).all<Event>();
-    if (!results.length) return;
+    if (!results.length) return 0;
     const rows = await env.DB.prepare(source + ' AND e.lease=?2').bind(now, lease).all<Source & { id: string }>();
     const current = new Map(rows.results.map(row => [row.id, row]));
     const remove = results.filter(job => !current.has(job.id)).map(job => job.id);
@@ -151,7 +159,9 @@ export async function processMemory(env: Env, target?: { session: string; sequen
     } catch {
         await env.DB.prepare('UPDATE aita_memory_events SET lease=NULL,due=? WHERE lease=?').bind(now + 60000, lease).run();
         console.warn('story.memory.retry');
+        return 0;
     }
+    return results.length;
 }
 
 // Rebuild context from authorized segments, even when index construction is behind.
@@ -178,4 +188,9 @@ export async function recentMemory(db: D1Database, scope: Scope, participants: r
         }
     }
     return history;
+}
+
+// Keep the response grounded even if the embedding service times out or no event is audible.
+export function memoryInstruction(evidence: string) {
+    return evidence + '\n【回忆规则】摘录中的玩家就是此刻与你交谈的人，摘录记录了你亲耳听过的往事。被问起往事时，先核对摘录和近期对话。若有明确答案，在第一句台词里准确复述所问事实（数量带单位，口令须逐字保留全部数字），不增加或改写数量、见证人和经过。仅用已有事实回答回忆问题。若无依据或仅旁人听到，只表达自己不知情，不猜测或编造。';
 }

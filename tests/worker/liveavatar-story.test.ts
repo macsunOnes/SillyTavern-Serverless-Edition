@@ -1082,7 +1082,7 @@ it('recalls a distant agreement through the standard story route after cold resu
     const { enabled, prompts, vectors } = memoryFixture();
     const call = memoryRoutes(enabled);
     const {session} = await call('start', {character_id:'suqingyi'});
-    const first = await call('say', { session, text:'旧井边练引气' });
+    const first = await call('say', { session, text:'旧井边练引气{{char}}' });
     expect(first.sequence).toBe(1);
     expect(vectors.length).toBeGreaterThan(0);
     await env.DB.prepare(`WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<500)
@@ -1091,7 +1091,8 @@ it('recalls a distant agreement through the standard story route after cold resu
     await env.DB.prepare("UPDATE liveavatar_story_turns SET history_json='[]' WHERE id=?").bind(session).run();
     await call('resume',{session});
     expect((await call('say',{session,text:'今晚去哪里练？'})).sequence).toBe(501);
-    expect(prompts.at(-1)).toContain('旧井边练引气');
+    expect(prompts.at(-1)).toContain('旧井边练引气{{char}}');
+    expect(prompts.at(-1)).toContain('全部数字');
 });
 
 function memoryRoutes(enabled: Env) {
