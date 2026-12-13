@@ -70,5 +70,10 @@
         "vitest": "^4.1.0",
         "webpack": "^5.105.4",
         "wrangler": "^4.125.0"
+    },
+    "overrides": {
+        "showdown": {
+            "happy-dom": "21.0.4"
+        }
     }
 }

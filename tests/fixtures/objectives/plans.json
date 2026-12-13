@@ -1,0 +1,129 @@
+[
+    {
+        "id": "qa-suwantang",
+        "active": true,
+        "dynamic": true,
+        "character_id": "suwantang",
+        "release_id": "167b2cac-b1c7-47cd-9e0b-ac90ed1faa12",
+        "opening_id": "0",
+        "steps": [
+            {
+                "id": "visit",
+                "name": "与对方一起抵达御花园",
+                "trigger": {
+                    "type": "enter_scene",
+                    "scene": "御花园"
+                },
+                "observers": [
+                    "suwantang"
+                ],
+                "achievement_id": "obj-visit",
+                "aliases": [
+                    "皇宫·御花园",
+                    "御花园内"
+                ]
+            }
+        ],
+        "achievements": [
+            {
+                "id": "obj-visit",
+                "name": "移步御园",
+                "description": "与对方一起抵达御花园",
+                "rewards": [
+                    {
+                        "kind": "reward_video",
+                        "name": "月下花影",
+                        "asset": "c4838a49407c92dc4c5382387e1e1652b26343ed6845d2a07babdb200243e5d6"
+                    }
+                ]
+            }
+        ]
+    },
+    {
+        "id": "qa-char-048600c1-d454-457a-9b1e-a588bbd85074",
+        "active": true,
+        "dynamic": true,
+        "character_id": "char-048600c1-d454-457a-9b1e-a588bbd85074",
+        "release_id": "294ea1f5-ac03-4b1f-99ff-42f36e687ef9",
+        "opening_id": "0",
+        "steps": [
+            {
+                "id": "visit",
+                "name": "与对方一起抵达剧院门口",
+                "trigger": {
+                    "type": "enter_scene",
+                    "scene": "剧院门口"
+                },
+                "observers": [
+                    "char-048600c1-d454-457a-9b1e-a588bbd85074"
+                ],
+                "achievement_id": "obj-visit",
+                "aliases": [
+                    "临港旧剧院·正门",
+                    "临港旧剧院·门口",
+                    "临港旧剧院门口",
+                    "剧院正门",
+                    "临港旧剧院·大门口",
+                    "临港旧剧院·正门外",
+                    "临港旧剧院·剧院门口"
+                ]
+            }
+        ],
+        "achievements": [
+            {
+                "id": "obj-visit",
+                "name": "走出后台",
+                "description": "与对方一起抵达剧院门口",
+                "rewards": [
+                    {
+                        "kind": "reward_card",
+                        "name": "首演邀请函",
+                        "asset": "ddedb7f3954ce4e00b5db4bdfd5d33cc37a63fe4b5a9dee71c1dee01731273f6"
+                    }
+                ]
+            }
+        ]
+    },
+    {
+        "id": "qa-suqingyi",
+        "active": true,
+        "dynamic": true,
+        "character_id": "suqingyi",
+        "release_id": "71a6a901-c440-43b6-8fa5-4cc43b6fd2be",
+        "opening_id": "0",
+        "steps": [
+            {
+                "id": "visit",
+                "name": "与对方一起抵达山门",
+                "trigger": {
+                    "type": "enter_scene",
+                    "scene": "山门"
+                },
+                "observers": [
+                    "suqingyi"
+                ],
+                "achievement_id": "obj-visit",
+                "aliases": [
+                    "太玄宗山门",
+                    "太玄宗·山门",
+                    "山门前",
+                    "太玄宗山门前"
+                ]
+            }
+        ],
+        "achievements": [
+            {
+                "id": "obj-visit",
+                "name": "山门之约",
+                "description": "与对方一起抵达山门",
+                "rewards": [
+                    {
+                        "kind": "reward_voice",
+                        "name": "师姐的叮嘱",
+                        "asset": "ec4a5cd041700024260f479be12f01ca613debf1a97b1018330b3a0439730387"
+                    }
+                ]
+            }
+        ]
+    }
+]

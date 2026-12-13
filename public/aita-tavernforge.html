@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>角色工作台 · aita</title>
+  <link rel="stylesheet" href="/css/aita-tavernforge.css">
+  <script defer src="/vendor/aita-tavernforge/lucide.min.js"></script>
+  <script defer src="/vendor/aita-tavernforge/purify.min.js"></script>
+  <script defer src="/scripts/aita-tavernforge-adapter.js"></script>
+  <script defer src="/scripts/aita-tavernforge-settings.js"></script>
+  <script defer src="/scripts/aita-tavernforge.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans antialiased flex flex-col h-screen overflow-hidden">
+
+  <!-- Top Navigation Bar -->
+  <header class="h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur px-3 sm:px-5 flex items-center justify-between gap-2 z-30">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <button id="btn-mobile-sidebar" type="button" class="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800" title="打开列表">
+        <i data-lucide="panel-left" class="w-5 h-5"></i>
+      </button>
+      <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white shadow-sm shrink-0">
+        <img src="/img/aita-wordmark.svg" alt="" width="624" height="268" class="w-6 h-auto brightness-0 invert">
+      </div>
+      <div class="min-w-0">
+        <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">aita 角色工作台</h1>
+        <p class="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block truncate">SillyTavern V2 角色卡 &amp; 世界书工坊</p>
+      </div>
+    </div>
+
+
+
+    <p id="studio-status" role="status" class="text-xs text-slate-600 dark:text-slate-300">载入中…</p>
+    <!-- Global Actions -->
+    <div class="flex items-center gap-1.5 shrink-0">
+      <a id="studio-system-link" href="#system-prompts" aria-haspopup="dialog" aria-controls="system-prompts" class="p-1.5 sm:p-2 text-xs font-medium whitespace-nowrap text-indigo-600 dark:text-indigo-400">系统提示词</a>
+      <button id="btn-toggle-right-sidebar" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20 border border-indigo-500/30 transition-colors" title="显示/隐藏右侧手机对话与时间线">
+        <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
+        <span class="hidden sm:inline">对话面板</span>
+      </button>
+      <button id="btn-theme-toggle" type="button" class="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors" title="切换深浅色主题">
+        <i data-lucide="sun" class="w-4 h-4 hidden dark:block"></i>
+        <i data-lucide="moon" class="w-4 h-4 block dark:hidden"></i>
+      </button>
+      <form id="studio-account" action="/aita/auth/sign-out" method="post" hidden>
+        <div class="flex items-center gap-1.5 border-l border-slate-200 dark:border-slate-700 pl-2 text-xs">
+          <span id="studio-account-email" class="hidden sm:block max-w-40 truncate text-slate-600 dark:text-slate-300"></span>
+          <span class="hidden lg:block text-slate-500 dark:text-slate-400">管理员</span>
+          <button type="submit" class="p-1.5 whitespace-nowrap text-indigo-600 dark:text-indigo-400">退出登录</button>
+        </div>
+      </form>
+    </div>
+  </header>
+
+  <!-- Main Workspace Container -->
+  <div class="flex-1 flex min-h-0 relative overflow-hidden">
+
+    <!-- Mobile Backdrop -->
+    <div id="sidebar-backdrop" class="fixed inset-0 bg-slate-950/50 backdrop-blur-xs z-30 hidden lg:hidden"></div>
+
+    <!-- Left Sidebar: Library -->
+    <aside id="left-sidebar" class="fixed lg:static inset-y-0 left-0 z-40 w-72 xl:w-80 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200">
+      <div class="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+        <!-- Global Workspace Switcher in Left Sidebar -->
+        <nav class="grid grid-cols-2 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-200/70 dark:border-slate-700/70 gap-1">
+          <button id="nav-chars" type="button" class="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all">
+            <i data-lucide="user-square-2" class="w-3.5 h-3.5"></i>
+            <span>角色卡</span>
+            <span id="badge-char-count" class="px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-semibold">0</span>
+          </button>
+          <button id="nav-lore" type="button" class="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all">
+            <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
+            <span>世界书</span>
+            <span id="badge-lore-count" class="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 font-semibold">0</span>
+          </button>
+        </nav>
+        <!-- Compact Search + Primary Actions Row -->
+        <div class="flex items-center gap-1.5">
+          <div class="relative flex-1 min-w-0">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2"></i>
+            <input id="sidebar-search" type="text" placeholder="搜索名称、标签..." class="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-transparent focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-none transition-colors" />
+          </div>
+          <button id="btn-import-file" type="button" class="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors shrink-0" title="导入 PNG 或 JSON">
+            <i data-lucide="upload" class="w-3.5 h-3.5"></i><span>导入</span>
+          </button>
+          <button id="btn-create-new" type="button" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-colors shrink-0" title="新建">
+            <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+            <span>新建</span>
+          </button>
+        </div>
+
+        <!-- Compact View + Tag Filter + Count Bar -->
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <div id="sidebar-view-switch" class="inline-flex flex-wrap rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+              <button type="button" data-sidebar-view="grouped" class="px-2 py-0.5 rounded-md font-medium transition-colors" title="按世界观合集分组">合集分组</button>
+              <button type="button" data-sidebar-view="worldbooks" class="px-2 py-0.5 rounded-md font-medium transition-colors" title="按世界书分组">按世界书分组</button>
+              <button type="button" data-sidebar-view="list" class="px-2 py-0.5 rounded-md font-medium transition-colors" title="平铺列表">平铺列表</button>
+            </div>
+            <button id="btn-toggle-tag-drawer" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium transition-colors" title="展开/收起标签筛选">
+              <i data-lucide="hash" class="w-3 h-3"></i>
+              <span id="tag-drawer-label">筛选</span>
+            </button>
+          </div>
+          <div class="flex items-center gap-1.5 text-slate-400">
+            <span id="sidebar-title" class="sr-only">角色库</span>
+            <span id="sidebar-count-label" class="font-mono"></span>
+          </div>
+        </div>
+
+        <!-- Collapsible Tag Filter Drawer -->
+        <div id="sidebar-tag-filters" class="flex flex-wrap gap-1 pt-0.5 empty:hidden"></div>
+      </div>
+
+      <!-- Library List -->
+      <div id="sidebar-list" class="flex-1 overflow-y-auto p-2 space-y-1.5"></div>
+    </aside>
+
+    <!-- Center Main Editor Area -->
+    <main id="main-editor" class="flex-1 flex flex-col min-w-0 bg-slate-50 dark:bg-slate-950 overflow-hidden"></main>
+
+    <!-- Right Sidebar: Mobile Chat Simulator + Node Turn Timeline -->
+    <aside id="right-chat-sidebar" style="width: 380px; max-width: 100vw;" class="shrink-0 border-l border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/95 flex flex-col min-h-0 overflow-hidden fixed xl:relative xl:inset-y-auto inset-y-14 right-0 z-30 shadow-2xl xl:shadow-none"></aside>
+  </div>
+
+  <!-- Hidden File Inputs -->
+  <input id="file-import-input" type="file" accept=".json,.png,application/json,image/png" class="hidden" />
+  <input id="avatar-upload-input" type="file" accept="image/*" class="hidden" />
+
+  <!-- Modal Container -->
+  <div id="modal-root" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+    <div id="modal-box" class="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <h3 id="modal-title" class="text-sm font-semibold"></h3>
+        <button id="modal-close" type="button" class="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div id="modal-body" class="p-5 text-sm text-slate-600 dark:text-slate-300"></div>
+      <div id="modal-footer" class="px-5 py-3 bg-slate-50 dark:bg-slate-900/60 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2"></div>
+    </div>
+  </div>
+
+  <!-- Quick Worldbook Reference Drawer -->
+  <div id="lore-drawer-backdrop" class="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-xs hidden"></div>
+  <aside id="lore-drawer" class="fixed inset-y-0 right-0 z-50 w-80 sm:w-96 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col transform translate-x-full transition-transform duration-200">
+    <div class="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <i data-lucide="book-open" class="w-4 h-4 text-emerald-500"></i>
+        <h3 class="text-sm font-semibold">世界书速览</h3>
+      </div>
+      <button id="btn-close-lore-drawer" type="button" class="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+    <div id="lore-drawer-body" class="flex-1 overflow-y-auto p-4 space-y-3"></div>
+  </aside>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+            <dialog id="system-prompts" aria-labelledby="studio-system-title">
+                <div class="studio-system-heading">
+                    <h2 id="studio-system-title">系统提示词</h2>
+                    <form method="dialog"><button type="submit" aria-label="关闭系统提示词" class="studio-system-close">×</button></form>
+                </div>
+                <p>设置适用于正式环境的所有角色，保存后在下一次生成时生效。</p>
+                <p>当前剧情模型 <strong id="story-model">读取中…</strong></p>
+                <label>Qwen 系统提示词<textarea id="qwen-prompt" rows="4" maxlength="4000" placeholder="留空时沿用当前请求的系统消息" disabled></textarea></label>
+                <h3>Qwen 模型采样</h3>
+                <p class="field-note">留空沿用当前剧情请求的参数。温度未设时继承角色预设，预设也未设时使用 0.4。继承时，灰色数字仅表示 Space 的滑块参考值。</p>
+                <div class="qwen-sampling-grid">
+                    <div class="qwen-sampling-field" data-qwen-field="temperature">
+                        <label for="qwen-temperature">温度 <code>temperature</code></label>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-temperature" type="number" min="0" max="2" step="any" aria-describedby="qwen-temperature-note" disabled>
+                            <input type="range" min="0" max="2" step="0.01" value="0.8" aria-label="调整温度" aria-describedby="qwen-temperature-note" disabled>
+                        </div>
+                        <p id="qwen-temperature-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
+                        <p id="qwen-temperature-note" class="field-note">控制输出的随机程度。较低时更稳定。Space 的 0 表示每步选择概率最高的词。</p>
+                    </div>
+                    <div class="qwen-sampling-field" data-qwen-field="top_p">
+                        <label for="qwen-top-p">累计概率 <code>top_p</code></label>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-top-p" type="number" min="0.01" max="1" step="any" aria-describedby="qwen-top-p-note" disabled>
+                            <input type="range" min="0.01" max="1" step="0.01" value="0.9" aria-label="调整累计概率" aria-describedby="qwen-top-p-note" disabled>
+                        </div>
+                        <p id="qwen-top-p-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
+                        <p id="qwen-top-p-note" class="field-note">按概率从高到低保留候选，直到累计概率达到设定值。值越小，候选越少。</p>
+                    </div>
+                    <div class="qwen-sampling-field" data-qwen-field="top_k">
+                        <label for="qwen-top-k">候选数量 <code>top_k</code></label>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-top-k" type="number" min="1" max="200" step="1" aria-describedby="qwen-top-k-note" disabled>
+                            <input type="range" min="1" max="200" step="1" value="20" aria-label="调整候选数量" aria-describedby="qwen-top-k-note" disabled>
+                        </div>
+                        <p id="qwen-top-k-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
+                        <p id="qwen-top-k-note" class="field-note">每一步最多从概率最高的 K 个候选中选取。</p>
+                    </div>
+                    <div class="qwen-sampling-field" data-qwen-field="repetition_penalty">
+                        <label for="qwen-repetition-penalty">重复惩罚 <code>repetition_penalty</code></label>
+                        <div class="qwen-sampling-controls">
+                            <input id="qwen-repetition-penalty" type="number" min="1" max="2" step="any" aria-describedby="qwen-repetition-penalty-note" disabled>
+                            <input type="range" min="1" max="2" step="0.01" value="1.1" aria-label="调整重复惩罚" aria-describedby="qwen-repetition-penalty-note" disabled>
+                        </div>
+                        <p id="qwen-repetition-penalty-reference" class="field-note qwen-sampling-reference">继承 · 滑块参考值</p>
+                        <p id="qwen-repetition-penalty-note" class="field-note">1 表示无惩罚。值越大，重复用词的概率通常越低。</p>
+                    </div>
+                </div>
+                <p class="field-note">仅影响使用 Qwen 的剧情回复、网页真实续写和行动建议。填写的提示词会加在原系统消息之前。「代我写」保持原设置。</p>
+                <label>玩家 Persona 提示词<textarea id="persona-prompt" rows="4" maxlength="4000" disabled></textarea></label>
+                <p class="field-note">{{user}} 为玩家名字，{{char}} 为对话角色，{{persona}} 读取当前聊天绑定的描述。未设置时留空。</p>
+                <label>行动建议提示词<textarea id="suggestion-prompt" rows="8" maxlength="4000"
+                    aria-describedby="suggestion-prompt-note" disabled></textarea></label>
+                <p class="field-note" id="suggestion-prompt-note">{{suggestionNumber}} 表示本次建议条数。</p>
+                <div class="row-actions">
+                    <button id="save-suggestion-prompt" type="button" disabled>保存系统设置</button>
+                    <button id="reload-system-prompts" type="button" hidden>重新读取</button>
+                    <span id="suggestion-prompt-status" class="field-note" role="status"></span>
+                </div>
+            </dialog>
+</body>
+</html>

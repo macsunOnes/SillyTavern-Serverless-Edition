@@ -101,7 +101,7 @@ export function withSecurityHeaders(response: Response, origin?: string): Respon
         headers.append('vary', 'Origin');
     }
     headers.set('x-content-type-options', 'nosniff');
-    headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+    if (!headers.has('referrer-policy')) headers.set('referrer-policy', 'strict-origin-when-cross-origin');
     headers.set('permissions-policy', 'camera=(), geolocation=(), payment=()');
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }

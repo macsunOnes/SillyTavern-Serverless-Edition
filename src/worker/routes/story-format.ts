@@ -2,6 +2,7 @@ import { HttpError } from '../http';
 import { evaluateStoryLore, loreNumber, lorePosition, loreRole, loreSetting, loreTokenEstimate, storyPlainPattern,
     type StoryEntry, type StoryWorld } from './story-lore';
 import { resolvedPresetPrompts, type StoryPreset } from './story-preset';
+import type { StoryMedia } from './story-media';
 export type { StoryEntry } from './story-lore';
 
 export interface StoryBlock { text: string; speaker?: string; voice_cue?: string }
@@ -21,6 +22,7 @@ export interface StoryCard {
     creator_notes?: string;
     extensions?: {
         world?: string;
+        aita_media?: StoryMedia;
         depth_prompt?: { prompt?: string; depth?: number; role?: number | string };
         regex_scripts?: Array<{ aita_display?: boolean; disabled?: boolean; findRegex?: string; replaceString?: string }>;
     };
@@ -113,6 +115,20 @@ export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock
         if (tail) blocks.push({ text: tail });
     }
     return blocks;
+}
+
+// Some complete model replies use a bare > where the first or last metadata line needs a closing tag.
+export function normalizeStoryReplyTags(raw: string): string {
+    return raw
+        .replace(/^(\s*<场景>)([^<>\r\n]+)>[ \t]*(?=\r?\n)/u, (line, opening: string, fields: string) =>
+            completeStoryTagFields(fields) ? opening + fields + '</场景>' : line)
+        .replace(/(^|\n)([ \t]*<状态>)([^<>\r\n]+)>[ \t]*(?=\s*$)/u, (line, boundary: string, opening: string, fields: string) =>
+            completeStoryTagFields(fields) ? boundary + opening + fields + '</状态>' : line);
+}
+
+function completeStoryTagFields(body: string): boolean {
+    const values = body.split(/[|｜]/u);
+    return values.length === 3 && values.every(value => Boolean(value.trim()));
 }
 
 export function fields(raw: string, tag: '场景' | '状态'): string[] {
@@ -227,7 +243,7 @@ export function storyLore(world: StoryWorld, history: StoryMessage[], card: Stor
 
 export function storyMessages(
     card: StoryCard, lore: StoryEntry[] | StoryWorld, history: StoryMessage[], instruction: string,
-    separateTurn = false, playerName?: string, preset?: StoryPreset,
+    separateTurn = false, playerName?: string, preset?: StoryPreset, memory = '',
 ): StoryMessage[] {
     const world = Array.isArray(lore) ? { entries: lore } : lore;
     const selected = storyLore(world, history, card).entries;
@@ -263,9 +279,15 @@ export function storyMessages(
     const outlets = selected.filter(value => lorePosition(value) === 7);
     const expandOutlets = (text: string) => text.replace(/\{\{outlet::([^}]+)\}\}/gu, (_, name: string) =>
         outlets.filter(entry => loreSetting(entry, 'outletName') === name.trim()).map(loreText).join('\n\n'));
+    const grounding = memory ? '\n【角色知情边界】玩家问起既往约定、数量、秘密或物件时，仅可从角色听过的对话中查证。回答回忆问题时暂停推进新情节，只用一句简短台词，逐字说出已知答案，保留数字。若是只有旁人听过或记录里没有答案，直接表示不知情，禁止猜答案、增添反转或编造出处。仍遵守场景与状态格式。' : '';
     const system = fullName + expand(expandOutlets([...systemPrompts, at(0), base, at(5), withoutStoryOptions(card.mes_example ?? ''),
-        at(6), '【当前相关世界书】\n' + at(1)].filter(Boolean).join('\n\n')));
-    const lastPrompt = separateTurn ? expand(instruction) : (history.at(-1)?.content ?? '') + '\n\n' + expand(instruction);
+        at(6), '【当前相关世界书】\n' + at(1)].filter(Boolean).join('\n\n'))) + grounding;
+    // Keep historical data literal and include it in the context budget.
+    const input = history.at(-1)?.content ?? '';
+    const rules = expand(instruction) + memory;
+    const lastPrompt = separateTurn ? rules : memory
+        ? rules + '\n【玩家本轮输入】' + input
+        : input + '\n\n' + rules;
     let earlier = separateTurn ? [...history] : history.slice(0, -1);
     if (preset?.context_tokens) {
         let available = preset.context_tokens - (preset.max_tokens ?? 768) - loreTokenEstimate(system + lastPrompt);

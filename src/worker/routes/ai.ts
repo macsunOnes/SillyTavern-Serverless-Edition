@@ -298,7 +298,7 @@ export function applyStoryQwenSettings(payload: JsonObject, settings: QwenSettin
     if (!settings.qwenPrompt) return;
     const messages = payload.messages as JsonObject[];
     const first = messages[0];
-    // Keep a single leading system message for both Qwen transports.
+    // Prepend the global prompt to the leading system message.
     payload.messages = first?.role === 'system'
         ? [{ ...first, content: settings.qwenPrompt + '\n\n' + first.content }, ...messages.slice(1)]
         : [{ role: 'system', content: settings.qwenPrompt }, ...messages];
@@ -316,6 +316,16 @@ export async function invokeCapability(
         applyStoryQwenSettings(outbound, await context.storyQwenSettings());
     }
     if (context.shortDialogue && profile.modelId === '@cf/qwen/qwen3.8-27b') {
+        // Qwen 3.8 rejects system messages after the first message. Keep text from
+        // ST depth injections in the system role and retain the dialogue order.
+        const messages = outbound.messages as JsonObject[];
+        if (messages.slice(1).some(message => message.role === 'system')) {
+            const system = messages.filter(message => message.role === 'system');
+            outbound.messages = [
+                { role: 'system', content: system.map(message => message.content).join('\n\n') },
+                ...messages.filter(message => message.role !== 'system'),
+            ];
+        }
         outbound.reasoning_effort = 'low';
         outbound.chat_template_kwargs = { enable_thinking: false };
     }
