@@ -1,5 +1,5 @@
 import vectorSchema from '../../migrations/0013_aita_camp_vectors.sql?raw';
-import { indexCampTurn, processCampJobs, recallCampTurns } from '../../src/worker/routes/story-camp-vectors';
+import { processCampJobs, recallCampTurns } from '../../src/worker/routes/story-camp-vectors';
 import { campHistory } from '../../src/worker/routes/story-camp';
 import { applyD1Migrations, createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
@@ -732,9 +732,11 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
     const prompts: string[] = [];
     const queue: string[] = [];
     const upsert = vi.fn(async (_items: VectorizeVector[]) => ({}));
-    const query = vi.fn(async () => ({ matches: [] }));
+    const query = vi.fn(async (_vector: number[], { namespace }: { namespace: string }) => ({
+        matches: [43, 42].map(n => ({ id: namespace + '-' + n, score: 0.9 })),
+    }));
     const run = vi.fn(async (_model: unknown, input: unknown) => {
-        if (_model === '@cf/baai/bge-m3') return { data: [Array(1024).fill(0.01)] };
+        if (_model === '@cf/baai/bge-m3') return { data: (input as { text: string[] }).text.map(() => Array(1024).fill(0.01)) };
         prompts.push(JSON.stringify(input));
         return new Response('data: ' + JSON.stringify({ response: queue.shift() }) + '\n\ndata: [DONE]\n\n',
             { headers: { 'Content-Type': 'text/event-stream' } });
@@ -809,12 +811,35 @@ it('keeps whispers out of both public prompts and restores the two camp perspect
     const inherited = await env.DB.prepare('SELECT sequence FROM aita_camp_vector_jobs WHERE session_id=? ORDER BY sequence')
         .bind(fork.session).all<{ sequence: number }>();
     expect(inherited.results.map(row => row.sequence)).toEqual([1, 2, 3]);
+    expect(query).not.toHaveBeenCalled();
     const priorCount = upsert.mock.calls.length;
     await processCampJobs(enabled);
     expect(upsert.mock.calls.length).toBeGreaterThan(priorCount);
     expect(upsert.mock.calls.slice(priorCount).some(([rows]) =>
-        rows[0]!.id.endsWith('-1') && rows[0]!.namespace !== upsert.mock.calls[0]![0][0]!.namespace)).toBe(true);
+        rows.some(row => row.id.endsWith('-1') && row.namespace !== upsert.mock.calls[0]![0][0]!.namespace))).toBe(true);
 
+    // Move a private and a public clue outside both the recent window and first/last anchors.
+    await env.DB.prepare(`WITH RECURSIVE nums(n) AS (SELECT 5 UNION ALL SELECT n+1 FROM nums WHERE n<500)
+        INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,raw,turn_json)
+        SELECT ?1,n,CASE n WHEN 42 THEN '石台有七片银叶' WHEN 43 THEN '暗号改为玄冰九' ELSE '巡夜' END,'',
+            (SELECT turn_json FROM liveavatar_story_transcript WHERE session_id=?1
+                AND sequence=CASE WHEN n IN (43,80) THEN 1 ELSE 2 END) FROM nums`).bind(session).run();
+    const baseline = JSON.stringify(await campHistory(env.DB, session, 'camp-owner', true));
+    expect(baseline).not.toMatch(/七片银叶|玄冰九/);
+    await request('resume', { session });
+    queue.push(luo, answer, su);
+    const shared = await request('say', { session, audience: 'public', text: '灵溪，石台有什么？' });
+    expect(shared.sequence).toBe(501);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(prompts.at(-2)).toContain('相关对话摘录');
+    expect(prompts.at(-1)).toContain('只说自己的反应');
+    for (const prompt of prompts.slice(-2)) {
+        expect(prompt).toContain('七片银叶');
+        expect(prompt).not.toMatch(/玄冰九|青玉718/);
+    }
+    await request('say', { session, audience: 'private', text: '改过的暗号是什么？' });
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(prompts.at(-1)).toContain('玄冰九');
 });
 
 it('rechecks vector hits against D1 visibility after 500 turns and fails closed on stale hits', async () => {
@@ -825,7 +850,7 @@ it('rechecks vector hits against D1 visibility after 500 turns and fails closed 
         INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,raw,turn_json)
         SELECT ?,n,CASE n WHEN 42 THEN '七片银叶' WHEN 43 THEN '青玉718' ELSE '第'||n||'轮' END,
         '隐藏心声',json_object('camp',json_object('audience',CASE WHEN n IN (1,43,80) THEN 'private' ELSE 'public' END),
-        'blocks',json_array(json_object('speaker','苏清漪','text','我听到了'))) FROM numbers`).bind(scope.session).run();
+        'blocks',json_array(json_object('speaker','苏清漪','text','我听到了'),json_object('text','未说出口'))) FROM numbers`).bind(scope.session).run();
     const run = vi.fn(async () => ({ data: [Array(1024).fill(0.01)] }));
     const upsert = vi.fn(async (_rows: VectorizeVector[]) => ({}));
     const query = vi.fn(async (_values: number[], opts: { namespace: string }) => ({
@@ -833,13 +858,13 @@ it('rechecks vector hits against D1 visibility after 500 turns and fails closed 
             ({ id: opts.namespace + '-' + n, score: n === 44 ? 0.1 : 0.9 })).concat({ id: 'foreign-12', score: 1 }),
     }));
     const enabled = { ...env, AITA_CAMP_VECTORS: '1', AI: { run }, VECTOR_INDEX: { query, upsert } } as unknown as Env;
-    const blocks = [{ speaker: '苏清漪', text: '我听到了' }, { text: '未说出口' }];
-    await indexCampTurn(env, scope, 42, 'public', '七片银叶', blocks);
+    await processCampJobs(env, { session: scope.session, sequence: 42 });
     expect(await recallCampTurns(env, scope, false, '线索')).toEqual([]);
-    await indexCampTurn(enabled, scope, 42, 'public', '七片银叶', blocks);
-    await indexCampTurn(enabled, scope, 43, 'private', '青玉718', blocks);
+    await processCampJobs(enabled, { session: scope.session, sequence: 42 });
+    await processCampJobs(enabled, { session: scope.session, sequence: 43 });
     expect(upsert).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify(run.mock.calls)).not.toContain('未说出口');
+    expect(JSON.stringify(run.mock.calls)).toContain('七片银叶');
+    expect(JSON.stringify(run.mock.calls)).not.toMatch(/未说出口|隐藏心声/);
     expect(JSON.stringify(upsert.mock.calls)).not.toMatch(/七片银叶|青玉718|camp-test-owner|camp-long/);
     const [pub, priv] = upsert.mock.calls.map(([rows]) => rows[0]!.namespace);
     expect(pub).not.toEqual(priv);
@@ -864,6 +889,8 @@ it('rechecks vector hits against D1 visibility after 500 turns and fails closed 
     expect(aside).toContain('青玉718');
     expect(aside).toContain('七片银叶');
     expect(aside).not.toContain('隐藏心声');
+    query.mockRejectedValueOnce(new Error('one namespace unavailable'));
+    expect(await recallCampTurns(enabled, scope, true, '暗号')).toContain(42);
     await recallCampTurns(enabled, { ...scope, session: 'fork' }, false, '线索');
     expect(query.mock.calls.at(-1)![1].namespace).not.toBe(pub);
     run.mockRejectedValueOnce(new Error('offline'));
@@ -910,4 +937,47 @@ it('backfills committed camp turns, retries a failure and removes deleted and ex
     await processCampJobs(enabled, other);
     expect(await count()).toBe(0);
     expect(deleteByIds).toHaveBeenCalledWith([ids.find(id => id !== ids[0])]);
+});
+
+it('batches scheduled embeddings without mixing the private and public vectors', async () => {
+    const db = (env as Env & { TEST_CAMP_JOBS: D1Database }).TEST_CAMP_JOBS;
+    const ids = ['qa-private', 'qa-public'];
+    // Use an isolated database so no previously inserted jobs can occupy the batch.
+    await db.prepare('CREATE TABLE IF NOT EXISTS liveavatar_story_turns(id TEXT PRIMARY KEY, owner TEXT, expires_at INTEGER)').run();
+    await db.prepare('CREATE TABLE IF NOT EXISTS liveavatar_story_transcript(session_id TEXT, sequence INTEGER, choice TEXT, turn_json TEXT)').run();
+    await applyD1Migrations(db, [{ name: '0013_aita_camp_vectors.sql',
+        queries: vectorSchema.trim().split(/;\n(?=CREATE |INSERT )/u),
+    }]);
+    for (const id of ids) {
+        await db.prepare('INSERT INTO liveavatar_story_turns(id,owner,expires_at) VALUES (?,?,0)').bind(id, id).run();
+        await db.prepare('INSERT INTO liveavatar_story_transcript(session_id,sequence,choice,turn_json) VALUES (?,1,?,?)')
+            .bind(id, id, JSON.stringify({ camp: { audience: id.slice(3) }, blocks: [] })).run();
+    }
+    const run = vi.fn(async (_model: string, { text }: { text: string[] }) => ({
+        data: text.map(line => Array(1024).fill(line === ids[0] ? 1 : 2)),
+    }));
+    const upsert = vi.fn(async (_rows: VectorizeVector[]) => ({}));
+    const deleteByIds = vi.fn(async (_ids: string[]) => ({}));
+    const query = vi.fn(async (_values: number[], opts: { namespace: string }) => ({
+        matches: upsert.mock.calls[0]![0].filter(item => item.namespace === opts.namespace)
+            .map(item => ({ id: item.id, score: 1 })),
+    }));
+    const enabled = { ...env, AITA_STORY_DATA: db, AITA_CAMP_VECTORS: '1', AI: { run },
+        VECTOR_INDEX: { upsert, deleteByIds, query } } as unknown as Env;
+    const tick = () => worker.scheduled({} as ScheduledController, enabled);
+    await tick();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const batch = upsert.mock.calls[0]![0];
+    expect(batch).toHaveLength(2);
+    expect(batch[0]!.namespace).not.toEqual(batch[1]!.namespace);
+    const scope = { session: ids[0]!, owner: ids[0]! };
+    expect(await recallCampTurns(enabled, scope, false, '暗号')).toEqual([]);
+    expect(await recallCampTurns(enabled, scope, true, '暗号')).toEqual([1]);
+    const privateScope = query.mock.calls.slice(1).find(call => call[1].namespace !== query.mock.calls[0]![1].namespace);
+    expect(batch.find(row => row.namespace === privateScope?.[1].namespace)?.values[0]).toBe(1);
+    await db.prepare('UPDATE liveavatar_story_turns SET expires_at=1 WHERE id IN (?,?)').bind(...ids).run();
+    await tick();
+    expect(deleteByIds).toHaveBeenCalledTimes(1);
+    expect(deleteByIds.mock.calls[0]![0].sort()).toEqual(batch.map(item => item.id).sort());
 });

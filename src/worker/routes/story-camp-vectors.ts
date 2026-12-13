@@ -14,45 +14,54 @@ async function namespaceFor(scope: Scope, audience: Audience) {
     return 'camp-' + Array.from(digest.slice(0, 16), n => n.toString(16).padStart(2, '0')).join('');
 }
 
-// Called only after D1 commits. No transcript, internal thoughts or account IDs in metadata.
-export async function indexCampTurn(env: Env, scope: Scope, sequence: number, audience: Audience,
-    input: string, blocks: StoryBlock[]) {
-    if (!campVectorsEnabled(env) || sequence < 1) return;
-    const namespace = await namespaceFor(scope, audience);
-    const spoken = blocks.filter(b => b.speaker).map(b => b.speaker + '：' + b.text).join('\n');
-    const [values] = await embedTexts(env, [(input.slice(0, 800) + '\n' + spoken.slice(0, 800)).trim()],
-        AbortSignal.timeout(8000));
-    await env.VECTOR_INDEX.upsert([{ id: namespace + '-' + sequence, namespace, values: values! }]);
+type Turn = { scope: Scope; sequence: number; audience: Audience; input: string; blocks: StoryBlock[] };
+
+// One mutation per scheduled batch. Each item retains its own namespace.
+async function indexBatch(env: Env, turns: Turn[]) {
+    const prepared = await Promise.all(turns.map(async ({ scope, sequence, audience, input, blocks }) => {
+        const namespace = await namespaceFor(scope, audience);
+        const spoken = blocks.filter(b => b.speaker).map(b => b.speaker + '：' + b.text).join('\n');
+        const text = (input.slice(0, 800) + '\n' + spoken.slice(0, 800)).trim();
+        return { id: namespace + '-' + sequence, namespace, text };
+    }));
+    const vectors = await embedTexts(env, prepared.map(row => row.text), AbortSignal.timeout(8000));
+    await env.VECTOR_INDEX.upsert(prepared.map(({ id, namespace }, i) => ({ id, namespace, values: vectors[i]! })));
 }
 
 export async function recallCampTurns(env: Env, scope: Scope, alone: boolean, input: string): Promise<number[]> {
     if (!campVectorsEnabled(env)) return [];
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const hits: { sequence: number; score: number }[] = [];
     const search = async () => {
         const [values] = await embedTexts(env, [input.slice(0, 800)], controller.signal);
         const audiences: Audience[] = alone ? ['public', 'private'] : ['public'];
-        const hits = await Promise.all(audiences.map(async audience => {
+        const responses = await Promise.allSettled(audiences.map(async audience => {
             const namespace = await namespaceFor(scope, audience);
             const { matches } = await env.VECTOR_INDEX.query(values!, { namespace, topK: 16, returnValues: false });
-            return matches.flatMap(({ id, score }) => {
+            for (const { id, score } of matches) {
                 const suffix = id.slice(namespace.length + 1);
-                if (!id.startsWith(namespace + '-') || !/^[1-9]\d{0,9}$/u.test(suffix) || !(score >= 0.48)) return [];
-                return [{ sequence: Number(suffix), score }];
-            });
+                if (!id.startsWith(namespace + '-') || !/^[1-9]\d{0,9}$/u.test(suffix) || !(score >= 0.48)) continue;
+                hits.push({ sequence: Number(suffix), score });
+            }
         }));
-        return hits.flat().sort((a, b) => b.score - a.score).map(hit => hit.sequence);
+        if (responses.some(r => r.status === 'rejected')) console.warn('camp.vector.scope_failed');
     };
     try {
-        return await Promise.race([search(), new Promise<number[]>(resolve => {
-            timer = setTimeout(() => { controller.abort(); resolve([]); }, 2500);
+        await Promise.race([search(), new Promise<void>(resolve => {
+            timer = setTimeout(() => {
+                console.warn('camp.vector.timeout');
+                controller.abort();
+                resolve();
+            }, 2500);
         })]);
     } catch {
         console.warn('camp.vector.read_failed');
-        return [];
     } finally {
         clearTimeout(timer);
     }
+    // A slow or unavailable namespace must not discard already returned authorized hits.
+    return hits.sort((a, b) => b.score - a.score).map(hit => hit.sequence);
 }
 
 type Job = { session_id: string; sequence: number; audience: Audience; owner: string; indexed: number };
@@ -69,32 +78,47 @@ export async function processCampJobs(env: Env, target?: { session: string; sequ
         WHERE due<=?3 AND ${selection}
         RETURNING session_id,sequence,owner,audience,indexed`)
         .bind(lease, now + 120000, now, ...(target ? [target.session, target.sequence] : [])).all<Job>();
-    await Promise.all(results.map(async job => {
+    if (!results.length) return;
+    const condition = 'session_id=? AND sequence=? AND lease=?';
+    const key = (job: Job) => [job.session_id, job.sequence, lease];
+    const rows = await env.DB.batch<{ choice: string; blocks: string; expires_at: number }>(results.map(job =>
+        env.DB.prepare(`SELECT t.choice,json_extract(t.turn_json,'$.blocks') blocks,s.expires_at
+            FROM liveavatar_story_transcript t JOIN liveavatar_story_turns s ON s.id=t.session_id
+            WHERE t.session_id=? AND t.sequence=? AND s.owner=? AND json_extract(t.turn_json,'$.camp.audience')=?
+            AND (s.expires_at=0 OR s.expires_at>?)`)
+            .bind(job.session_id, job.sequence, job.owner, job.audience, now)));
+    const pending: Turn[] = [];
+    const removals: string[] = [];
+    const statements: D1PreparedStatement[] = [];
+    const retry = (job: Job) => env.DB.prepare('UPDATE aita_camp_vector_jobs SET lease=NULL,due=? WHERE ' + condition)
+        .bind(now + 60000, ...key(job));
+    for (const [i, job] of results.entries()) {
+        const row = rows[i]?.results[0];
         const scope = { owner: job.owner, session: job.session_id };
-        const key = [job.session_id, job.sequence, lease];
-        const condition = 'session_id=? AND sequence=? AND lease=?';
-        try {
-            const row = await env.DB.prepare(`SELECT t.choice,json_extract(t.turn_json,'$.blocks') blocks,s.expires_at
-                FROM liveavatar_story_transcript t JOIN liveavatar_story_turns s ON s.id=t.session_id
-                WHERE t.session_id=? AND t.sequence=? AND s.owner=? AND json_extract(t.turn_json,'$.camp.audience')=?
-                AND (s.expires_at=0 OR s.expires_at>?)`)
-                .bind(job.session_id, job.sequence, job.owner, job.audience, now)
-                .first<{ choice: string; blocks: string; expires_at: number }>();
-            if (!row) {
-                await env.VECTOR_INDEX.deleteByIds([(await namespaceFor(scope, job.audience)) + '-' + job.sequence]);
-                await env.DB.prepare('DELETE FROM aita_camp_vector_jobs WHERE ' + condition).bind(...key).run();
-                return;
-            }
-            if (!job.indexed) await indexCampTurn(env, scope, job.sequence, job.audience,
-                row.choice ?? '', JSON.parse(row.blocks) as StoryBlock[]);
-            const due = Math.min(row.expires_at || Number.MAX_SAFE_INTEGER, now + 86400000);
-            await env.DB.prepare(`UPDATE aita_camp_vector_jobs SET lease=NULL,indexed=1,due=CASE
-                WHEN EXISTS(SELECT 1 FROM liveavatar_story_transcript WHERE session_id=? AND sequence=?)
-                THEN ? ELSE 0 END WHERE ` + condition).bind(job.session_id, job.sequence, due, ...key).run();
-        } catch {
-            console.warn('camp.vector.retry');
-            await env.DB.prepare('UPDATE aita_camp_vector_jobs SET lease=NULL,due=? WHERE ' + condition)
-                .bind(now + 60000, ...key).run();
+        if (!row) {
+            removals.push((await namespaceFor(scope, job.audience)) + '-' + job.sequence);
+            statements.push(env.DB.prepare('DELETE FROM aita_camp_vector_jobs WHERE ' + condition).bind(...key(job)));
+            continue;
         }
-    }));
+        if (!job.indexed) {
+            const blocks = JSON.parse(row.blocks) as StoryBlock[];
+            if (!Array.isArray(blocks) || !blocks.every(b => b && typeof b.text === 'string')) {
+                statements.push(retry(job));
+                continue;
+            }
+            pending.push({ scope, sequence: job.sequence, audience: job.audience, input: row.choice ?? '', blocks });
+        }
+        const due = Math.min(row.expires_at || Number.MAX_SAFE_INTEGER, now + 86400000);
+        statements.push(env.DB.prepare(`UPDATE aita_camp_vector_jobs SET lease=NULL,indexed=1,due=CASE
+            WHEN EXISTS(SELECT 1 FROM liveavatar_story_transcript WHERE session_id=? AND sequence=?)
+            THEN ? ELSE 0 END WHERE ` + condition).bind(job.session_id, job.sequence, due, ...key(job)));
+    }
+    try {
+        if (removals.length) await env.VECTOR_INDEX.deleteByIds(removals);
+        if (pending.length) await indexBatch(env, pending);
+        await env.DB.batch(statements);
+    } catch {
+        console.warn('camp.vector.retry');
+        await env.DB.batch(results.map(retry));
+    }
 }
