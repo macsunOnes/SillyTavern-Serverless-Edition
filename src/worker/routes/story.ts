@@ -7,7 +7,7 @@ import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
 import { actionSet, blocksFor, clientTurn, expandStoryNames, normalizeStoryReplyTags, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
-    type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
+    type StoryBlock, type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
 import { openingCatalog, publicCharacter, publishedOpeningVideo, publishedSceneVideos, resolveCharacter, storyCatalog, storyCover,
     type StoryCharacter, type StoryContent } from './story-characters';
 import { archiveStoryVoice, registerStoryVoiceArchive } from './story-voice-archive';
@@ -15,7 +15,9 @@ import { StorySpeech, transcribeStoryAudio } from './story-fish';
 import { storySampling, type StoryPreset } from './story-preset';
 import { readStoryMedia } from './story-media';
 import { registerStoryAchievements, stageAchievementGrants } from './story-achievements';
-import { initialObjective, advanceObjective, type Objective } from './story-objectives';
+import { planTask } from './story-planner';
+import type { StoryAchievement } from './story-achievement-definition';
+import { guidedObjective, objectiveHint, initialObjective, advanceObjective, type Objective } from './story-objectives';
 import { storyNodeId, storyNodeUnlocks, type StoryNodeUnlock } from './story-nodes';
 
 type StorySnapshot = ReturnType<typeof clientTurn> & { node_unlocks?: StoryNodeUnlock[] };
@@ -67,7 +69,19 @@ async function resumeStoryMedia(env: Env, character: StoryCharacter, opening: St
     return illustration ? { ...media, opening_image: illustration } : media;
 }
 
-async function startStory({ env, identity, request }: RouteContext) {
+async function planGuide(context: RouteContext, character: StoryCharacter, objective: Objective | undefined,
+    participants: readonly string[], scene: string, signal: AbortSignal, choice = '', blocks: StoryBlock[] = []) {
+    const guide = guidedObjective(context.env, character, objective, participants);
+    if (!guide?.current) return;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(18000)]);
+    const update = await planTask(messages => streamCompletion(context, messages, 384, deadline, () => {}, undefined, false),
+        guide.current.title, scene, character.card.data.name, guide.task, choice, blocks);
+    if (signal.aborted) throw new HttpError(499, '剧情请求中断');
+    if (update) Object.assign(guide, update);
+}
+
+async function startStory(context: RouteContext) {
+    const { env, identity, request } = context;
     const body = request.body ? await readJson(request, 4096) : {};
     const character = await resolveCharacter(env, body.character_id);
     if (body.release_id !== undefined && body.release_id !== character.release) {
@@ -85,6 +99,7 @@ async function startStory({ env, identity, request }: RouteContext) {
         ...initialObjective(env, character, opening.id),
         ...(body.camp === true && { camp: await openCamp(env, character, opening.raw, playerName) }),
         ...(video && { opening_video: video }) };
+    await planGuide(context, character, turn.objective, [character.id], opened.scene?.[0] ?? '', request.signal);
     const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
     const id = crypto.randomUUID();
     const now = Date.now();
@@ -133,7 +148,7 @@ async function releaseStory(env: Env, story: Pick<ActiveStory, 'id' | 'lease'>) 
 }
 
 async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], options: string[], shown: string[],
-    actionSetId: string, completed?: { choice: string; raw: string; turn: StorySnapshot; observation?: Observation }) {
+    actionSetId: string, completed?: { choice: string; raw: string; turn: StorySnapshot; grant?: StoryAchievement | undefined; observation?: Observation }) {
     const update = env.DB.prepare(`UPDATE liveavatar_story_turns SET history_json = ?, options_json = ?,
         shown_json = ?, action_set_id = ?, scene_json = COALESCE(?, scene_json),
         title = CASE WHEN title = '' THEN COALESCE(?, '') ELSE title END,
@@ -151,8 +166,10 @@ async function saveStory(env: Env, story: ActiveStory, history: StoryMessage[], 
         SELECT id, COALESCE((SELECT MAX(sequence) FROM liveavatar_story_transcript WHERE session_id = id), -1) + 1, ?, ?, ?${installed ? ', ?' : ''}
         FROM liveavatar_story_turns WHERE id = ? AND lease = ? RETURNING sequence`)
         .bind(completed.choice, completed.raw, JSON.stringify(completed.turn), ...(installed ? [snapshot] : []), story.id, story.lease));
-    const grants = stageAchievementGrants(env, story, story.character.card.data.extensions?.aita_media?.achievements,
-        completed?.turn.node_unlocks, Date.now());
+    const definitions = story.character.card.data.extensions?.aita_media?.achievements ?? [];
+    const grant = completed?.grant;
+    const grants = stageAchievementGrants(env, story, grant ? [...definitions, grant] : definitions,
+        completed?.turn.node_unlocks, Date.now(), grant?.id);
     if (grants) statements.push(grants);
     const [result, inserted, awarded] = await env.DB.batch<{ sequence?: number; achievement_id?: string }>(statements);
     if (!result?.meta.changes) throw new HttpError(409, '故事已更新，请再试一次。');
@@ -478,16 +495,23 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                 const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> & { camp?: Camp; objective?: Objective } : {};
                 if (lastTurn && previousTurn.camp && previousTurn.status && story.scene) {
                     stage = 'camp';
+                    const participants = audience === 'private' ? [story.character.id] : [story.character.id, campGuestId];
+                    const hint = objectiveHint(guidedObjective(context.env, story.character, previousTurn.objective, participants));
                     const { guest, raw, observation, ...parsed } = await campReply(context.env, context.identity.diagnosticId,
                         story.id, story.character, previousTurn.camp, previousTurn.status, story.scene, playerInput, audience, lastTurn.sequence,
-                        (who, messages) => streamCompletion(context, messages, 512, signal, () => {}, who.preset),
+                        (who, messages) => {
+                            if (hint) messages.at(-1)!.content += hint;
+                            return streamCompletion(context, messages, 512, signal, () => {}, who.preset);
+                        },
                         (blocks, speaker) => emit({ type: 'preview', blocks, speaker }));
                     if (signal.aborted) return;
                     const revision = crypto.randomUUID();
-                    const turn = { ...clientTurn(parsed, revision),
-                        ...advanceObjective(context.env, story.character, previousTurn, parsed, observation.player) };
-                    const { sequence } = await saveStory(context.env, story, [...history, { role: 'assistant', content: raw }],
-                        [], [], revision, { choice: playerInput, raw, turn, observation });
+                    const { grant, ...progress } = advanceObjective(context.env, story.character, previousTurn, parsed, observation.player, playerInput);
+                    await planGuide(context, story.character, progress.objective, observation.player, parsed.scene?.[0] ?? '',
+                        signal, playerInput, parsed.blocks);
+                    const turn = { ...clientTurn(parsed, revision), ...progress };
+                    const { sequence, achievements } = await saveStory(context.env, story, [...history, { role: 'assistant', content: raw }],
+                        [], [], revision, { choice: playerInput, raw, turn, observation, grant });
                     saved = true;
                     indexTurn(sequence);
                     if (sequence !== undefined && campVectorsEnabled(context.env)) {
@@ -501,7 +525,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                         signal.addEventListener('abort', () => speech?.cancel(), { once: true });
                         speech.feed(parsed.blocks, true);
                     }
-                    emit({ type: 'final', session: story.id, turn, sequence, revision });
+                    emit({ type: 'final', session: story.id, turn, sequence, revision,
+                        ...(achievements.length && { achievement_unlocks: achievements }) });
                     await speech?.finish();
                     if (sequence !== undefined) await speech?.archive((segment, blocks, chunks) =>
                         archiveStoryVoice(context.env, story.id, sequence, segment, blocks, chunks));
@@ -551,6 +576,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const instruction = storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry, live);
                     const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory,
                         instruction, false, playerName, story.character.preset, live ? memoryInstruction(evidence) : '');
+                    const hint = objectiveHint(guidedObjective(context.env, story.character, previousTurn.objective, [story.character.id]));
+                    if (hint) messages.at(-1)!.content += hint;
                     stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
@@ -586,13 +613,15 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const rules = card.extensions?.aita_media?.nodes;
                     const nodeHistory = rules?.length ? await storyNodeHistory(context.env, story.id) : undefined;
                     const unlocks = nodeHistory && storyNodeUnlocks(rules, nodeHistory.openingId, previousTurn, parsed, nodeHistory.seen);
-                    const snapshot = { ...turn,
-                        ...advanceObjective(context.env, story.character, previousTurn, parsed, [story.character.id]),
+                    const { grant, ...progress } = advanceObjective(context.env, story.character, previousTurn, parsed, [story.character.id], playerInput);
+                    await planGuide(context, story.character, progress.objective, [story.character.id], parsed.scene?.[0] ?? '',
+                        signal, playerInput, turn.blocks);
+                    const snapshot = { ...turn, ...progress,
                         blocks: turn.blocks.map(({ voice_cue: _voiceCue, ...block }) => block),
                         ...(unlocks?.length && { node_unlocks: unlocks }) };
                     stage = 'save';
                     const { sequence, achievements } = await saveStory(context.env, story, [...history, { role: 'assistant', content }], turn.options, turn.options,
-                        actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot });
+                        actionSetId, { choice: playerInput, raw: withoutVoiceCues(raw), turn: snapshot, grant });
                     saved = true;
                     indexTurn(sequence);
                     console.info('Story continuation saved', { session: story.id, sequence, attempt,
@@ -706,6 +735,8 @@ async function suggestReplies(context: RouteContext) {
     const persona = body.mode === 'impersonate' ? '' : await boundStoryPersona(context.env.DB, session, owner);
     const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, memoryLive(context.env, session), settings.version, playerName ?? '', persona]);
     const row = await context.env.DB.prepare(`SELECT story.history_json, story.scene_json, story.character_id, story.release_id,
+            (SELECT json_extract(turn_json, '$.objective') FROM liveavatar_story_transcript
+                WHERE session_id=story.id ORDER BY sequence DESC LIMIT 1) AS objective,
             COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json, opening.raw AS opening_raw, json_extract(opening.turn_json, '$.camp.awake') AS camp
         FROM liveavatar_story_turns story
         LEFT JOIN liveavatar_story_transcript opening ON opening.session_id = story.id AND opening.sequence = 0
@@ -715,9 +746,9 @@ async function suggestReplies(context: RouteContext) {
         WHERE story.id = ? AND story.owner = ?`)
         .bind(suggestionCacheKey, session, owner)
         .first<{ history_json: string; scene_json: string | null; character_id: string;
-            release_id: string; revision: string; opening_raw: string | null; camp: number | null; suggestions_json: string | null }>();
+            release_id: string; revision: string; opening_raw: string | null; objective: string | null; camp: number | null; suggestions_json: string | null }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
-    const saved = row.suggestions_json && !memoryLive(context.env, session) ? JSON.parse(row.suggestions_json) as SavedBatch : null;
+    const saved = !row.objective && row.suggestions_json && !memoryLive(context.env, session) ? JSON.parse(row.suggestions_json) as SavedBatch : null;
     if (body.mode !== 'impersonate' && !previous.length && saved) {
         const suggestions = saved.suggestions;
         const events = [...suggestions.map(suggestionEvent), { type: 'done' }];
@@ -726,6 +757,8 @@ async function suggestReplies(context: RouteContext) {
 
     const character = await resolveCharacter(context.env, row.character_id, row.release_id);
     return generateStorySuggestions(context, {
+        recommendation: row.objective && !previous.length ? guidedObjective(context.env, character, JSON.parse(row.objective),
+            row.camp != null ? [character.id, campGuestId] : [character.id])?.task?.suggestion : undefined,
         character, history: memoryLive(context.env, session)
             ? await recentMemory(context.env.DB, { session, owner }, row.camp != null ? [character.id, campGuestId] : [character.id])
             : row.camp != null ? await campHistory(context.env.DB, session, owner, false)
@@ -754,12 +787,12 @@ export async function suggestDraftReplies(context: RouteContext, character: Stor
 }
 
 async function generateStorySuggestions(context: RouteContext, {
-    character, history, openingRaw, scene, impersonate, playerName, persona, settings, previous, saved, persist,
+    character, history, openingRaw, scene, impersonate, playerName, persona, settings, previous, saved, persist, recommendation,
 }: {
     character: StoryContent; history: StoryMessage[]; openingRaw?: string | null; scene: string[] | undefined;
     impersonate: boolean; playerName: string | undefined; persona: string;
     settings: Awaited<ReturnType<typeof readStorySuggestionSettings>>; previous: string[];
-    saved?: SavedBatch | null; persist?: (value: SavedBatch) => Promise<void>;
+    recommendation?: string | undefined; saved?: SavedBatch | null; persist?: (value: SavedBatch) => Promise<void>;
 }) {
     const card = character.card.data;
     const prior = [...new Set([...(saved?.recent ?? []), ...previous])].slice(-16);
@@ -830,6 +863,10 @@ async function generateStorySuggestions(context: RouteContext, {
                 }
             };
             const drafts: StorySuggestion[] = [];
+            if (recommendation) {
+                drafts.push({ label:'推进剧情', text:recommendation });
+                emit(suggestionEvent(drafts[0]!, 0));
+            }
             const generate = async () => {
                 for (let attempt = 0; attempt < 4 && drafts.length < 4 && !signal.aborted; attempt++) {
                     const missing = 4 - drafts.length;

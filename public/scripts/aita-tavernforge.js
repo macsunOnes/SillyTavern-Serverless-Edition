@@ -2474,7 +2474,7 @@ function renderCharacterEditor(container, char) {
         { id: 'dialogue', label: '开场白与对话', icon: 'message-square' },
         { id: 'prompts', label: '提示词与元数据', icon: 'terminal' },
         { id: 'book', label: `角色世界书 (${getCharacterTotalBookEntries(char).total})`, icon: 'book' },
-        ...(!ApiService.isOfficial ? [{ id: 'unlocks', label: '剧情解锁', icon: 'lock-open' }] : []),
+        ...(!ApiService.isOfficial ? [{ id: 'objectives', label: '作品目标', icon: 'flag' }, { id: 'unlocks', label: '剧情解锁', icon: 'lock-open' }] : []),
         ...(!ApiService.isOfficial ? [{ id: 'settings', label: '角色配置', icon: 'sliders-horizontal' }] : []),
         { id: 'export', label: 'JSON & 导出', icon: 'download' },
     ];
@@ -2555,8 +2555,10 @@ function renderCharacterEditor(container, char) {
     if (!ApiService.isOfficial) {
         bindHeaderName(container.querySelector('#char-header-name'), char);
         bindReleaseSwitch(container, char, '#f-char-version');
-        body.addEventListener('input', () => scheduleCharacterSave(char));
-        body.addEventListener('change', () => scheduleCharacterSave(char));
+        if (state.charTab !== 'objectives') {
+            body.addEventListener('input', () => scheduleCharacterSave(char));
+            body.addEventListener('change', () => scheduleCharacterSave(char));
+        }
     }
     const publish = document.querySelector('#studio-publish');
     if (publish) publish.onclick = () => runStudioAction(true);
@@ -2565,6 +2567,7 @@ function renderCharacterEditor(container, char) {
     else if (state.charTab === 'dialogue') renderCharDialogueTab(body, char);
     else if (state.charTab === 'prompts') renderCharPromptsTab(body, char);
     else if (state.charTab === 'book') renderCharBookTab(body, char);
+    else if (state.charTab === 'objectives' && !ApiService.isOfficial) renderWorkObjectives(body, char);
     else if (state.charTab === 'unlocks' && !ApiService.isOfficial) renderCharacterUnlocksTab(body, char);
     else if (state.charTab === 'export') renderCharExportTab(body, char);
 
@@ -3190,6 +3193,118 @@ const characterVideoUploadHelp = 'WebM · VP8 · 有声使用 Opus · 最大 24 
 function ensureCharacterMedia(char) {
     const extensions = char.data.extensions ??= {};
     return extensions.aita_media ??= { assets: [], openings: {} };
+}
+
+// Work-level drafts are kept outside character state and the card autosave path.
+const objectiveDrafts = new Map();
+function renderWorkObjectives(body, char) {
+    const group = getCharacterWorldGroup(char);
+    const members = state.characters.filter(c => group.key === 'no-worldbook'
+        ? c._id === char._id : getCharacterWorldGroup(c).key === group.key);
+    const key = group.key === 'no-worldbook' ? char._id : group.key;
+    const field = 'w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5';
+    const panel = document.createElement('section');
+    panel.className = 'rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 text-sm';
+    panel.innerHTML = `
+      <h3 class="font-semibold">作品目标 · ${escapeHtml(group.key === 'no-worldbook' ? char.data.name : group.name)}</h3>
+      <p class="text-xs text-slate-500">草稿仅在本页保留。导出后交由剧情服务发布。角色发布不会保存目标。</p>
+      <div class="grid grid-cols-2 gap-3">
+        <label>角色入口<select data-entry class="${field}"></select></label>
+        <label>开场<select data-opening class="${field}"></select></label>
+        <label>里程碑<input data-title class="${field}" maxlength="80" placeholder="与师姐一起抵达山门"></label>
+        <label>目的地<input data-place class="${field}" maxlength="80" placeholder="山门"></label>
+        <label>地点别名<input data-alias class="${field}" placeholder="多个名称用逗号隔开"></label>
+        <label>成就名称<input data-award class="${field}" maxlength="80" placeholder="可选，填写后请上传奖励"></label>
+        <label>奖励类型<select data-kind class="${field}"><option value="reward_card">专属卡牌</option><option value="reward_voice">专属语音</option><option value="reward_video">专属视频</option></select></label>
+        <label>奖励文件<input data-asset type="file" class="${field}"></label>
+      </div>
+      <fieldset><legend>本轮知情角色（精确匹配）</legend><div data-cast class="flex flex-wrap gap-3"></div></fieldset>
+      <button data-add type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2">添加里程碑并上传所选文件</button>
+      <div data-list class="space-y-2"></div>
+      <button data-export type="button" class="text-indigo-600 font-semibold">导出本作品目标 JSON</button>
+      <p data-note role="status" class="text-xs text-slate-500"></p>`;
+    body.append(panel);
+    const el = name => panel.querySelector('[data-' + name + ']');
+    const plans = objectiveDrafts.get(key) ?? [];
+    objectiveDrafts.set(key, plans);
+    const selected = () => members[el('entry').selectedIndex];
+    const update = () => {
+        const c = selected();
+        el('opening').replaceChildren(...[c.data.first_mes, ...(c.data.alternate_greetings ?? [])].map((text,i) =>
+            new Option((i ? '备选 ' + i : '主开场') + ' · ' + text.slice(0,30), String(i))));
+        el('cast').replaceChildren();
+        for (const member of members) {
+            const label = document.createElement('label');
+            const box = document.createElement('input');
+            box.type = 'checkbox'; box.value = member._id; box.checked = member === c;
+            label.append(box, ' ' + member.data.name);
+            el('cast').append(label);
+        }
+    };
+    const render = () => {
+        el('list').replaceChildren();
+        for (const plan of plans) for (const step of plan.steps) {
+            const row = document.createElement('div');
+            const remove = document.createElement('button');
+            remove.type = 'button'; remove.textContent = '移除'; remove.className = 'ml-3 text-red-500';
+            remove.onclick = () => {
+                plan.steps = plan.steps.filter(item => item !== step);
+                plan.achievements = plan.achievements.filter(a => a.id !== step.achievement_id);
+                if (!plan.steps.length) plans.splice(plans.indexOf(plan),1);
+                render();
+            };
+            const who = members.find(c => c._id === plan.character_id)?.data.name ?? plan.character_id;
+            const award = plan.achievements.find(a => a.id === step.achievement_id);
+            row.append(who + ' · 开场 ' + plan.opening_id + ' · ' + step.name + ' → ' + step.trigger.scene
+                + (award ? ' · ' + award.name : ''), remove);
+            el('list').append(row);
+        }
+        el('export').disabled = !plans.length;
+    };
+    for (const member of members) el('entry').add(new Option(member.data.name,member._id));
+    el('entry').value = char._id;
+    el('entry').onchange = update;
+    update(); render();
+    el('add').onclick = async () => {
+        const c = selected();
+        const release = c._aita?.active_release;
+        const opening = el('opening').value;
+        const name = el('title').value.trim();
+        const scene = el('place').value.trim();
+        const aliases = el('alias').value.split(/[,，]/u).map(v => v.trim()).filter(Boolean);
+        const award = el('award').value.trim();
+        const file = el('asset').files[0];
+        const observers = Array.from(el('cast').querySelectorAll(':checked'),box => box.value);
+        const note = el('note');
+        if (!release || !name || !scene || /[<>|｜]/u.test(scene) || !observers.includes(c._id)
+            || aliases.length > 16 || aliases.some(v => v.length > 80) || Boolean(award) !== Boolean(file)) {
+            note.textContent = '请选已发布入口，填写里程碑和地点，勾选入口角色。成就和奖励文件需同时填写。'; return;
+        }
+        el('add').disabled = true;
+        try {
+            const id = crypto.randomUUID();
+            let plan = plans.find(p => p.character_id === c._id && p.opening_id === opening);
+            if (plan && (plan.steps.length >= 32 || plan.release_id !== release)) throw new Error('请检查发布版本和里程碑数量。');
+            const asset = file && await ApiService.uploadCharacterMedia(el('kind').value, file);
+            if (!plan) {
+                plan = {id:crypto.randomUUID(),active:true,dynamic:true,character_id:c._id,release_id:release,
+                    opening_id:opening,steps:[],achievements:[]};
+                plans.push(plan);
+            }
+            const step = {id,name,observers,aliases,trigger:{type:'enter_scene',scene}};
+            if (asset) {
+                step.achievement_id = 'obj-' + id;
+                plan.achievements.push({id:step.achievement_id,name:award,description:name,
+                    rewards:[{kind:asset.kind,asset:asset.id,name:award}]});
+            }
+            plan.steps.push(step);
+            for (const fieldName of ['title','place','alias','award','asset']) el(fieldName).value = '';
+            note.textContent = '已加入本页草稿，请在刷新前导出。';
+            render();
+        } catch (error) { note.textContent = error.message; }
+        finally { el('add').disabled = false; }
+    };
+    el('export').onclick = () => downloadBlob(new Blob([JSON.stringify(plans,null,2)],{type:'application/json'}),'objectives.json');
 }
 
 function renderStoryNodeEditor(body, char) {
