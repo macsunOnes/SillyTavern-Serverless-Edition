@@ -1,3 +1,4 @@
+import { openCamp, campReply, campHistory, type Camp } from './story-camp';
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
@@ -78,6 +79,7 @@ async function startStory({ env, identity, request }: RouteContext) {
     const video = publishedOpeningVideo(character, opening.id);
     const turn = { ...clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId),
         opening_id: opening.id,
+        ...(body.camp === true && { camp: await openCamp(env, character, opening.raw, playerName) }),
         ...(video && { opening_video: video }) };
     const openingContext = expandStoryNames(withoutStoryOptions(opening.raw), card.name, playerName);
     const id = crypto.randomUUID();
@@ -437,7 +439,7 @@ export function storyReplyInstruction(card: StoryCard, character: Pick<StoryChar
 }
 
 function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard, lore: StoryEntry[],
-    history: StoryMessage[], voice: boolean, playerName?: string): Response {
+    history: StoryMessage[], voice: boolean, playerName?: string, audience?: unknown): Response {
     const cancelled = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(125_000)]);
     const encoder = new TextEncoder();
@@ -459,7 +461,33 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     : message);
                 const lastTurn = await context.env.DB.prepare(`SELECT turn_json FROM liveavatar_story_transcript
                     WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`).bind(story.id).first<{ turn_json: string }>();
-                const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> : {};
+                const previousTurn = lastTurn?.turn_json ? JSON.parse(lastTurn.turn_json) as Partial<StoryTurn> & { camp?: Camp } : {};
+                if (previousTurn.camp && previousTurn.status && story.scene) {
+                    stage = 'camp';
+                    const { guest, raw, ...parsed } = await campReply(context.env, context.identity.diagnosticId,
+                        story.id, story.character, previousTurn.camp, previousTurn.status, story.scene, playerInput, audience,
+                        (who, messages) => streamCompletion(context, messages, 512, signal, () => {}, who.preset),
+                        (blocks, speaker) => emit({ type: 'preview', blocks, speaker }));
+                    if (signal.aborted) return;
+                    const revision = crypto.randomUUID();
+                    const turn = clientTurn(parsed, revision);
+                    const { sequence } = await saveStory(context.env, story, [...history, { role: 'assistant', content: raw }],
+                        [], [], revision, { choice: playerInput, raw, turn });
+                    saved = true;
+                    if (voice) {
+                        speech = new StorySpeech(context.env, emit, story.character.voice,
+                            Boolean(context.env.AITA_STORY_VOICE) && context.url.pathname.startsWith('/v1/story/'),
+                            { [guest.card.data.name]: guest.voice });
+                        signal.addEventListener('abort', () => speech?.cancel(), { once: true });
+                        speech.feed(parsed.blocks, true);
+                    }
+                    emit({ type: 'final', session: story.id, turn, sequence, revision });
+                    await speech?.finish();
+                    if (sequence !== undefined) await speech?.archive((segment, blocks, chunks) =>
+                        archiveStoryVoice(context.env, story.id, sequence, segment, blocks, chunks));
+                    return;
+                }
+                if (audience !== undefined) throw new HttpError(409, '请同步守夜故事后再发送。');
                 const previousStatus = previousTurn.status;
                 emit({ type: 'preview', blocks: [] });
                 for (const budget of [768, 1024]) {
@@ -641,7 +669,7 @@ async function suggestReplies(context: RouteContext) {
     const persona = body.mode === 'impersonate' ? '' : await boundStoryPersona(context.env.DB, session, owner);
     const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, settings.version, playerName ?? '', persona]);
     const row = await context.env.DB.prepare(`SELECT story.history_json, story.scene_json, story.character_id, story.release_id,
-            COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json, opening.raw AS opening_raw
+            COALESCE(NULLIF(story.action_set_id, ''), story.id) AS revision, drafts.suggestions_json, opening.raw AS opening_raw, json_extract(opening.turn_json, '$.camp.awake') AS camp
         FROM liveavatar_story_turns story
         LEFT JOIN liveavatar_story_transcript opening ON opening.session_id = story.id AND opening.sequence = 0
         LEFT JOIN aita_story_suggestions drafts ON drafts.session_id = story.id
@@ -650,7 +678,7 @@ async function suggestReplies(context: RouteContext) {
         WHERE story.id = ? AND story.owner = ?`)
         .bind(suggestionCacheKey, session, owner)
         .first<{ history_json: string; scene_json: string | null; character_id: string;
-            release_id: string; revision: string; opening_raw: string | null; suggestions_json: string | null }>();
+            release_id: string; revision: string; opening_raw: string | null; camp: number | null; suggestions_json: string | null }>();
     if (!row) throw new HttpError(404, '没有找到这个故事。');
     const saved = row.suggestions_json ? JSON.parse(row.suggestions_json) as SavedBatch : null;
     if (body.mode !== 'impersonate' && !previous.length && saved) {
@@ -661,7 +689,8 @@ async function suggestReplies(context: RouteContext) {
 
     const character = await resolveCharacter(context.env, row.character_id, row.release_id);
     return generateStorySuggestions(context, {
-        character, history: JSON.parse(row.history_json) as StoryMessage[], openingRaw: row.opening_raw,
+        character, history: row.camp != null ? await campHistory(context.env.DB, session, owner, false)
+            : JSON.parse(row.history_json) as StoryMessage[], openingRaw: row.camp != null ? null : row.opening_raw,
         scene: row.scene_json ? JSON.parse(row.scene_json) as string[] : undefined,
         impersonate: body.mode === 'impersonate', playerName, persona, settings, previous, saved,
         persist: async value => {
@@ -894,7 +923,7 @@ async function storyRequest(context: RouteContext) {
         const choice = requireString(body.text, 'text', 500).trim();
         if (!choice) throw new HttpError(400, '请输入文字。');
         const response = replyStream(context, story, card, lore, [...story.history, { role: 'user', content: choice }],
-            body.voice === true, storyPlayerName(body.player_name));
+            body.voice === true, storyPlayerName(body.player_name), body.audience);
         streaming = true;
         return response;
     } finally {
