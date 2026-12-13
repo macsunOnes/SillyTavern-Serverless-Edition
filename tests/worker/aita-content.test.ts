@@ -224,19 +224,28 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
         expect(reply.status).toBe(201);
         assets.push(await reply.json<{ id: string; kind: string; name: string }>());
     }
+    for (const marker of [5, 6]) {
+        const image = await call('/api/aita-content/media/opening_image', {
+            method: 'POST',
+            body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, marker, 0, 0, 0]),
+            headers: { 'x-aita-media-name': 'scene-' + marker + '.png' },
+        });
+        expect(image.status).toBe(201);
+        assets.push(await image.json<{ id: string; kind: string; name: string }>());
+    }
     const media = {
         assets,
         openings: {
-            '0': { asset: assets[0]!.id, autoplay: false, idle_asset: assets[3]!.id },
+            '0': { asset: assets[0]!.id, autoplay: false, idle_asset: assets[3]!.id, image_asset: assets[5]!.id },
             '1': { asset: assets[1]!.id, autoplay: true },
-            '2': { idle_asset: assets[4]!.id },
+            '2': { image_asset: assets[6]!.id, idle_asset: assets[4]!.id },
         },
         scenes: { [names[0]!]: assets[2]!.id, [names[1]!]: assets[3]!.id },
     };
     const card = { ...draft.card, data: { ...draft.card.data, first_mes: openingAt(names[0]!),
         alternate_greetings: [openingAt(names[1]!), openingAt(names[0]!)], extensions: { aita_media: media } } };
     const { assets: library } = await (await call('/api/aita-content/media/scene_idle')).json<{ assets: unknown[] }>();
-    expect(library).toEqual(expect.arrayContaining(assets.slice(2)));
+    expect(library).toEqual(expect.arrayContaining(assets.slice(2, 5)));
     const slice = await call('/api/aita-content/media/scene_idle/' + assets[3]!.id, { headers: { Range: 'bytes=-1' } });
     expect(slice.status).toBe(206);
     const length = fixtureVideo(3).byteLength;
@@ -246,6 +255,9 @@ it('publishes distinct opening and idle bindings, and retains them in the pinned
     const publish = await send('/opening-media/publish', { revision: 1, active_release: null });
     expect(publish.status).toBe(200);
     const { release_id } = await publish.json<{ release_id: string }>();
+    const published = await env.DB.prepare('SELECT content_json FROM aita_character_releases WHERE release_id = ?')
+        .bind(release_id).first<{ content_json: string }>();
+    expect(JSON.parse(published!.content_json).card.data.extensions.aita_media.openings).toEqual(media.openings);
     const sceneVideos = Object.fromEntries(names.map((name, index) =>
         [name, '/story/scene-video/opening-media/' + release_id + '/' + assets[index + 2]!.id]));
     const cases = [

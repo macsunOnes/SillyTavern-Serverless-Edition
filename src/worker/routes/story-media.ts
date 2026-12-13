@@ -4,7 +4,7 @@ import { checkCharacterVideo } from './character-video-format';
 import { achievementRewardKinds, parseStoryAchievements, type StoryAchievement } from './story-achievement-definition';
 import { parseStoryNodes, type StoryNode } from './story-nodes';
 
-export const storyMediaKinds = ['vlog', 'avatar', 'card', 'scene_idle', 'opening_video', 'node_video', 'achievement_badge', ...achievementRewardKinds] as const;
+export const storyMediaKinds = ['vlog', 'avatar', 'card', 'opening_image', 'scene_idle', 'opening_video', 'node_video', 'achievement_badge', ...achievementRewardKinds] as const;
 export type StoryMediaKind = typeof storyMediaKinds[number];
 
 export interface StoryMediaAsset {
@@ -17,6 +17,7 @@ export interface StoryOpeningMedia {
     asset?: string;
     autoplay?: boolean;
     idle_asset?: string;
+    image_asset?: string;
 }
 
 export interface StoryMedia {
@@ -29,7 +30,7 @@ export interface StoryMedia {
 
 const digestPattern = /^[a-f\d]{64}$/u;
 const mediaPrefix = 'aita-character-media/';
-const imageKinds = new Set<StoryMediaKind>(['avatar', 'card', 'achievement_badge', 'reward_card']);
+const imageKinds = new Set<StoryMediaKind>(['avatar', 'card', 'opening_image', 'achievement_badge', 'reward_card']);
 
 function mediaKind(value: unknown): StoryMediaKind {
     if (typeof value !== 'string' || !storyMediaKinds.includes(value as StoryMediaKind)) {
@@ -67,7 +68,7 @@ export function parseStoryMedia(value: unknown, openingCount: number): StoryMedi
     const openings: Record<string, StoryOpeningMedia> = {};
     for (const [index, raw] of Object.entries(record(input.openings ?? {}))) {
         if (!/^(0|[1-9]\d*)$/u.test(index) || Number(index) >= openingCount) {
-            throw new HttpError(422, '开场视频引用了不存在的开场。');
+            throw new HttpError(422, '开场素材引用了不存在的开场。');
         }
         const item = record(raw);
         const opening: StoryOpeningMedia = {};
@@ -84,7 +85,12 @@ export function parseStoryMedia(value: unknown, openingCount: number): StoryMedi
             if (!keys.has(assetKey('scene_idle', idle))) throw new HttpError(422, '请为开场选择已登记的待机视频。');
             opening.idle_asset = idle;
         }
-        if (opening.asset || opening.idle_asset) openings[index] = opening;
+        if (item.image_asset !== undefined) {
+            const image = mediaId(item.image_asset);
+            if (!keys.has(assetKey('opening_image', image))) throw new HttpError(422, '请为开场选择已登记的场景图。');
+            opening.image_asset = image;
+        }
+        if (opening.asset || opening.idle_asset || opening.image_asset) openings[index] = opening;
     }
     const scenes = Object.fromEntries(Object.entries(record(input.scenes ?? {})).map(([name, raw]) => {
         if (!name.trim() || name.length > 80 || name !== name.trim()) throw new HttpError(422, '待机场景名称无效。');
