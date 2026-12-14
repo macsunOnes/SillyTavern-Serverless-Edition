@@ -33,7 +33,7 @@ interface ActiveStory {
 }
 
 const recordingBytes = 2 * 1024 * 1024;
-const voiceInstruction = '每段台词先在引号内用 [简短可听语气] 标记语气，动作和环境另写在下方圆括号旁白中。';
+const voiceInstruction = '每段台词仅在开引号后用 [简短可听语气] 标记语气。动作和旁白不标语气。';
 
 type StoryOpening = { opening_id?: string; scene?: string[]; opening_video?: unknown };
 
@@ -502,7 +502,8 @@ export function storyReplyInstruction(card: StoryCard, character: Pick<StoryChar
         '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
         previousStatus ? `上一轮状态（好感｜心情｜心声）：${[previousStatus.affinity, previousStatus.mood, previousStatus.thought].join('｜')}。根据本轮发展决定是否更新。` : '',
         playerName ? '可在合适时用玩家名字称呼对方，也可沿用剧情中的称谓。' : '',
-        '先写短台词或简短旁白。最后一行用 <状态>好感数值｜心情｜心声</状态>，恰好三个字段。正文里不附加回复选项或行动菜单。',
+        '旁白独立成段，环境描写不用圆括号。台词独立成行，写成「台词」或说话者：「台词」。若有说话者的动作，紧接该句下一行写（动作），每句分别对应。动作不放进引号，台词不放进动作或旁白。',
+        '最后一行用 <状态>好感数值｜心情｜心声</状态>，恰好三个字段。正文里不附加回复选项或行动菜单。',
         character.scenePolicy === 'inherit'
             ? `当前地点：${scene?.join('｜') ?? ''}。切换地点时首行写 <场景>地点｜时间｜氛围</场景>，原地续聊时省略地点标签。`
             : '首行写 <场景>地点｜时间｜氛围</场景>，恰好三个字段。',

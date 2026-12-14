@@ -79,3 +79,16 @@ it('repairs unwrapped quotes only for unambiguous history and leaves the source 
     expect(historyBlocks(mixed)).toEqual(mixed);
     expect(blocksFor('她的声音很轻。「再见。」', '她', true)[1]?.text).toBe('再见。');
 });
+
+it('keeps one narration and two dialogue-action pairs with only speech voiced', async () => {
+    const { storyReplyInstruction } = await import('../../src/worker/routes/story');
+    for (const voice of [false, true]) {
+        const prompt = storyReplyInstruction(card, { scenePolicy: 'inherit' }, [], undefined, undefined, voice);
+        expect(prompt).toContain('紧接该句下一行写（动作）');
+        expect(prompt.includes('[简短可听语气]')).toBe(voice);
+        const cue = voice ? '[轻声]' : '';
+        const blocks = blocksFor(`窗外下起了雨。\n「${cue}等等。」\n（她合上文件。）\n白洁：「${cue}一起走吗？」\n（她拿起伞。）`, '白洁', voice);
+        expect(blocks.map(b => b.text)).toEqual(['窗外下起了雨。', '等等。', '（她合上文件。）', '一起走吗？', '（她拿起伞。）']);
+        expect(blocks.filter(b => b.speaker).map(b => b.text)).toEqual(['等等。', '一起走吗？']);
+    }
+});
