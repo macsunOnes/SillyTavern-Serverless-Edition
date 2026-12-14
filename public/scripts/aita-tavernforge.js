@@ -5686,7 +5686,8 @@ async function renderWorkPage(main) {
         <label>标签<input data-field="tags" placeholder="以逗号分隔，最多 16 个"></label>
         <h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的开场下编辑。</p>
         <label>首位展示角色<select data-lead></select></label><div data-members></div></fieldset></section>
-        <aside><h3>作品详情预览</h3><div data-preview></div></aside></div>`;
+        <aside><h3>作品详情预览 · H5</h3><iframe title="H5 作品详情预览"></iframe>
+        <small>选择开场可定位到对应文案，不会创建故事。</small></aside></div>`;
     const fieldset=get('fieldset');
     const status=get('header small');
     // Keep edits in memory across Studio navigation, including a pending remove.
@@ -5705,6 +5706,21 @@ async function renderWorkPage(main) {
         const url = esc(ApiService.characterMediaPath(kind,id));
         return kind==='work_trailer' ? `<video controls playsinline src="${url}"></video>` : `<img alt="" src="${url}">`;
     }
+    // Run the real H5 components in their own viewport, with Studio assets and read-only navigation.
+    const frame=get('iframe');
+    const doc=frame.contentDocument;
+    doc.documentElement.lang='zh-CN';
+    doc.body.style.margin='0';
+    doc.body.id='root';
+    const styles=doc.createElement('link');
+    styles.rel='stylesheet';
+    styles.href='/css/aita-tavernforge-h5.css';
+    const client=doc.createElement('script');
+    client.src='/scripts/aita-tavernforge-h5.js';
+    client.onload=()=>{ if(page.isConnected) preview(); };
+    client.onerror=()=>{ doc.body.textContent='H5 预览加载失败，请检查工作台资源。'; };
+    doc.head.append(styles,client);
+    const targets=new Map();
     function preview() {
         const lead=get('[data-lead]');
         lead.replaceChildren(...draft.members.map(m=>new Option(entries.find(c=>c.id===m.id)?.name||'已下架',m.id)));
@@ -5714,22 +5730,29 @@ async function renderWorkPage(main) {
             if(index>0) draft.members.unshift(...draft.members.splice(index,1));
             dirty();
         };
-        const root=get('[data-preview]');
-        const expanded = new Set([...root.querySelectorAll('details[open]')].map(d=>d.dataset.id));
-        root.innerHTML = `<div class="work-cover">${media('work_poster',draft.poster)||'待添加作品海报'}</div>
-            <h2>${esc(draft.title)}</h2><small>自由对话 · ${draft.members.length} 位同行角色</small>
-            <p>${draft.tags.map(t=>'#'+esc(t)).join('　')}</p>${media('work_trailer',draft.trailer)}
-            <h3>${esc(draft.work_summary)}</h3><p>${esc(draft.description)}</p>
-            ${draft.members.map(m=>{
-                const c=entries.find(v=>v.id===m.id);
-                if (!c) return '';
-                return `<details data-id="${esc(c.id)}" ${expanded.has(c.id)?'open':''}><summary>
-                    ${c.portrait_path?`<img src="/v1${esc(c.portrait_path)}" alt="">`:''}
-                    <span><b>${esc(c.name)}</b><br>${esc(c.subtitle||'')}</span></summary>
-                    ${media('character_banner',m.banner)}<p>${esc(m.public_bio)}</p>
-                    ${c.openings.map(o=>`<div class="work-opening">${o.image_path?`<img src="/v1${esc(o.image_path)}" alt="">`:''}
-                        <span>${esc(o.title)} · ${esc(o.detail)}<br>${esc(m.release_id===c.release_id && m.previews[o.id] || '')}</span></div>`).join('')}</details>`;
-            }).join('')}`;
+        if (!frame.contentWindow?.renderStudioWork) return;
+        const rows=draft.members.flatMap((member,i)=>{
+            const entry=entries.find(c=>c.id===member.id);
+            if (!entry) return [];
+            return [{
+                ...entry,work_id:work,work_title:draft.title,work_summary:draft.work_summary,work_lead:i===0,
+                public_bio:member.public_bio,
+                openings:entry.openings.map(o=>({...o,preview:member.release_id===entry.release_id ? member.previews[o.id] : undefined})),
+            }];
+        });
+        frame.contentWindow.renderStudioWork({
+            rows, cover:draft.poster ? ApiService.characterMediaPath('work_poster',draft.poster) : undefined,
+            back:()=>get('[data-field="title"]').focus(),
+            pick:(id,opening)=>{
+                const item=targets.get(id);
+                if (!item) return;
+                item.open=true;
+                const input=[...item.querySelectorAll('[data-opening-id]')].find(el=>el.dataset.openingId===opening);
+                const target=input||item.querySelector('[data-openings] button');
+                target?.scrollIntoView({block:'center'});
+                target?.focus({preventScroll:true});
+            },
+        });
     }
     function dirty(){ model.dirty=true; refresh(); preview(); }
     for (const input of page.querySelectorAll('[data-field]')) {
@@ -5743,6 +5766,7 @@ async function renderWorkPage(main) {
     entries.forEach((c,i)=>{
         const m=members[i];
         const item=document.createElement('details');
+        targets.set(c.id,item);
         item.open = entries.length === 1;
         item.innerHTML=`<summary>${esc(c.name)} · ${c.openings.length} 个开场</summary>
             <label><input type="checkbox">在作品页展示</label>
@@ -5774,8 +5798,9 @@ async function renderWorkPage(main) {
             openings.innerHTML='';
             for (const o of c.openings) {
                 const label=document.createElement('label');
-                label.textContent='开场 '+o.id+' · '+o.title+' · '+o.detail;
+                label.textContent='开场 '+String(Number(o.id)+1).padStart(2,'0')+' · '+o.title+' · '+o.detail;
                 const input=document.createElement('textarea');
+                input.dataset.openingId=o.id;
                 input.maxLength=300;input.placeholder='公开开场预览，留空则省略';
                 input.value=m.previews[o.id]||'';
                 input.oninput=()=>{m.previews[o.id]=input.value;include();};
