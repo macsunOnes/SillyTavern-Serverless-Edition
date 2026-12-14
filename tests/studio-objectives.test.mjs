@@ -10,7 +10,7 @@ test('Studio exports a scoped plan and reward without touching the card', async 
     const body = document.createElement('div');
     document.body.append(body);
     const characters = ['first','second','other'].map(id => ({
-        _id:id, data:{ name:id, first_mes:'开场' }, _aita:{active_release:id+'-v1'},
+        _id:id, data:{ name:id, first_mes:'开场',alternate_greetings:['秘境'] }, _aita:{active_release:id+'-v1'},
     }));
     const before = JSON.stringify(characters);
     let file, saved;
@@ -20,7 +20,7 @@ test('Studio exports a scoped plan and reward without touching the card', async 
         Option:function(text,value) {
             const option = document.createElement('option'); option.textContent = text; option.value = value; return option;
         },
-        window:{confirm:()=>true},
+        window:{addEventListener(){},confirm:()=>true},
         ApiService:{ canPublish:true, workObjectives:async (work,data,publish)=>{
             assert.equal(work,'work');
             if (!data) return saved ?? {revision:0,published_revision:0,plans:[]};
@@ -56,7 +56,51 @@ test('Studio exports a scoped plan and reward without touching the card', async 
     assert.equal(el('publish').disabled,false);
     await el('publish').onclick();
     assert.match(el('version').textContent,/已发布 v1/);
+    const alternate = document.createElement('div');
+    document.body.append(alternate);
+    render(alternate,characters[0],1);
+    await new Promise(resolve => setTimeout(resolve,0));
+    assert.equal(alternate.querySelector('[data-list]').textContent,'当前开场未配置攻略目标');
+    assert.equal(alternate.querySelector('[aria-pressed=true] em').textContent,'');
+    const another = document.createElement('div');
+    document.body.append(another);
+    render(another,characters[1],0);
+    await new Promise(resolve => setTimeout(resolve,0));
+    assert.equal(another.querySelector('[data-list]').textContent,'当前开场未配置攻略目标');
+    body.replaceChildren();
+    render(body,characters[0]);
+    await new Promise(resolve => setTimeout(resolve,0));
     el('list').querySelector('button').click();
     assert.equal(el('export').disabled,true);
     assert.equal(JSON.stringify(characters),before);
+});
+
+test('switching openings keeps history, drafts and timeline cursors separate', () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js', import.meta.url), 'utf8');
+    const { init, activate } = vm.runInNewContext(source.slice(source.indexOf('function ensureCharChatTree'),source.indexOf('function switchOpening')) +
+        '\n({init:ensureCharChatTree,activate:activateOpening})', {state:{},saveState(){},uidGen:()=>crypto.randomUUID()});
+    const tree = init({_id:'qing', data:{first_mes:'井边'}});
+    const original = tree.branches[tree.activeBranchId];
+    original.nodes.push({id:'reply',content:'瓷瓶', storyTurn:{status:{mood:'心疼'}}});
+    original.draftStoryId = 'first';
+    original.composer = '练引气';
+    tree.activeNodeId = 'reply';
+    activate(tree,1,'秘境');
+    const camp = tree.branches[tree.activeBranchId];
+    assert.equal(camp.openingId,1);
+    assert.equal(camp.nodes.length,1);
+    assert.equal(camp.composer,undefined);
+    assert.equal(camp.draftStoryId,undefined);
+    camp.nodes.push({id:'stone',content:'三道金纹'});
+    camp.draftStoryId = 'second';
+    activate(tree,0,'井边');
+    assert.equal(tree.branches[tree.activeBranchId],original);
+    assert.equal(tree.activeNodeId,'reply');
+    assert.equal(original.nodes[0].content,'井边');
+    assert.equal(original.composer,'练引气');
+    activate(tree,1,'秘境');
+    assert.equal(tree.branches[tree.activeBranchId],camp);
+    assert.equal(tree.activeNodeId,camp.nodes[0].id);
+    assert.equal(camp.draftStoryId,'second');
+    assert.equal(camp.nodes[1].content,'三道金纹');
 });

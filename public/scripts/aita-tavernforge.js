@@ -10,11 +10,11 @@ function savedTheme() {
 const initialState = {
     mode: 'characters', theme: savedTheme(),
     selectedCharId: null, selectedLoreId: null, selectedLoreEntryUid: 0,
-    charTab: 'basic', loreTab: 'entries', searchQuery: '', activeTagFilter: '',
-    loreFilter: 'all', sidebarView: 'grouped', charBookSubTab: 'entries',
+    charTab: 'dialogue', loreTab: 'entries', searchQuery: '', activeTagFilter: '',
+    loreFilter: 'all', sidebarView: 'worldbooks', charBookSubTab: 'entries',
     selectedCharBookEntryUid: 0, mergeLinkedOnExport: true, loreScopeToChar: false,
     tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 380,
-    rightSplitPercent: 62, userName: '你', chatTrees: {}, simulatorInput: '',
+    rightSplitPercent: 78, userName: '你', chatTrees: {}, simulatorInput: '',
     characters: [], lorebooks: [],
 };
 let state = initialState;
@@ -792,22 +792,23 @@ function ensureCharChatTree(char) {
     if (!char) return null;
     if (!state.chatTrees) state.chatTrees = {};
     if (!state.chatTrees[char._id]) {
-        const rootId = 'branch_main';
+        const rootId = uidGen('branch');
         const firstText = char.data.first_mes || `你好，我是 ${char.data.name || '角色'}。`;
+        const firstId = uidGen('node');
         state.chatTrees[char._id] = {
             activeBranchId: rootId,
-            activeNodeId: 'node_0',
+            activeNodeId: firstId,
             greetingIdx: 0,
             branches: {
                 [rootId]: {
-                    id: rootId,
+                    id: rootId, openingId: 0,
                     name: '主线',
                     parentBranchId: null,
                     forkFromNodeId: null,
                     pendingOpeningVideo: true,
                     nodes: [
                         {
-                            id: 'node_0',
+                            id: firstId,
                             turn: 1,
                             role: 'char',
                             content: firstText,
@@ -821,6 +822,32 @@ function ensureCharChatTree(char) {
         saveState();
     }
     return state.chatTrees[char._id];
+}
+
+// Keep the cursor and composition of each opening. A swipe never rewrites a saved branch.
+function activateOpening(tree, index, content) {
+    const old = tree.branches[tree.activeBranchId];
+    tree.cursors ??= new Map();
+    if (old) tree.cursors.set(tree.greetingIdx, { branch: old, node: tree.activeNodeId });
+    const cursor = tree.cursors.get(index);
+    let branch = cursor?.branch;
+    if (!branch || tree.branches[branch.id] !== branch) {
+        const id = uidGen('branch');
+        branch = { id, openingId: index, name: '主线', pendingOpeningVideo: true,
+            nodes: [{ id: uidGen('node'), turn: 1, role: 'char', content, triggeredLore: [], timestamp: Date.now() }] };
+        tree.branches[id] = branch;
+    }
+    tree.greetingIdx = index;
+    tree.activeBranchId = branch.id;
+    tree.activeNodeId = branch.nodes.find(n => n.id === cursor?.node)?.id ?? branch.nodes.at(-1).id;
+}
+
+function switchOpening(char, index) {
+    const greetings = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])];
+    const tree = ensureCharChatTree(char);
+    if (index === tree.greetingIdx || !Number.isInteger(index) || index < 0 || index >= greetings.length) return;
+    activateOpening(tree, index, greetings[index]);
+    renderAll();
 }
 
 function getCombinedLorebookForChar(char) {
@@ -869,6 +896,7 @@ async function sendChatMessage(char, text) {
         timestamp: Date.now(),
     };
     activeReplies.add(branch.id);
+    delete branch.scrollTop;
     branch.nodes.push(userNode);
     tree.activeNodeId = userNode.id;
     saveState();
@@ -922,11 +950,14 @@ async function sendChatMessage(char, text) {
         activeReplies.delete(branch.id);
         branch.nodes.pop();
         if (tree.activeBranchId === branch.id) tree.activeNodeId = branch.nodes.at(-1)?.id;
+        else if (tree.cursors?.get(branch.openingId)?.branch === branch) tree.cursors.get(branch.openingId).node = branch.nodes.at(-1)?.id;
+        branch.composer ||= text;
+        if (getSelectedCharacter() !== char || tree.activeBranchId !== branch.id) return;
         renderRightSidebar();
         if (getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
             const input = document.getElementById('phone-chat-input');
             if (input) {
-                input.value = text;
+                input.value = branch.composer;
                 fitPlaytestComposer(input);
             }
         }
@@ -959,12 +990,15 @@ async function sendChatMessage(char, text) {
             blocks: segment.blocks, url: segment.audio ? URL.createObjectURL(segment.audio) : null,
         })));
     } else if (voiceReply) charNode.audioUnavailable = true;
+    delete branch.scrollTop;
     branch.nodes.push(charNode);
     if (tree.activeBranchId === branch.id) tree.activeNodeId = charNode.id;
+    else if (tree.cursors?.get(branch.openingId)?.branch === branch) tree.cursors.get(branch.openingId).node = charNode.id;
     if (!ApiService.isOfficial && !branch.publishedSession) {
         try { await ApiService.saveDraftStory(char, branch); } catch (error) { showToast('草稿故事未保存：' + error.message, 'error'); }
     }
     activeReplies.delete(branch.id);
+    if (getSelectedCharacter() !== char || tree.activeBranchId !== branch.id) return;
     saveState();
     renderRightSidebar();
     let resumedVoice;
@@ -1022,7 +1056,7 @@ async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText 
         openingId: srcBranch.openingId,
         nodes: slicedNodes,
     };
-    if (tree.activeBranchId !== sourceBranchId || getSelectedCharacter()?._id !== char._id) return;
+    if (tree.activeBranchId !== sourceBranchId || getSelectedCharacter()?._id !== char._id || state.chatTrees[char._id] !== tree) return;
     tree.activeBranchId = newBranchId;
     tree.activeNodeId = slicedNodes[slicedNodes.length - 1].id;
     saveState();
@@ -1392,7 +1426,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
     const list = aside.querySelector('#phone-story-list');
     const feedback = aside.querySelector('#phone-story-feedback');
     function select(target) {
-        if (!menu.isConnected || getSelectedCharacter()?._id !== char._id) return;
+        if (!menu.isConnected || getSelectedCharacter()?._id !== char._id || Number(target.openingId) !== openingId) return;
         tree.activeBranchId = target.id;
         tree.activeNodeId = target.nodes.at(-1)?.id;
         saveState();
@@ -1428,17 +1462,19 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         if (!menu.open) return;
         list.replaceChildren();
         feedback.textContent = '';
-        for (const local of Object.values(tree.branches).filter(item => !item.publishedSession && !item.draftRevision)) {
+        for (const local of Object.values(tree.branches).filter(item => Number(item.openingId) === openingId && !item.publishedSession && !item.draftRevision)) {
             addOption(local.name, local.id === branch.id, () => select(local));
         }
         try {
             const { stories } = await ApiService.listDraftStories(char);
             if (!menu.isConnected || !menu.open) return;
             for (const story of stories) {
+                if (Number(story.opening_id) !== openingId) continue;
                 const local = Object.values(tree.branches).find(item => item.draftStoryId === story.id);
                 addOption('草稿 · ' + story.name, local?.id === branch.id, async () => {
                     if (local?.draftRevision === story.revision) return select(local);
                     const opened = await ApiService.readDraftStory(char, story.id);
+                    if (!menu.isConnected || Number(opened.opening_id) !== openingId) return;
                     const id = local?.id ?? uidGen('branch');
                     const restored = { id, name: opened.name, openingId: opened.opening_id, nodes: opened.nodes,
                         draftStoryId: opened.id, draftRevision: opened.revision, main_chat: opened.main_chat };
@@ -1449,13 +1485,15 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
             if (!char._aita?.active_release) return;
             const { sessions } = await ApiService.listPublishedStories(char);
             if (!menu.isConnected || !menu.open) return;
-            for (const { session, title, updatedAt } of sessions) {
+            for (const { session, title, updatedAt, opening_id } of sessions) {
+                if (Number(opening_id ?? 0) !== openingId) continue;
                 const local = Object.values(tree.branches).find(item => item.publishedSession === session);
                 const date = Number.isFinite(updatedAt) ? new Date(updatedAt).toLocaleString() : '';
                 const name = title || '故事';
                 addOption(date ? `${name} · ${date}` : name, local?.id === branch.id, async () => {
                     if (local) return select(local);
                     const opened = await ApiService.resumePublishedStory(char, session);
+                    if (!menu.isConnected || Number(opened.history[0]?.turn?.opening_id ?? 0) !== openingId) return;
                     select(fromHistory(session, name, opened.history, opened.story_media, opened.character, opened.main_chat));
                 });
             }
@@ -1686,9 +1724,9 @@ function renderRightSidebar() {
     }
 
     const tree = ensureCharChatTree(char);
-    const branch = tree.branches[tree.activeBranchId] || Object.values(tree.branches)[0];
+    const branch = tree.branches[tree.activeBranchId];
     const greetings = [char.data.first_mes, ...(char.data.alternate_greetings || [])];
-    const allGreetings = ApiService.isOfficial ? greetings.filter(Boolean) : greetings;
+    const allGreetings = greetings;
     const gIdx = Math.min(tree.greetingIdx || 0, Math.max(0, allGreetings.length - 1));
 
     // Nodes to display in phone (up to activeNodeId if jumped back, otherwise all)
@@ -1701,6 +1739,8 @@ function renderRightSidebar() {
     const previewBackground = char._aita?.preview_background_path;
     const opening = visibleNodes[0];
     const latestStoryTurn = visibleNodes.findLast(node => node.storyTurn)?.storyTurn;
+    const progress = branch.publishedSession && latestStoryTurn?.objective;
+    const progressLabel = progress ? (progress.current?.title || '全部完成') : '未配置';
     const draftVideo = char.data.extensions?.aita_media?.openings?.[branch.openingId ?? gIdx];
     const releasedVideo = branch.publishedSession && opening?.storyTurn?.opening_video;
     const openingVideo = !appPreview ? undefined : branch.publishedSession
@@ -1726,7 +1766,7 @@ function renderRightSidebar() {
                 ${avatarHtml}
                 <div class="min-w-0">
                   <div class="text-xs font-semibold truncate">${escapeHtml(char.data.name || '角色')}</div>
-                  <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">${escapeHtml(branch.name)} · ${branch.nodes.length} 轮对话</div>
+                  <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">${appPreview ? branch.publishedSession ? '发布版' : '草稿' : escapeHtml(branch.name)} · ${branch.nodes.length} 条消息</div>
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0">
@@ -1755,6 +1795,7 @@ function renderRightSidebar() {
             </div>
 
             ${appPreview ? `<div class="story-preview-status" aria-label="剧情状态">${storyPreviewStatus(latestStoryTurn)}</div>` : ''}
+            ${appPreview && branch.publishedSession ? `<div class="studio-progress">攻略目标 · ${escapeHtml(progressLabel)}</div>` : ''}
             <!-- Phone Chat Messages -->
             <div id="phone-chat-scroll" class="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-50 dark:bg-slate-950/80 text-xs">
               <div class="${appPreview ? 'story-preview-messages' : 'space-y-3'}">
@@ -1824,7 +1865,7 @@ function renderRightSidebar() {
               <span class="text-xs font-semibold">轮次历史时间线</span>
             </div>
             <div class="flex items-center gap-1 overflow-x-auto">
-              ${Object.values(tree.branches).map(b => {
+              ${Object.values(tree.branches).filter(b => Number(b.openingId) === gIdx).map(b => {
         const isAct = b.id === tree.activeBranchId;
         return `<button type="button" data-switch-branch="${escapeHtml(b.id)}" class="px-2 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${isAct ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}">${escapeHtml(b.name)}</button>`;
     }).join('')}
@@ -1876,18 +1917,28 @@ function renderRightSidebar() {
     // Auto-scroll phone chat to bottom
     const chatScroll = document.getElementById('phone-chat-scroll');
     bindPlaytestVoice(aside);
-    if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+    if (chatScroll) {
+        chatScroll.scrollTop = branch.scrollTop ?? chatScroll.scrollHeight;
+        chatScroll.onscroll = () => {
+            if (chatScroll.isConnected) branch.scrollTop = chatScroll.scrollTop;
+        };
+    }
 
     // Wire phone chat events
     const inputEl = document.getElementById('phone-chat-input');
     const sendBtn = document.getElementById('btn-phone-send');
     const showKeyboard = bindPlaytestInput(aside, branch, inputEl, sendBtn);
     bindStoryAssistance(aside, char, branch, inputEl, visibleNodes, showKeyboard);
+    inputEl.value = branch.composer ?? '';
     fitPlaytestComposer(inputEl);
-    inputEl.addEventListener('input', () => fitPlaytestComposer(inputEl));
+    inputEl.addEventListener('input', () => {
+        branch.composer = inputEl.value;
+        fitPlaytestComposer(inputEl);
+    });
     const doSend = () => {
         const val = inputEl.value;
-        if (!val.trim()) return;
+        if (!val.trim() || activeReplies.has(branch.id)) return;
+        branch.composer = '';
         inputEl.value = '';
         sendChatMessage(char, val);
     };
@@ -1901,16 +1952,7 @@ function renderRightSidebar() {
 
     const prevSwipe = document.getElementById('btn-phone-swipe-prev');
     const nextSwipe = document.getElementById('btn-phone-swipe-next');
-    const applySwipe = (delta) => {
-        tree.greetingIdx = (gIdx + delta + allGreetings.length) % allGreetings.length;
-        if (branch.nodes[0] && branch.nodes[0].role === 'char') {
-            branch.openingId = tree.greetingIdx;
-            branch.pendingOpeningVideo = branch.nodes.length === 1;
-            branch.nodes[0].content = allGreetings[tree.greetingIdx];
-        }
-        saveState();
-        renderRightSidebar();
-    };
+    const applySwipe = delta => switchOpening(char, (gIdx + delta + allGreetings.length) % allGreetings.length);
     if (prevSwipe) prevSwipe.addEventListener('click', () => applySwipe(-1));
     if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
 
@@ -1926,6 +1968,8 @@ function renderRightSidebar() {
     }
     document.getElementById('btn-phone-reset-chat')?.addEventListener('click', () => {
         for (const branch of Object.values(tree.branches)) {
+            if (Number(branch.openingId) !== gIdx) continue;
+            delete tree.branches[branch.id];
             for (const node of branch.nodes) {
                 for (const segment of playtestAudio.get(node.id) ?? []) {
                     if (segment.url) URL.revokeObjectURL(segment.url);
@@ -1933,11 +1977,11 @@ function renderRightSidebar() {
                 playtestAudio.delete(node.id);
             }
         }
-        delete state.chatTrees[char._id];
-        ensureCharChatTree(char);
+        tree.cursors?.delete(gIdx);
+        activateOpening(tree, gIdx, greetings[gIdx]);
         saveState();
         renderRightSidebar();
-        showToast('已重置当前角色对话', 'success');
+        showToast('已重置当前开场预览', 'success');
     });
 
     const voiceReplyToggle = aside.querySelector('#btn-phone-voice-reply');
@@ -2013,7 +2057,7 @@ function renderRightSidebar() {
                 showPlaytestSceneIdle(aside, char, branch, turn.scene?.[0]);
             }
             window.lucide?.createIcons();
-            scroller.scrollTop = scroller.scrollHeight;
+            scroller.scrollTop = branch.scrollTop ?? scroller.scrollHeight;
         }).catch(error => {
             if (openingElement.isConnected) openingElement.textContent = error.message;
         });
@@ -2179,7 +2223,7 @@ async function runStudioAction(publish) {
     const invalid = document.querySelector('#char-settings :invalid');
     if (invalid) { invalid.reportValidity(); return; }
     if (publish && (mode !== 'characters' || !char || !ApiService.canPublish)) return;
-    if (publish && !window.confirm('发布当前草稿到 App 角色目录？')) return;
+    if (publish && !window.confirm('发布「' + char.data.name + '」当前草稿到 App 角色目录？发布后请重新核对攻略目标的版本绑定。')) return;
     studioActionRunning = true;
     for (const button of document.querySelectorAll('#studio-save, #studio-publish, #studio-save-lore')) button.disabled = true;
     status.textContent = publish ? '发布中…' : '保存中…';
@@ -2238,7 +2282,7 @@ function renderSidebar() {
     if (state.mode === 'characters') {
         const viewSwitch = document.getElementById('sidebar-view-switch');
         if (viewSwitch) viewSwitch.classList.remove('hidden');
-        titleEl.textContent = '角色卡库';
+        titleEl.textContent = state.sidebarView === 'worldbooks' ? '作品库' : '角色卡库';
         // Collect top tags
         const tagCounts = {};
         state.characters.forEach(c => (c.data.tags || []).forEach(t => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
@@ -2269,7 +2313,7 @@ function renderSidebar() {
 
         const filtered = state.characters.filter(c => {
             const d = c.data;
-            const matchesQ = !q || (d.name || '').toLowerCase().includes(q) || (d.tags || []).some(t => t.toLowerCase().includes(q));
+            const matchesQ = !q || getCharacterWorldGroup(c).name.toLowerCase().includes(q) || (d.name || '').toLowerCase().includes(q) || (d.tags || []).some(t => t.toLowerCase().includes(q));
             const matchesTag = !state.activeTagFilter || (d.tags || []).includes(state.activeTagFilter);
             return matchesQ && matchesTag;
         });
@@ -2471,12 +2515,12 @@ function renderCharacterEditor(container, char) {
     if (state.charTab === 'media') state.charTab = 'unlocks';
     const tabs = [
         { id: 'basic', label: '基础设定', icon: 'user' },
-        { id: 'dialogue', label: '开场白与对话', icon: 'message-square' },
-        { id: 'prompts', label: '提示词与元数据', icon: 'terminal' },
-        { id: 'book', label: `角色世界书 (${getCharacterTotalBookEntries(char).total})`, icon: 'book' },
-        ...(!ApiService.isOfficial ? [{ id: 'objectives', label: '作品目标', icon: 'flag' }, { id: 'unlocks', label: '剧情解锁', icon: 'lock-open' }] : []),
+        { id: 'dialogue', label: '开场与对话', icon: 'message-square' },
+        { id: 'prompts', label: '提示词', icon: 'terminal' },
+        { id: 'book', label: '世界书', icon: 'book' },
+        ...(!ApiService.isOfficial ? [{ id: 'objectives', label: '攻略目标', icon: 'flag' }, { id: 'unlocks', label: '剧情解锁', icon: 'lock-open' }] : []),
         ...(!ApiService.isOfficial ? [{ id: 'settings', label: '角色配置', icon: 'sliders-horizontal' }] : []),
-        { id: 'export', label: 'JSON & 导出', icon: 'download' },
+        { id: 'export', label: '导出', icon: 'download' },
     ];
 
     const avatarImg = char._avatar
@@ -2509,6 +2553,7 @@ function renderCharacterEditor(container, char) {
 
             <div class="flex items-center gap-1.5 flex-wrap">
               ${ApiService.isOfficial ? `<button id="studio-save" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" ${studioActionRunning ? 'disabled' : ''}>保存角色</button>` : `
+                <button id="studio-save" type="button" class="studio-save" ${studioActionRunning ? 'disabled' : ''}>保存草稿</button>
                 <span id="studio-draft-status" class="text-xs text-slate-500" aria-live="polite"></span>
                 <select id="f-char-version" aria-label="发布版本" class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs" ${ApiService.canPublish && char._aita?.releases?.length && !studioActionRunning ? '' : 'disabled'}>
                   ${(char._aita?.releases ?? []).map(release => `<option value="${escapeHtml(release.release_id)}" ${release.release_id === char._aita.active_release ? 'selected' : ''}>v${escapeHtml(String(release.version))}${release.release_id === char._aita.active_release ? ' · 生效中' : ''}</option>`).join('') || '<option>尚未发布</option>'}
@@ -2519,11 +2564,11 @@ function renderCharacterEditor(container, char) {
                 <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
                 <span>世界书速览 (${getCharacterTotalBookEntries(char).total})</span>
               </button>
-              <button id="btn-char-export-png" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-colors">
+              <button id="btn-char-export-png" title="导出 PNG" aria-label="导出 PNG" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-colors">
                 <i data-lucide="image-down" class="w-3.5 h-3.5"></i>
                 <span>导出 PNG</span>
               </button>
-              <button id="btn-char-export-json" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors">
+              <button id="btn-char-export-json" title="导出 JSON" aria-label="导出 JSON" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors">
                 <i data-lucide="file-json" class="w-3.5 h-3.5"></i>
                 <span>导出 JSON</span>
               </button>
@@ -2550,8 +2595,12 @@ function renderCharacterEditor(container, char) {
       `;
 
     const body = document.getElementById('char-tab-body');
+    container.dataset.section = state.charTab;
     const save = container.querySelector('#studio-save');
     if (save) save.onclick = () => runStudioAction(false);
+    if (state.charTab === 'objectives') {
+        for (const item of container.querySelectorAll('#studio-save,#studio-publish,#f-char-version')) item.hidden = true;
+    }
     if (!ApiService.isOfficial) {
         bindHeaderName(container.querySelector('#char-header-name'), char);
         bindReleaseSwitch(container, char, '#f-char-version');
@@ -2567,7 +2616,7 @@ function renderCharacterEditor(container, char) {
     else if (state.charTab === 'dialogue') renderCharDialogueTab(body, char);
     else if (state.charTab === 'prompts') renderCharPromptsTab(body, char);
     else if (state.charTab === 'book') renderCharBookTab(body, char);
-    else if (state.charTab === 'objectives' && !ApiService.isOfficial) renderWorkObjectives(body, char);
+    else if (state.charTab === 'objectives' && !ApiService.isOfficial) renderWorkObjectives(body, char, ensureCharChatTree(char).greetingIdx);
     else if (state.charTab === 'unlocks' && !ApiService.isOfficial) renderCharacterUnlocksTab(body, char);
     else if (state.charTab === 'export') renderCharExportTab(body, char);
 
@@ -3197,7 +3246,47 @@ function ensureCharacterMedia(char) {
 
 // Work-level drafts are kept outside character state and the card autosave path.
 const objectiveDrafts = new Map();
-function renderWorkObjectives(body, char) {
+window.addEventListener('beforeunload', event => {
+    if ([...objectiveDrafts.values()].some(draft => draft.dirty || draft.pending)) {
+        event.preventDefault();
+        event.returnValue = '';
+    }
+});
+
+function openingCards(host, char, index) {
+    const cards = document.createElement('div');
+    cards.className = 'studio-openings';
+    const greetings = [char.data.first_mes, ...(char.data.alternate_greetings || [])];
+    const media = char.data.extensions?.aita_media?.openings;
+    greetings.forEach((text, i) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('aria-pressed', String(i === index));
+        const [place, time, mood] = /^\s*<场景>([^<]+)<\/场景>/u.exec(text)?.[1].split(/[|｜]/u) ?? [];
+        const id = media?.[i]?.image_asset;
+        button.innerHTML = (id ? '<img alt="" src="' + escapeHtml(ApiService.characterMediaPath('opening_image',id)) + '">' : '')
+            + '<span>' + (i ? '备选 ' + i : '主开场') + '</span><strong>' + escapeHtml(place || '未设置场景')
+            + '</strong><small>' + escapeHtml([time,mood].filter(Boolean).join(' · ') || '待填写') + '</small><em></em>';
+        button.onclick = () => switchOpening(char, i);
+        cards.append(button);
+    });
+    host.prepend(cards);
+    return plans => {
+        Array.from(cards.children).forEach((button,i) => {
+            const plan = plans.find(p => p.character_id === char._id && p.opening_id === String(i));
+            const badge = button.querySelector('em');
+            badge.textContent = !plan ? '' : plan.release_id !== char._aita?.active_release ? '版本待核对'
+                : plan.achievements?.[0]?.name || plan.steps.length + ' 个里程碑';
+        });
+    };
+}
+
+function workKey(char) {
+    const group = getCharacterWorldGroup(char);
+    return group.key === 'no-worldbook' ? char._id : group.key;
+}
+
+function renderWorkObjectives(body, char, index = 0) {
     const group = getCharacterWorldGroup(char);
     const members = state.characters.filter(c => group.key === 'no-worldbook'
         ? c._id === char._id : getCharacterWorldGroup(c).key === group.key);
@@ -3206,11 +3295,11 @@ function renderWorkObjectives(body, char) {
     const panel = document.createElement('section');
     panel.className = 'rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 text-sm';
     panel.innerHTML = `
-      <h3 class="font-semibold">作品目标 · ${escapeHtml(group.key === 'no-worldbook' ? char.data.name : group.name)}</h3>
-      <p class="text-xs text-slate-500">保存后可跨设备继续编辑。发布只影响新故事，已有故事沿用原方案。</p>
+      <h3 class="font-semibold">攻略目标 · ${escapeHtml(char.data.name)}</h3>
+      <p class="text-xs text-slate-500">目标按角色与开场绑定。发布会同步本作品所有已保存的攻略目标，仅新故事生效。</p>
       <div class="grid grid-cols-2 gap-3">
-        <label>角色入口<select data-entry class="${field}"></select></label>
-        <label>开场<select data-opening class="${field}"></select></label>
+        <label hidden>角色入口<select disabled data-entry class="${field}"></select></label>
+        <label hidden>开场<select disabled data-opening class="${field}"></select></label>
         <label>里程碑<input data-title class="${field}" maxlength="80" placeholder="与师姐一起抵达山门"></label>
         <label>目的地<input data-place class="${field}" maxlength="80" placeholder="山门"></label>
         <label>地点别名<input data-alias class="${field}" placeholder="多个名称用逗号隔开"></label>
@@ -3223,30 +3312,53 @@ function renderWorkObjectives(body, char) {
       <div data-list class="space-y-2"></div>
       <div class="flex gap-3 items-center flex-wrap">
         <button data-save type="button" class="rounded-lg border px-3 py-2 disabled:opacity-40">保存目标草稿</button>
-        <button data-publish type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2 disabled:opacity-40">发布作品目标</button>
+        <button data-publish type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2 disabled:opacity-40">发布攻略目标</button>
         <span data-version class="text-xs text-slate-500"></span>
       </div>
-      <button data-export type="button" class="text-indigo-600 font-semibold">导出本作品目标 JSON</button>
+      <button data-export type="button" class="text-indigo-600 font-semibold">导出本作品全部攻略目标 JSON</button>
       <p data-note role="status" class="text-xs text-slate-500"></p>`;
     body.append(panel);
     const el = name => panel.querySelector('[data-' + name + ']');
     const draft = objectiveDrafts.get(key) ?? { plans:[], revision:0, published:0, dirty:false };
     objectiveDrafts.set(key, draft);
     const plans = draft.plans;
+    const badges = openingCards(body, char, index);
+    if (draft.pending) {
+        panel.textContent = '正在同步攻略目标…';
+        void draft.pending.then(() => {
+            if (!panel.isConnected) return;
+            body.replaceChildren();
+            renderWorkObjectives(body, char, index);
+        });
+        return;
+    }
     let busy = false;
+    function lock() {
+        busy = true;
+        let finish;
+        draft.pending = new Promise(resolve => { finish = resolve; });
+        controls();
+        return () => {
+            busy = false;
+            delete draft.pending;
+            finish();
+        };
+    }
     el('publish').hidden = !ApiService.canPublish;
     const controls = () => {
+        for (const control of panel.querySelectorAll('input,select:not([data-opening],[data-entry])')) control.disabled = busy;
         el('save').disabled = busy || !draft.dirty;
         el('publish').disabled = busy || draft.dirty || draft.revision === draft.published;
         el('add').disabled = busy;
         el('version').textContent = '草稿 v' + draft.revision + ' · ' + (draft.published ? '已发布 v' + draft.published : '未发布') + (draft.dirty ? ' · 有未保存修改' : '');
         for (const b of el('list').querySelectorAll('button')) b.disabled = busy;
     };
-    const selected = () => members[el('entry').selectedIndex];
+    const selected = () => char;
     const update = () => {
         const c = selected();
         el('opening').replaceChildren(...[c.data.first_mes, ...(c.data.alternate_greetings ?? [])].map((text,i) =>
             new Option((i ? '备选 ' + i : '主开场') + ' · ' + text.slice(0,30), String(i))));
+        el('opening').value = String(index);
         el('cast').replaceChildren();
         for (const member of members) {
             const label = document.createElement('label');
@@ -3259,6 +3371,7 @@ function renderWorkObjectives(body, char) {
     const render = () => {
         el('list').replaceChildren();
         for (const plan of plans) for (const step of plan.steps) {
+            if (plan.character_id !== char._id || plan.opening_id !== String(index)) continue;
             const row = document.createElement('div');
             const remove = document.createElement('button');
             remove.type = 'button'; remove.textContent = '移除'; remove.className = 'ml-3 text-red-500';
@@ -3271,10 +3384,13 @@ function renderWorkObjectives(body, char) {
             };
             const who = members.find(c => c._id === plan.character_id)?.data.name ?? plan.character_id;
             const award = plan.achievements.find(a => a.id === step.achievement_id);
-            row.append(who + ' · 开场 ' + plan.opening_id + ' · ' + step.name + ' → ' + step.trigger.scene
-                + (award ? ' · ' + award.name : ''), remove);
+            const reward = { reward_voice:'专属语音', reward_video:'专属视频', reward_card:'专属卡牌' }[award?.rewards?.[0]?.kind];
+            row.append(who + ' · ' + (index ? '备选 ' + index : '主开场') + ' · ' + step.name + ' → ' + step.trigger.scene
+                + (award ? ' · ' + award.name + ' ' + (reward || '') : '') + (plan.release_id !== char._aita?.active_release ? '（角色版本已变更）' : ''), remove);
             el('list').append(row);
         }
+        badges(plans);
+        if (!el('list').children.length) el('list').textContent = '当前开场未配置攻略目标';
         el('export').disabled = !plans.length;
         controls();
     };
@@ -3285,10 +3401,9 @@ function renderWorkObjectives(body, char) {
     const sync = async mode => {
         if (busy) return;
         const note = el('note');
-        busy = true;
-        controls();
+        const unlock = lock();
         try {
-            note.textContent = '正在同步作品目标…';
+            note.textContent = '正在同步攻略目标…';
             const result = await ApiService.workObjectives(key, mode === 'read' ? undefined :
                 {revision:draft.revision,...(mode === 'save' && {plans})},mode === 'publish');
             if (mode === 'read') plans.splice(0,plans.length,...result.plans);
@@ -3297,17 +3412,28 @@ function renderWorkObjectives(body, char) {
             draft.dirty = false;
             note.textContent = mode === 'read' ? '' : mode === 'save' ? '目标草稿已保存。' : '发布成功，新故事将使用当前方案。';
         } catch (error) { note.textContent = error.message; }
-        finally { busy = false; render(); }
+        finally { unlock(); render(); }
     };
     el('save').onclick = () => sync('save');
     el('publish').onclick = () => {
-        if (window.confirm(plans.length ? '发布本作品已保存的目标和奖励？' : '停用本作品的新故事目标？')) return sync('publish');
+        const scope = plans.map(p => {
+            const c = members.find(m => m._id === p.character_id);
+            if (!c || p.release_id !== c._aita?.active_release ||
+                ![c.data.first_mes, ...(c.data.alternate_greetings ?? [])][Number(p.opening_id)]) return null;
+            return c.data.name + ' · ' + (p.opening_id === '0' ? '主开场' : '备选 ' + p.opening_id) + ' · ' + p.steps.map(v => v.name).join('、');
+        });
+        if (scope.includes(null)) {
+            el('note').textContent = '存在失效开场或角色版本，请处理后再发布。';
+            return;
+        }
+        if (window.confirm('发布「' + group.name + '」全部攻略目标？未列出的旧目标将停用。已有故事不变。\\n'
+            + (scope.join('\\n') || '停用全部目标'))) return sync('publish');
     };
     if (!draft.dirty) void sync('read');
     el('add').onclick = async () => {
         const c = selected();
         const release = c._aita?.active_release;
-        const opening = el('opening').value;
+        const opening = String(index);
         const name = el('title').value.trim();
         const scene = el('place').value.trim();
         const aliases = el('alias').value.split(/[,，]/u).map(v => v.trim()).filter(Boolean);
@@ -3319,7 +3445,7 @@ function renderWorkObjectives(body, char) {
             || aliases.length > 16 || aliases.some(v => v.length > 80) || Boolean(award) !== Boolean(file)) {
             note.textContent = '请选已发布入口，填写里程碑和地点，勾选入口角色。成就和奖励文件需同时填写。'; return;
         }
-        busy = true; controls();
+        const unlock = lock();
         try {
             const id = crypto.randomUUID();
             let plan = plans.find(p => p.character_id === c._id && p.opening_id === opening);
@@ -3342,7 +3468,7 @@ function renderWorkObjectives(body, char) {
             note.textContent = '已添加，请保存目标草稿。';
             render();
         } catch (error) { note.textContent = error.message; }
-        finally { busy = false; controls(); }
+        finally { unlock(); controls(); }
     };
     el('export').onclick = () => downloadBlob(new Blob([JSON.stringify(plans,null,2)],{type:'application/json'}),'objectives.json');
 }
@@ -3902,6 +4028,102 @@ function renderSharedIdleMedia(host, char) {
     }
 }
 
+function mountOpeningWorkspace(body, char, first) {
+    const tree = ensureCharChatTree(char);
+    const index = tree.greetingIdx;
+    const layout = body.firstElementChild;
+    const primary = layout.firstElementChild;
+    const media = body.querySelector('[data-opening-media="0"]');
+    const alternatives = media.nextElementSibling;
+    const add = body.querySelector('#btn-add-alt-greeting');
+    const header = document.createElement('div');
+    header.className = 'studio-opening-header';
+    header.innerHTML = '<h3>开场选择</h3><button type="button">攻略目标</button>';
+    header.querySelector('button').onclick = () => document.querySelector('[data-char-tab="objectives"]').click();
+    header.append(add);
+    const badges = openingCards(layout, char, index);
+    layout.prepend(header);
+    const key = workKey(char);
+    const cached = objectiveDrafts.get(key);
+    if (cached?.pending) void cached.pending.then(() => badges(cached.plans));
+    else if (cached?.dirty) badges(cached.plans);
+    else void ApiService.workObjectives(key).then(result => {
+        if (body.isConnected && header.isConnected) badges(result.plans);
+    }).catch(() => { header.querySelector('button').textContent = '攻略目标 · 同步失败'; });
+    primary.hidden = media.hidden = index !== 0;
+    alternatives.hidden = index === 0;
+    alternatives.firstElementChild.hidden = true;
+    const entries = [...body.querySelectorAll('[data-alt-idx]')];
+    for (const [i, el] of entries.entries()) el.parentElement.hidden = i + 1 !== index;
+    const field = index ? entries[index - 1] : first;
+    if (!field) return;
+    const display = body.querySelector('[data-dbl-display="' + field.id + '"]');
+    const scene = /^\s*<场景>([^<]+)<\/场景>/u.exec(field.value)?.[1];
+    const status = /<状态>([^<]+)<\/状态>/u.exec(field.value)?.[1];
+    if (display && scene && status) {
+        const details = document.createElement('div');
+        details.className = 'studio-metadata';
+        // Edit only the matched field. Keep the author's tag order, separators and untouched body.
+        const pattern = /<(场景|状态)>([^<>\n]*)<\/\1>/gu;
+        const matches = [...field.value.matchAll(pattern)];
+        if (matches.length === 2 && matches.every(m => m[2].split(/[|｜]/u).length === 3)) {
+            display.before(details);
+            const controls = [];
+            for (const tag of ['场景', '状态']) {
+                const names = tag === '场景' ? ['地点','时间','氛围'] : ['好感','心情','心声'];
+                const row = document.createElement('div');
+                details.append(row);
+                names.forEach((name,i) => {
+                    const label = document.createElement('label');
+                    const input = document.createElement('input');
+                    label.append(name,input);
+                    row.append(label);
+                    controls.push({tag, i, input});
+                    input.onchange = () => {
+                        if (!input.value.trim() || /[|｜<>]/u.test(input.value) ||
+                            (name === '好感' && !/^(?:100|[1-9]?\d)$/u.test(input.value))) {
+                            showToast('请填写有效的' + name, 'error');
+                            refresh();
+                            return;
+                        }
+                        field.value = field.value.replace(pattern, (raw,t,inner) => {
+                            if (tag !== t) return raw;
+                            const parts = inner.split(/([|｜])/u);
+                            parts[2*i] = input.value.trim();
+                            return '<' + t + '>' + parts.join('') + '</' + t + '>';
+                        });
+                        display.querySelector('[data-dbl-text]').textContent = field.value;
+                        field.dispatchEvent(new Event('input', {bubbles:true}));
+                    };
+                });
+            }
+            function refresh() {
+                const tags = [...field.value.matchAll(pattern)];
+                details.hidden = tags.length !== 2 || tags[0][1] === tags[1][1] ||
+                    tags.some(m => m[2].split(/[|｜]/u).length !== 3);
+                if (details.hidden) return;
+                for (const {tag,i,input} of controls) {
+                    input.value = tags.find(m => m[1] === tag)[2].split(/[|｜]/u)[i];
+                }
+                const active = layout.querySelector('[aria-pressed=true]');
+                active.querySelector('strong').textContent = controls[0].input.value;
+                active.querySelector('small').textContent = controls[1].input.value + ' · ' + controls[2].input.value;
+            }
+            refresh();
+            field.addEventListener('input', refresh);
+        }
+    }
+    field.addEventListener('input', () => {
+        const branch = tree.branches[tree.activeBranchId];
+        if (!branch || branch.nodes.length !== 1 || branch.draftRevision || branch.publishedSession) return;
+        branch.nodes[0].content = field.value;
+        clearTimeout(branch.refresh);
+        branch.refresh = setTimeout(() => {
+            if (getSelectedCharacter() === char && tree.activeBranchId === branch.id && branch.nodes.length === 1) renderRightSidebar();
+        }, 350);
+    });
+}
+
 function renderCharDialogueTab(body, char) {
     const d = char.data;
     const alts = d.alternate_greetings || [];
@@ -3957,6 +4179,7 @@ function renderCharDialogueTab(body, char) {
       `;
 
     const firstEl = document.getElementById('f-char-first');
+    if (!ApiService.isOfficial) mountOpeningWorkspace(body, char, firstEl);
     if (!ApiService.isOfficial) {
         body.querySelectorAll('[data-opening-media]').forEach(row => renderOpeningMedia(row, char));
         renderSharedIdleMedia(body.querySelector('[data-shared-idle]'), char);
@@ -3985,7 +4208,9 @@ function renderCharDialogueTab(body, char) {
     document.getElementById('btn-add-alt-greeting').addEventListener('click', () => {
         char.data.alternate_greetings = char.data.alternate_greetings || [];
         char.data.alternate_greetings.push('');
+        if (!ApiService.isOfficial) activateOpening(ensureCharChatTree(char), char.data.alternate_greetings.length, '');
         saveState();
+        renderRightSidebar();
         renderMainEditor();
         activateDblClickFields(document.getElementById('main-editor'));
         if (window.lucide) lucide.createIcons();
@@ -4000,14 +4225,27 @@ function renderCharDialogueTab(body, char) {
     });
 
     document.querySelectorAll('[data-del-alt]').forEach(btn => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', async () => {
             const i = Number(btn.getAttribute('data-del-alt'));
+            if (!ApiService.isOfficial) {
+                const key = workKey(char);
+                try {
+                    const remote = await ApiService.workObjectives(key);
+                    if (!btn.isConnected) return;
+                    if ([...remote.plans,...(objectiveDrafts.get(key)?.plans ?? [])].some(plan => plan.character_id === char._id && Number(plan.opening_id) >= i + 1)) {
+                        showToast('请先处理受开场顺序影响的攻略目标。','error');
+                        return;
+                    }
+                } catch (error) { showToast(error.message,'error'); return; }
+            }
             const media = char.data.extensions?.aita_media;
             if (media?.nodes?.some(node => node.opening_id === String(i + 1))) {
                 showToast('请先调整引用此开场的剧情节点。', 'error');
                 return;
             }
             char.data.alternate_greetings.splice(i, 1);
+            delete state.chatTrees[char._id];
+            renderRightSidebar();
             for (const node of media?.nodes ?? []) {
                 if (Number(node.opening_id) > i + 1) node.opening_id = String(Number(node.opening_id) - 1);
             }
@@ -5146,6 +5384,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         status.setAttribute('role', 'alert');
         return;
     }
+    if (window.innerWidth < 1280) state.rightSidebarOpen = false;
     if (!ApiService.isOfficial) mountStudioSystemSettings(ApiService);
     if (!ApiService.isOfficial && location.pathname === '/') {
         void ApiService.readSession().then(session => {
