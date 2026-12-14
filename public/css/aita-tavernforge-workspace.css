@@ -248,3 +248,10 @@
 .flow-result:hover,.flow-result:focus-visible{background:var(--pc-grid)}
 .flow-excluded{visibility:hidden;pointer-events:none}
 @container(max-width:600px){.flow-result{grid-template-columns:65% 35%}.flow-library .flow-head input{order:-1;flex-basis:100%}}
+
+/* Studio controls surround the same mobile viewport used by the H5 reader. */
+.reader-bar{display:flex;position:relative;align-items:center;gap:8px;padding:6px 10px;background:#131c2b;color:#e5eaf3;font-size:12px;font-variant-numeric:tabular-nums}
+.reader-bar>span{margin-right:auto;color:#cdd6eb}
+.reader-bar>button{width:28px;height:28px;border-radius:50%;font-size:20px;line-height:1}
+.reader-bar>button:hover,.reader-bar summary:hover{background:#ffffff18}
+#studio-reader{display:block;flex:1;width:100%;min-height:0;border:0;background:#121721}

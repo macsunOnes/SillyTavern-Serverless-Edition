@@ -102,45 +102,18 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             const result = await response.json().catch(() => null);
             throw new Error(result?.error || '续写失败，请重试。');
         }
-        const segments = new Map();
-        let turn, sequence, source, failure, preview;
-        function readEvent(event) {
+        let turn, sequence, source, failure;
+        for await (const event of readStoryEvents(response)) {
+            onUpdate?.(event);
             if (event.type === 'final') {
                 turn = event.turn;
                 sequence = event.sequence;
                 source = event.raw_reply;
             }
             if (event.type === 'error') failure = event.error;
-            if (event.type === 'preview') preview = { blocks: event.blocks };
-            if (event.type === 'voice.reset') {
-                segments.clear();
-                onUpdate?.({ reset: true });
-            }
-            if (event.type === 'voice.transcript') {
-                segments.set(event.segment, { blocks: event.blocks, chunks: [], complete: false });
-            }
-            const segment = segments.get(event.segment);
-            if (!segment) return;
-            if (event.type === 'voice.chunk') {
-                segment.chunks.push(Uint8Array.from(atob(event.audio), byte => byte.charCodeAt(0)));
-            }
-            if (event.type === 'voice.error') segment.complete = false;
-            if (event.type === 'voice.end') {
-                segment.complete = true;
-                onUpdate?.({ segment: event.segment, blocks: segment.blocks,
-                    audio: segment.chunks.length ? new Blob(segment.chunks, { type: 'audio/mpeg' }) : null });
-            }
         }
-        for await (const event of readStoryEvents(response)) {
-            readEvent(event);
-            if (event.type === 'preview') onUpdate?.({ preview });
-        }
-        if (!turn) throw new Error(failure || '发布版续写没有返回完整内容。');
-        const voiceSegments = [...segments.entries()].sort(([a], [b]) => a - b).map(([, segment]) => ({
-            blocks: segment.blocks,
-            audio: segment.complete && segment.chunks.length ? new Blob(segment.chunks, { type: 'audio/mpeg' }) : null,
-        }));
-        return { turn, sequence, source, content: turn.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n'), voiceSegments };
+        if (!turn) throw new Error(failure || '续写没有返回完整内容。');
+        return { turn, sequence, source, content: turn.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n') };
     }
 
     async function toJpeg(dataUrl) {
