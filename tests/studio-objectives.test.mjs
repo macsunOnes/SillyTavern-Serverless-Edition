@@ -104,3 +104,131 @@ test('switching openings keeps history, drafts and timeline cursors separate', (
     assert.equal(camp.draftStoryId,'second');
     assert.equal(camp.nodes[1].content,'三道金纹');
 });
+
+test('work book selection keeps the work tree and header actions', () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js', import.meta.url), 'utf8');
+    const { document } = new Window();
+    document.body.innerHTML = readFileSync(new URL('../public/aita-tavernforge.html', import.meta.url), 'utf8');
+    assert.equal(document.querySelectorAll('header #btn-create-new,header #btn-import-file').length, 2);
+    assert.equal(document.querySelector('#sidebar-view-switch'),null);
+    assert.equal(document.querySelectorAll('#studio-system-link').length,1);
+    assert.ok(document.querySelector('header #btn-toggle-right-sidebar + #studio-system-link[aria-controls="system-prompts"]'));
+    assert.equal(document.querySelector('#studio-system-link').getAttribute('href'),'#system-prompts');
+    const characters = ['a','b'].map(id=>({_id:id,data:{name:id,tags:[]}}));
+    const state = {mode:'characters',characters,lorebooks:[{_id:'a'},{_id:'b'}],searchQuery:''};
+    const context = vm.createContext({document,state,activeWork:null,activeWorkBook:null,escapeHtml:String,
+        getSelectedCharacter:()=>characters[0], estimateTokens:()=>0, getCharacterTotalBookEntries:()=>({total:0}),
+        getCharacterWorldGroup:c=>({key:c._id,name:c._id}), workKey:c=>c._id});
+    vm.runInContext(source.slice(source.indexOf('function renderSidebar()'),source.indexOf('function renderMainEditor()')) +
+        source.slice(source.indexOf('function workTree('),source.indexOf('async function renderWorkPage('))+';renderSidebar()',context);
+    const trees = () => [...document.querySelectorAll('details.work-tree')];
+    trees()[1].open=true;
+    context.activeWorkBook='b';
+    vm.runInContext('renderSidebar()',context);
+    assert.deepEqual(trees().map(t=>t.open),[true,true]);
+    assert.equal(document.querySelector('[data-work-book="b"][aria-pressed="true"]').textContent,'世界书');
+    assert.equal(document.querySelectorAll('[data-select-char]').length,2);
+});
+
+test('one global preview keeps H5 mounted on collapse and shares its width with the book view', () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js', import.meta.url), 'utf8');
+    const window = new Window({width:1600});
+    const {document} = window;
+    document.body.innerHTML = readFileSync(new URL('../public/aita-tavernforge.html', import.meta.url), 'utf8');
+    const aside = document.getElementById('right-chat-sidebar');
+    const toggle = document.getElementById('btn-toggle-right-sidebar');
+    const state = {rightSidebarOpen:true,rightSidebarWidth:380};
+    const ctx = vm.createContext({document,window,state,activeWork:'a',activeWorkBook:null,
+        stopActiveRecording:undefined,getSelectedCharacter:()=>null});
+    vm.runInContext(source.slice(source.indexOf('const previewHandle'),source.indexOf('function getSelectedCharacter()')),ctx);
+    const frame = ctx.mountWorkPreview();
+    ctx.renderRightSidebar();
+    assert.equal(frame.parentElement,aside);
+    assert.equal(toggle.getAttribute('aria-controls'),aside.id);
+    const handle = aside.querySelector('#right-width-resizer');
+    handle.setPointerCapture = () => {};
+    aside.getBoundingClientRect = () => ({width:380});
+    for (const [type,clientX] of [['pointerdown',900],['pointermove',800],['pointerup',800]]) {
+        handle.dispatchEvent(new window.PointerEvent(type,{clientX}));
+    }
+    assert.equal(aside.style.width,'480px');
+    state.rightSidebarOpen=false;
+    ctx.renderRightSidebar();
+    assert.equal(toggle.getAttribute('aria-pressed'),'false');
+    assert.ok(aside.classList.contains('hidden'));
+    state.rightSidebarOpen=true;
+    ctx.renderRightSidebar();
+    assert.equal(aside.querySelector('iframe'),frame);
+    ctx.activeWork=null;
+    ctx.activeWorkBook='a';
+    ctx.renderRightSidebar();
+    assert.equal(aside.style.width,'480px');
+    assert.ok(!aside.classList.contains('hidden'));
+    assert.equal(aside.querySelector('iframe'),null);
+    assert.equal(toggle.getAttribute('aria-pressed'),'true');
+    window.close();
+});
+
+test('plot design filters by opening, links an inline award and keeps objective edits independent', async () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js',import.meta.url),'utf8');
+    const window = new Window();
+    const {document} = window;
+    const body = document.createElement('div');
+    document.body.append(body);
+    const media = {assets:[{kind:'reward_voice',id:'a'.repeat(64),name:'约定'}],openings:{},nodes:[
+        {id:'a',name:'井边',opening_id:'0',trigger:{type:'enter_scene',scene:'井边'}},
+        {id:'b',name:'共用',trigger:{type:'affinity_crosses',threshold:40}},
+        {id:'c',name:'守夜',opening_id:'1',trigger:{type:'enter_scene',scene:'秘境'}},
+    ]};
+    const char = {_id:'qing',_aita:{active_release:'r1'},data:{name:'苏清漪',first_mes:'井边',alternate_greetings:['秘境'],extensions:{aita_media:media}}};
+    let writes=0;
+    const render = vm.runInNewContext(source.slice(source.indexOf('const characterMediaKinds'),source.indexOf('function renderOpeningMedia('))+
+        '\nrenderPlotDesign',{window,document,crypto,state:{characters:[char]},escapeHtml:String,openingSceneName:String,
+        getCharacterWorldGroup:()=>({key:'work'}),ApiService:{workObjectives:async()=>({plans:[],revision:0})},
+        flushCharacterSave:async()=>{writes++;},saveState(){},
+        Option:function(name,value){const o=document.createElement('option');o.textContent=name;o.value=value;return o;}});
+    const tick = () => new Promise(resolve=>setTimeout(resolve,0));
+    const get = selector => body.querySelector(selector);
+    render(body,char,1);
+    await tick();
+    assert.equal(get('[data-edit-story-node="0"]'),null);
+    assert.equal(get('[data-edit-story-node="1"]').textContent,'共用');
+    assert.equal(get('[data-edit-story-node="2"]').textContent,'守夜');
+    get('[data-new-step]').click();
+    get('[data-title]').value='初获信任';
+    get('[data-condition]').value='affinity_crosses';
+    get('[data-condition]').onchange();
+    get('[data-threshold]').value='101';
+    await get('[data-add]').onclick();
+    assert.match(get('[data-note]').textContent,/1 到 100/);
+    get('[data-threshold]').value='40';
+    await get('[data-add]').onclick();
+    assert.match(get('[data-list]').textContent,/好感达到 40/);
+    get('[data-new-step]').click();
+    get('[data-title]').value='未提交的目标';
+    get('[data-new-story-node]').click();
+    assert.equal(get('[name=opening]').value,'1');
+    get('[name=node_name]').value='重逢';
+    get('[name=scene]').value='营地';
+    get('[data-node-award]').click();
+    assert.equal(writes,0);
+    get('[name=achievement_name]').value='再见';
+    get('[data-achievement-rewards] input').click();
+    get('details form').dispatchEvent(new window.Event('submit',{cancelable:true}));
+    await tick();
+    assert.equal(writes,1);
+    assert.equal(media.achievements[0].rewards[0].kind,'reward_voice');
+    assert.equal(get('[name=achievement]').value,media.achievements[0].id);
+    assert.equal(get('[name=node_name]').value,'重逢');
+    get('[data-events] form').dispatchEvent(new window.Event('submit',{cancelable:true}));
+    await tick();
+    assert.equal(writes,2);
+    assert.equal(media.nodes[3].opening_id,'1');
+    assert.equal(media.nodes[3].achievement_id,media.achievements[0].id);
+    assert.equal(get('[data-title]').value,'未提交的目标');
+    render(body,char,0);
+    await tick();
+    assert.equal(get('[data-edit-story-node="3"]'),null);
+    assert.equal(get('[data-edit-story-node="0"]').textContent,'井边');
+    window.close();
+});

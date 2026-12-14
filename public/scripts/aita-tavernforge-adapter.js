@@ -210,6 +210,11 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             delete char._originalFile;
         },
+        publicDirectory() { return request('/v1/story/characters', {}); },
+        workInfo(work, body, publish = false) {
+            const path = root + '/work-info' + (publish ? '/publish' : '') + '?work=' + encodeURIComponent(work);
+            return request(path, body, publish ? 'POST' : body ? 'PUT' : 'GET');
+        },
         workObjectives(work, body, publish = false) {
             const path = root + '/objectives' + (publish ? '/publish' : '') + '?work=' + encodeURIComponent(work);
             return request(path, body, publish ? 'POST' : body ? 'PUT' : 'GET');

@@ -7,12 +7,19 @@ function savedTheme() {
     try { return localStorage.getItem('aita-studio-theme') || 'light'; } catch { return 'light'; }
 }
 
+let activeWork = null;
+let activeWorkBook = null;
+function leaveWorkEditor() {
+    activeWork = null;
+    activeWorkBook = null;
+}
+const pageEdits = new Map();
 const initialState = {
     mode: 'characters', theme: savedTheme(),
     selectedCharId: null, selectedLoreId: null, selectedLoreEntryUid: 0,
     charTab: 'dialogue', loreTab: 'entries', searchQuery: '', activeTagFilter: '',
-    loreFilter: 'all', sidebarView: 'worldbooks', charBookSubTab: 'entries',
-    selectedCharBookEntryUid: 0, mergeLinkedOnExport: true, loreScopeToChar: false,
+    loreFilter: 'all',
+    mergeLinkedOnExport: true, loreScopeToChar: false,
     tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 380,
     rightSplitPercent: 78, userName: '你', chatTrees: {}, simulatorInput: '',
     characters: [], lorebooks: [],
@@ -37,7 +44,7 @@ window.addEventListener('beforeunload', event => {
 
 function saveState() {
     try { localStorage.setItem('aita-studio-theme', state.theme); } catch { /* Optional preference. */ }
-    if (!ApiService.isOfficial && state.mode === 'characters') scheduleCharacterSave(getSelectedCharacter());
+    if (!activeWorkBook && !ApiService.isOfficial && state.mode === 'characters') scheduleCharacterSave(getSelectedCharacter());
 }
 
 const apiFactory = location.pathname === '/tavernforge_sillytavern.html' ? createSillyTavernApiAdapter : createAitaTavernForgeAdapter;
@@ -642,15 +649,6 @@ function toggleMobileSidebar(open) {
 // 7. Rendering Engine
 // =========================================================================
 
-function getCharacterCollection(c) {
-    const tags = (c.data && c.data.tags) || [];
-    if (tags.some(t => ['古风', '仙侠', '聊斋', '奇幻', '西幻'].includes(t))) return '古风 / 奇幻 / 仙侠';
-    if (tags.some(t => ['校园', '高中', '大学'].includes(t))) return '现代校园';
-    if (tags.some(t => ['都市', '豪门世家', '总裁', '现代'].includes(t))) return '都市 / 现代';
-    if (tags.some(t => ['赛博朋克', '科幻', '无限流', '模拟器', '架空世界'].includes(t))) return '科幻 / 架空 / 无限流';
-    return '其他角色';
-}
-
 function getCharacterLorebooks(char) {
     if (!char) return [];
     const linkedIds = new Set(char._linkedLoreIds || []);
@@ -686,98 +684,6 @@ function getCharacterTotalBookEntries(char) {
     });
     return { emb, linked, total: emb + linked };
 }
-
-function openLoreDrawer(char) {
-    const drawer = document.getElementById('lore-drawer');
-    const backdrop = document.getElementById('lore-drawer-backdrop');
-    const body = document.getElementById('lore-drawer-body');
-    const embEntries = (char.data.character_book && char.data.character_book.entries) || [];
-    const linkedBooks = (char._linkedLoreIds || []).map(id => state.lorebooks.find(l => l._id === id)).filter(Boolean);
-
-    let htmlParts = [];
-    htmlParts.push(`
-        <div class="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pb-2 border-b border-slate-200 dark:border-slate-800">
-          <span>当前角色：<strong class="text-slate-800 dark:text-slate-200">${escapeHtml(char.data.name)}</strong></span>
-          <button type="button" id="btn-drawer-goto-book" class="text-indigo-600 dark:text-indigo-400 hover:underline font-medium">去编辑世界书 →</button>
-        </div>
-      `);
-
-    if (embEntries.length > 0) {
-        htmlParts.push(`<div class="text-[11px] font-semibold uppercase tracking-wider text-indigo-500 pt-1">内嵌角色书 (${embEntries.length})</div>`);
-        embEntries.forEach(e => {
-            const keys = (e.key || e.keys || []).join(', ');
-            htmlParts.push(`
-            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold truncate">${escapeHtml(e.comment || '未命名')}</span>
-                <span class="text-[10px] font-mono ${e.constant ? 'text-sky-500' : 'text-emerald-500'}">${e.constant ? '常驻' : '关键词'}</span>
-              </div>
-              ${keys ? `<div class="text-[10px] text-slate-400 truncate">触发词: ${escapeHtml(keys)}</div>` : ''}
-              <p class="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">${escapeHtml(e.content || '')}</p>
-            </div>
-          `);
-        });
-    }
-
-    linkedBooks.forEach(lb => {
-        const lEntries = Object.values(lb.entries || {});
-        htmlParts.push(`
-          <div class="flex items-center justify-between pt-2">
-            <span class="text-[11px] font-semibold uppercase tracking-wider text-emerald-500">关联: ${escapeHtml(lb.name)} (${lEntries.length})</span>
-            <button type="button" data-jump-lore="${escapeHtml(lb._id)}" class="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline">编辑</button>
-          </div>
-        `);
-        lEntries.forEach(e => {
-            const keys = (e.key || []).join(', ');
-            htmlParts.push(`
-            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold truncate">${escapeHtml(e.comment || '未命名')}</span>
-                <span class="text-[10px] font-mono ${e.constant ? 'text-sky-500' : 'text-emerald-500'}">${e.constant ? '常驻' : '关键词'}</span>
-              </div>
-              ${keys ? `<div class="text-[10px] text-slate-400 truncate">触发词: ${escapeHtml(keys)}</div>` : ''}
-              <p class="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">${escapeHtml(e.content || '')}</p>
-            </div>
-          `);
-        });
-    });
-
-    if (embEntries.length === 0 && linkedBooks.length === 0) {
-        htmlParts.push('<div class="py-10 text-center text-xs text-slate-400">暂无内嵌或关联的世界书条目</div>');
-    }
-
-    body.innerHTML = htmlParts.join('');
-    drawer.classList.remove('translate-x-full');
-    backdrop.classList.remove('hidden');
-    if (window.lucide) lucide.createIcons();
-
-    const gotoBtn = document.getElementById('btn-drawer-goto-book');
-    if (gotoBtn) {
-        gotoBtn.addEventListener('click', () => {
-            closeLoreDrawer();
-            state.charTab = 'book';
-            saveState();
-            renderMainEditor();
-            activateDblClickFields(document.getElementById('main-editor'));
-            if (window.lucide) lucide.createIcons();
-        });
-    }
-    body.querySelectorAll('[data-jump-lore]').forEach(b => {
-        b.addEventListener('click', () => {
-            closeLoreDrawer();
-            state.mode = 'lorebooks';
-            state.selectedLoreId = b.getAttribute('data-jump-lore');
-            saveState();
-            renderAll();
-        });
-    });
-}
-
-function closeLoreDrawer() {
-    document.getElementById('lore-drawer').classList.add('translate-x-full');
-    document.getElementById('lore-drawer-backdrop').classList.add('hidden');
-}
-
 
 // =========================================================================
 // 6.5 Right Sidebar: Mobile Chat Simulator & Node Branching Timeline
@@ -1702,19 +1608,73 @@ function showPlaytestSceneIdle(aside, char, branch, location) {
     if (!aside.querySelector('dialog[open]')) void player.play().catch(() => {});
 }
 
+const previewHandle = `        <!-- Left-Edge Width Drag Handle -->
+        <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
+          <div class="w-0.5 h-10 rounded-full bg-slate-300 dark:bg-slate-700 group-hover:bg-indigo-500 transition-colors"></div>
+        </div>`;
+
+function previewWidth(width) {
+    return Math.max(340, Math.min(920, window.innerWidth - 280, width));
+}
+
+function sizePreview(aside) {
+    aside.style.width = window.innerWidth < 640 ? '100vw' : previewWidth(state.rightSidebarWidth) + 'px';
+}
+
+function bindPreviewWidth(aside) {
+    // Wire left-edge width drag resizer
+    const wResizer = document.getElementById('right-width-resizer');
+    if (wResizer) {
+        wResizer.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            wResizer.setPointerCapture(e.pointerId);
+            const startX = e.clientX;
+            const startW = aside.getBoundingClientRect().width;
+            document.body.style.userSelect = 'none';
+            const onMove = (ev) => {
+                const delta = startX - ev.clientX;
+                const newW = previewWidth(Math.round(startW + delta));
+                state.rightSidebarWidth = newW;
+                aside.style.width = newW + 'px';
+            };
+            const onUp = () => {
+                document.body.style.userSelect = '';
+                wResizer.removeEventListener('pointermove', onMove);
+                wResizer.removeEventListener('pointerup', onUp);
+                wResizer.removeEventListener('pointercancel', onUp);
+            };
+            wResizer.addEventListener('pointermove', onMove);
+            wResizer.addEventListener('pointerup', onUp);
+            wResizer.addEventListener('pointercancel', onUp);
+        });
+    }
+}
+
+function mountWorkPreview() {
+    const aside = document.getElementById('right-chat-sidebar');
+    aside.innerHTML = `${previewHandle}
+        <h3 class="text-sm font-semibold mb-2">作品详情预览 · H5</h3>
+        <iframe title="H5 作品详情预览"></iframe>
+        <small>选择开场可定位到对应文案，不会创建故事。</small>`;
+    bindPreviewWidth(aside);
+    return aside.querySelector('iframe');
+}
+
 function renderRightSidebar() {
     stopActiveRecording?.();
     stopActiveRecording = undefined;
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
 
+    document.getElementById('btn-toggle-right-sidebar').setAttribute('aria-pressed', String(state.rightSidebarOpen));
+    aside.classList.toggle('hidden', !state.rightSidebarOpen);
+    sizePreview(aside);
+    // Keep the H5 app mounted while collapsed or when a pending chat request finishes.
+    if (activeWork) return;
     if (!state.rightSidebarOpen) {
-        aside.classList.add('hidden');
+        aside.replaceChildren();
         return;
     }
-    aside.classList.remove('hidden');
-    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 380)));
-    aside.style.width = (window.innerWidth < 640 ? '100vw' : targetW + 'px');
     const topPct = Math.max(30, Math.min(80, Number(state.rightSplitPercent || 62)));
 
     const char = getSelectedCharacter();
@@ -1750,11 +1710,7 @@ function renderRightSidebar() {
     aside.querySelectorAll('.story-voice-segment audio').forEach(audio => audio.pause());
     aside.querySelectorAll('video').forEach(video => video.pause());
     aside.innerHTML = `
-        <!-- Left-Edge Width Drag Handle -->
-        <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
-          <div class="w-0.5 h-10 rounded-full bg-slate-300 dark:bg-slate-700 group-hover:bg-indigo-500 transition-colors"></div>
-        </div>
-
+        ${previewHandle}
         <!-- Top Zone: Full-Width Adaptive Chat Panel -->
         <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden ${appPreview ? 'story-preview-viewport' : ''}">
           <div class="w-full h-full flex flex-col overflow-hidden ${appPreview ? 'story-preview' : ''}">
@@ -2063,32 +2019,7 @@ function renderRightSidebar() {
         });
     }
 
-    // Wire left-edge width drag resizer
-    const wResizer = document.getElementById('right-width-resizer');
-    if (wResizer) {
-        wResizer.addEventListener('pointerdown', (e) => {
-            e.preventDefault();
-            wResizer.setPointerCapture(e.pointerId);
-            const startX = e.clientX;
-            const startW = aside.getBoundingClientRect().width;
-            document.body.style.userSelect = 'none';
-            const onMove = (ev) => {
-                const delta = startX - ev.clientX;
-                const newW = Math.max(340, Math.min(window.innerWidth - 280, Math.round(startW + delta)));
-                state.rightSidebarWidth = newW;
-                aside.style.width = newW + 'px';
-            };
-            const onUp = () => {
-                document.body.style.userSelect = '';
-                wResizer.removeEventListener('pointermove', onMove);
-                wResizer.removeEventListener('pointerup', onUp);
-                saveState();
-            };
-            wResizer.addEventListener('pointermove', onMove);
-            wResizer.addEventListener('pointerup', onUp);
-        });
-    }
-
+    bindPreviewWidth(aside);
     // Wire middle vertical split drag resizer
     const sResizer = document.getElementById('right-split-resizer');
     const topZone = document.getElementById('right-top-zone');
@@ -2108,10 +2039,11 @@ function renderRightSidebar() {
                 document.body.style.userSelect = '';
                 sResizer.removeEventListener('pointermove', onMove);
                 sResizer.removeEventListener('pointerup', onUp);
-                saveState();
+                sResizer.removeEventListener('pointercancel', onUp);
             };
             sResizer.addEventListener('pointermove', onMove);
             sResizer.addEventListener('pointerup', onUp);
+            sResizer.addEventListener('pointercancel', onUp);
         });
     }
 
@@ -2217,7 +2149,8 @@ async function runStudioAction(publish) {
     if (studioActionRunning) return;
     const char = getSelectedCharacter();
     const lore = getSelectedLorebook();
-    const mode = state.mode;
+    const mode = activeWorkBook ? 'lorebooks' : state.mode;
+    if (activeWorkBook && lore?._id !== activeWorkBook) return;
     const status = document.getElementById('studio-status');
     document.activeElement?.blur();
     const invalid = document.querySelector('#char-settings :invalid');
@@ -2271,18 +2204,10 @@ function renderSidebar() {
     const countLabelEl = document.getElementById('sidebar-count-label');
     if (searchEl.value !== state.searchQuery) searchEl.value = state.searchQuery;
 
-    document.querySelectorAll('[data-sidebar-view]').forEach(btn => {
-        const active = btn.getAttribute('data-sidebar-view') === (state.sidebarView || 'grouped');
-        btn.setAttribute('aria-pressed', String(active));
-        btn.className = `px-2 py-1 rounded-md font-medium transition-colors ${active ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'}`;
-    });
-
     const q = (state.searchQuery || '').trim().toLowerCase();
 
     if (state.mode === 'characters') {
-        const viewSwitch = document.getElementById('sidebar-view-switch');
-        if (viewSwitch) viewSwitch.classList.remove('hidden');
-        titleEl.textContent = state.sidebarView === 'worldbooks' ? '作品库' : '角色卡库';
+        titleEl.textContent = '作品库';
         // Collect top tags
         const tagCounts = {};
         state.characters.forEach(c => (c.data.tags || []).forEach(t => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
@@ -2326,7 +2251,7 @@ function renderSidebar() {
         if (countLabelEl) countLabelEl.textContent = `${filtered.length} 张`;
         const sel = getSelectedCharacter();
         const renderCharCardItem = (c) => {
-            const isSel = sel && sel._id === c._id;
+            const isSel = !activeWork && !activeWorkBook && sel && sel._id === c._id;
             const d = c.data;
             const tokens = estimateTokens(d.description) + estimateTokens(d.personality) + estimateTokens(d.scenario) + estimateTokens(d.first_mes) + estimateTokens(d.mes_example);
             const bookStats = getCharacterTotalBookEntries(c);
@@ -2350,32 +2275,24 @@ function renderSidebar() {
           `;
         };
 
-        if (state.sidebarView !== 'list') {
-            const groups = new Map();
-            for (const char of filtered) {
-                const collection = getCharacterCollection(char);
-                const { key, name } = state.sidebarView === 'worldbooks' ? getCharacterWorldGroup(char)
-                    : { key: collection, name: collection };
-                if (!groups.has(key)) groups.set(key, { name, characters: [] });
-                groups.get(key).characters.push(char);
-            }
-            listEl.innerHTML = [...groups.values()].map(({ name, characters }) => `
-            <div class="space-y-1 pb-2">
-              <div class="px-2 pt-1.5 pb-0.5 flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <span>${escapeHtml(name)}</span>
-                <span class="font-mono">${characters.length}</span>
-              </div>
-              ${characters.map(renderCharCardItem).join('')}
-            </div>
-          `).join('');
-        } else {
-            listEl.innerHTML = filtered.map(renderCharCardItem).join('');
+        const groups = new Map();
+        for (const char of filtered) {
+            const group = getCharacterWorldGroup(char);
+            const key = workKey(char);
+            const name = group.key === 'no-worldbook' ? char.data.name : group.name;
+            if (!groups.has(key)) groups.set(key, { name, characters: [] });
+            groups.get(key).characters.push(char);
         }
+        const previousScroll = listEl.scrollTop;
+        const expanded = new Map([...listEl.querySelectorAll('details.work-tree')].map(tree => [tree.dataset.workKey, tree.open]));
+        listEl.innerHTML = [...groups.values()].map(({ name, characters }) => workTree(name, characters, renderCharCardItem)).join('');
+        for (const tree of listEl.querySelectorAll('details.work-tree')) {
+            if (expanded.has(tree.dataset.workKey) && !q) tree.open = expanded.get(tree.dataset.workKey);
+        }
+        listEl.scrollTop = previousScroll;
     } else {
         titleEl.textContent = '世界书库';
         tagFiltersEl.innerHTML = '';
-        const viewSwitch = document.getElementById('sidebar-view-switch');
-        if (viewSwitch) viewSwitch.classList.add('hidden');
         const tagBtn = document.getElementById('btn-toggle-tag-drawer');
         if (tagBtn) tagBtn.classList.add('hidden');
         const filtered = state.lorebooks.filter(l => !q || (l.name || '').toLowerCase().includes(q) || (l.description || '').toLowerCase().includes(q));
@@ -2422,6 +2339,12 @@ function renderSidebar() {
 
 function renderMainEditor() {
     const main = document.getElementById('main-editor');
+    if (activeWork && state.mode === 'characters') return renderWorkPage(main);
+    if (activeWorkBook && state.mode === 'characters') {
+        const book = state.lorebooks.find(item => item._id === activeWorkBook);
+        if (book) return renderLorebookEditor(main,book);
+    }
+    leaveWorkEditor();
     if (state.mode === 'characters') {
         const char = getSelectedCharacter();
         if (!char) {
@@ -2512,13 +2435,13 @@ function renderCharacterEditor(container, char) {
     const promptTokens = estimateTokens(d.system_prompt) + estimateTokens(d.post_history_instructions);
     const totalTokens = coreTokens + promptTokens;
 
-    if (state.charTab === 'media') state.charTab = 'unlocks';
+    if (['media','objectives','unlocks'].includes(state.charTab)) state.charTab = 'plot';
+    if (state.charTab === 'book') state.charTab = 'dialogue';
     const tabs = [
         { id: 'basic', label: '基础设定', icon: 'user' },
         { id: 'dialogue', label: '开场与对话', icon: 'message-square' },
+        ...(!ApiService.isOfficial ? [{ id: 'plot', label: '剧情设计', icon: 'route' }] : []),
         { id: 'prompts', label: '提示词', icon: 'terminal' },
-        { id: 'book', label: '世界书', icon: 'book' },
-        ...(!ApiService.isOfficial ? [{ id: 'objectives', label: '攻略目标', icon: 'flag' }, { id: 'unlocks', label: '剧情解锁', icon: 'lock-open' }] : []),
         ...(!ApiService.isOfficial ? [{ id: 'settings', label: '角色配置', icon: 'sliders-horizontal' }] : []),
         { id: 'export', label: '导出', icon: 'download' },
     ];
@@ -2560,10 +2483,6 @@ function renderCharacterEditor(container, char) {
                 </select>
               `}
               ${ApiService.canPublish ? `<button id="studio-publish" type="button" class="px-2 py-1.5 text-xs bg-indigo-600 text-white rounded-lg disabled:opacity-50" ${studioActionRunning ? 'disabled' : ''}>发布角色</button>` : ''}
-              <button id="btn-open-lore-drawer" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 transition-colors" title="随时对照当前角色的世界书条目">
-                <i data-lucide="book-open" class="w-3.5 h-3.5"></i>
-                <span>世界书速览 (${getCharacterTotalBookEntries(char).total})</span>
-              </button>
               <button id="btn-char-export-png" title="导出 PNG" aria-label="导出 PNG" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition-colors">
                 <i data-lucide="image-down" class="w-3.5 h-3.5"></i>
                 <span>导出 PNG</span>
@@ -2598,13 +2517,11 @@ function renderCharacterEditor(container, char) {
     container.dataset.section = state.charTab;
     const save = container.querySelector('#studio-save');
     if (save) save.onclick = () => runStudioAction(false);
-    if (state.charTab === 'objectives') {
-        for (const item of container.querySelectorAll('#studio-save,#studio-publish,#f-char-version')) item.hidden = true;
-    }
+    if (save && state.charTab === 'plot') save.textContent = '保存角色草稿';
     if (!ApiService.isOfficial) {
         bindHeaderName(container.querySelector('#char-header-name'), char);
         bindReleaseSwitch(container, char, '#f-char-version');
-        if (state.charTab !== 'objectives') {
+        if (state.charTab !== 'plot') {
             body.addEventListener('input', () => scheduleCharacterSave(char));
             body.addEventListener('change', () => scheduleCharacterSave(char));
         }
@@ -2615,24 +2532,19 @@ function renderCharacterEditor(container, char) {
     else if (state.charTab === 'basic' || state.charTab === 'settings') renderCharBasicTab(body, char);
     else if (state.charTab === 'dialogue') renderCharDialogueTab(body, char);
     else if (state.charTab === 'prompts') renderCharPromptsTab(body, char);
-    else if (state.charTab === 'book') renderCharBookTab(body, char);
-    else if (state.charTab === 'objectives' && !ApiService.isOfficial) renderWorkObjectives(body, char, ensureCharChatTree(char).greetingIdx);
-    else if (state.charTab === 'unlocks' && !ApiService.isOfficial) renderCharacterUnlocksTab(body, char);
+    else if (state.charTab === 'plot' && !ApiService.isOfficial) renderPlotDesign(body, char, ensureCharChatTree(char).greetingIdx);
     else if (state.charTab === 'export') renderCharExportTab(body, char);
 
     wireCharHeaderEvents(char);
 }
 
 function wireCharHeaderEvents(char) {
-    const drawerBtn = document.getElementById('btn-open-lore-drawer');
-    if (drawerBtn) drawerBtn.addEventListener('click', () => openLoreDrawer(char));
     document.getElementById('btn-change-avatar').addEventListener('click', () => {
         document.getElementById('avatar-upload-input').click();
     });
     document.querySelectorAll('[data-char-tab]').forEach(btn => {
         btn.addEventListener('click', () => {
             state.charTab = btn.getAttribute('data-char-tab');
-            saveState();
             renderMainEditor();
             activateDblClickFields(document.getElementById('main-editor'));
             if (window.lucide) lucide.createIcons();
@@ -3286,6 +3198,15 @@ function workKey(char) {
     return group.key === 'no-worldbook' ? char._id : group.key;
 }
 
+function renderPlotDesign(body, char, index = 0) {
+    body.innerHTML = `<div class="plot-design">
+        <div data-goals></div>
+        <div data-events></div>
+    </div>`;
+    renderWorkObjectives(body.querySelector('[data-goals]'), char, index);
+    renderCharacterUnlocksTab(body.querySelector('[data-events]'), char, index);
+}
+
 function renderWorkObjectives(body, char, index = 0) {
     const group = getCharacterWorldGroup(char);
     const members = state.characters.filter(c => group.key === 'no-worldbook'
@@ -3295,12 +3216,16 @@ function renderWorkObjectives(body, char, index = 0) {
     const panel = document.createElement('section');
     panel.className = 'rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3 text-sm';
     panel.innerHTML = `
-      <h3 class="font-semibold">攻略目标 · ${escapeHtml(char.data.name)}</h3>
-      <p class="text-xs text-slate-500">目标按角色与开场绑定。发布会同步本作品所有已保存的攻略目标，仅新故事生效。</p>
+      <div class="plot-head"><h3>攻略目标</h3><span>按顺序推进</span>
+        <button type="button" data-new-step aria-expanded="false">＋ 添加里程碑</button></div>
+      <div data-list class="plot-list"></div>
+      <div data-step-fields hidden class="plot-fields">
       <div class="grid grid-cols-2 gap-3">
         <label hidden>角色入口<select disabled data-entry class="${field}"></select></label>
         <label hidden>开场<select disabled data-opening class="${field}"></select></label>
         <label>里程碑<input data-title class="${field}" maxlength="80" placeholder="与师姐一起抵达山门"></label>
+        <label>完成条件<select data-condition class="${field}"><option value="enter_scene">进入场景</option><option value="affinity_crosses">好感跨过阈值</option></select></label>
+        <label hidden>好感阈值<input data-threshold type="number" min="1" max="100" step="1" class="${field}" placeholder="1–100"></label>
         <label>目的地<input data-place class="${field}" maxlength="80" placeholder="山门"></label>
         <label>地点别名<input data-alias class="${field}" placeholder="多个名称用逗号隔开"></label>
         <label>成就名称<input data-award class="${field}" maxlength="80" placeholder="可选，填写后请上传奖励"></label>
@@ -3308,8 +3233,9 @@ function renderWorkObjectives(body, char, index = 0) {
         <label>奖励文件<input data-asset type="file" class="${field}"></label>
       </div>
       <fieldset><legend>本轮知情角色（精确匹配）</legend><div data-cast class="flex flex-wrap gap-3"></div></fieldset>
-      <button data-add type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2">添加里程碑并上传所选文件</button>
-      <div data-list class="space-y-2"></div>
+      <button data-add type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2">添加到草稿</button>
+      </div>
+      <p class="text-xs text-slate-500">仅对新故事生效。发布目标会同步本作品所有角色和开场的已保存目标。</p>
       <div class="flex gap-3 items-center flex-wrap">
         <button data-save type="button" class="rounded-lg border px-3 py-2 disabled:opacity-40">保存目标草稿</button>
         <button data-publish type="button" class="rounded-lg bg-indigo-600 text-white px-3 py-2 disabled:opacity-40">发布攻略目标</button>
@@ -3319,6 +3245,18 @@ function renderWorkObjectives(body, char, index = 0) {
       <p data-note role="status" class="text-xs text-slate-500"></p>`;
     body.append(panel);
     const el = name => panel.querySelector('[data-' + name + ']');
+    el('condition').onchange = () => {
+        const affinity = el('condition').value === 'affinity_crosses';
+        el('threshold').parentElement.hidden = !affinity;
+        el('place').parentElement.hidden = el('alias').parentElement.hidden = affinity;
+    };
+    el('new-step').onclick = () => {
+        const fields = el('step-fields');
+        fields.hidden = !fields.hidden;
+        el('new-step').setAttribute('aria-expanded', String(!fields.hidden));
+        el('new-step').textContent = fields.hidden ? '＋ 添加里程碑' : '收起表单';
+        if (!fields.hidden) el('title').focus();
+    };
     const draft = objectiveDrafts.get(key) ?? { plans:[], revision:0, published:0, dirty:false };
     objectiveDrafts.set(key, draft);
     const plans = draft.plans;
@@ -3349,7 +3287,7 @@ function renderWorkObjectives(body, char, index = 0) {
         for (const control of panel.querySelectorAll('input,select:not([data-opening],[data-entry])')) control.disabled = busy;
         el('save').disabled = busy || !draft.dirty;
         el('publish').disabled = busy || draft.dirty || draft.revision === draft.published;
-        el('add').disabled = busy;
+        el('add').disabled = el('new-step').disabled = busy;
         el('version').textContent = '草稿 v' + draft.revision + ' · ' + (draft.published ? '已发布 v' + draft.published : '未发布') + (draft.dirty ? ' · 有未保存修改' : '');
         for (const b of el('list').querySelectorAll('button')) b.disabled = busy;
     };
@@ -3382,11 +3320,15 @@ function renderWorkObjectives(body, char, index = 0) {
                 if (!plan.steps.length) plans.splice(plans.indexOf(plan),1);
                 render();
             };
-            const who = members.find(c => c._id === plan.character_id)?.data.name ?? plan.character_id;
             const award = plan.achievements.find(a => a.id === step.achievement_id);
-            const reward = { reward_voice:'专属语音', reward_video:'专属视频', reward_card:'专属卡牌' }[award?.rewards?.[0]?.kind];
-            row.append(who + ' · ' + (index ? '备选 ' + index : '主开场') + ' · ' + step.name + ' → ' + step.trigger.scene
-                + (award ? ' · ' + award.name + ' ' + (reward || '') : '') + (plan.release_id !== char._aita?.active_release ? '（角色版本已变更）' : ''), remove);
+            const kinds = { reward_voice:'专属语音', reward_video:'专属视频', reward_card:'专属卡牌' };
+            const condition = step.trigger.type === 'enter_scene' ? '进入 ' + step.trigger.scene : '好感达到 ' + step.trigger.threshold;
+            const summary = document.createElement('span');
+            summary.textContent = [condition, award?.name, ...(award?.rewards ?? []).map(r => kinds[r.kind]),
+                plan.release_id !== char._aita?.active_release && '版本待核对'].filter(Boolean).join(' · ');
+            const title = document.createElement('strong');
+            title.textContent = step.name;
+            row.append(title,summary,remove);
             el('list').append(row);
         }
         badges(plans);
@@ -3436,14 +3378,19 @@ function renderWorkObjectives(body, char, index = 0) {
         const opening = String(index);
         const name = el('title').value.trim();
         const scene = el('place').value.trim();
-        const aliases = el('alias').value.split(/[,，]/u).map(v => v.trim()).filter(Boolean);
+        const affinity = el('condition').value === 'affinity_crosses';
+        const threshold = el('threshold').valueAsNumber;
+        const aliases = affinity ? [] : el('alias').value.split(/[,，]/u).map(v => v.trim()).filter(Boolean);
         const award = el('award').value.trim();
         const file = el('asset').files[0];
         const observers = Array.from(el('cast').querySelectorAll(':checked'),box => box.value);
         const note = el('note');
-        if (!release || !name || !scene || /[<>|｜]/u.test(scene) || !observers.includes(c._id)
+        if (affinity && (!Number.isInteger(threshold) || threshold < 1 || threshold > 100)) {
+            note.textContent = '好感阈值应为 1 到 100 的整数。'; return;
+        }
+        if (!release || !name || (!affinity && (!scene || /[<>|｜]/u.test(scene))) || !observers.includes(c._id)
             || aliases.length > 16 || aliases.some(v => v.length > 80) || Boolean(award) !== Boolean(file)) {
-            note.textContent = '请选已发布入口，填写里程碑和地点，勾选入口角色。成就和奖励文件需同时填写。'; return;
+            note.textContent = '请选已发布入口，填写里程碑和完成条件，勾选入口角色。成就和奖励文件需同时填写。'; return;
         }
         const unlock = lock();
         try {
@@ -3456,7 +3403,8 @@ function renderWorkObjectives(body, char, index = 0) {
                     opening_id:opening,steps:[],achievements:[]};
                 plans.push(plan);
             }
-            const step = {id,name,observers,aliases,trigger:{type:'enter_scene',scene}};
+            const trigger = affinity ? {type:'affinity_crosses',threshold} : {type:'enter_scene',scene};
+            const step = {id,name,observers,aliases,trigger};
             if (asset) {
                 step.achievement_id = 'obj-' + id;
                 plan.achievements.push({id:step.achievement_id,name:award,description:name,
@@ -3464,7 +3412,10 @@ function renderWorkObjectives(body, char, index = 0) {
             }
             plan.steps.push(step);
             draft.dirty = true;
-            for (const fieldName of ['title','place','alias','award','asset']) el(fieldName).value = '';
+            for (const fieldName of ['title','place','alias','threshold','award','asset']) el(fieldName).value = '';
+            el('step-fields').hidden = true;
+            el('new-step').setAttribute('aria-expanded','false');
+            el('new-step').textContent = '＋ 添加里程碑';
             note.textContent = '已添加，请保存目标草稿。';
             render();
         } catch (error) { note.textContent = error.message; }
@@ -3473,7 +3424,7 @@ function renderWorkObjectives(body, char, index = 0) {
     el('export').onclick = () => downloadBlob(new Blob([JSON.stringify(plans,null,2)],{type:'application/json'}),'objectives.json');
 }
 
-function renderStoryNodeEditor(body, char) {
+function renderStoryNodeEditor(body, char, opening, openAward) {
     const media = char.data.extensions?.aita_media;
     const nodes = media?.nodes ?? [];
     const achievements = media?.achievements ?? [];
@@ -3482,18 +3433,11 @@ function renderStoryNodeEditor(body, char) {
     panel.className = 'rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 text-xs';
     const control = 'rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs';
     panel.innerHTML = `
-        <div class="flex flex-wrap items-center gap-3">
-            <h3 class="font-semibold text-slate-700 dark:text-slate-200">剧情节点</h3>
-            <button type="button" data-new-story-node class="text-indigo-600 dark:text-indigo-400" ${nodes.length >= 32 ? 'disabled' : ''}>新增节点</button>
+        <div class="plot-head"><h3>剧情节点</h3><span>独立触发 · 每个故事一次</span>
+            <button type="button" data-new-story-node ${nodes.length >= 32 ? 'disabled' : ''}>＋ 新增节点</button>
         </div>
-        <p class="text-slate-500">从续写已保存的地点或好感变化判定，每个故事只触发一次。触发地点须与剧情的场景地点一致。</p>
-        ${nodes.map((node, index) => `<div class="flex items-center gap-3 border-t border-slate-200 dark:border-slate-700 pt-2">
-            <button type="button" data-edit-story-node="${index}" class="text-indigo-600 dark:text-indigo-400">${escapeHtml(node.name)}</button>
-            <span class="text-slate-500">${node.trigger.type === 'enter_scene'
-        ? escapeHtml('进入 ' + node.trigger.scene) : '好感达到 ' + node.trigger.threshold}</span>
-            ${node.achievement_id ? `<span class="text-slate-500">${escapeHtml(achievements.find(item => item.id === node.achievement_id)?.name ?? '')}</span>` : ''}
-        </div>`).join('')}
-        <div data-node-media></div>
+        <div class="plot-list" data-node-list></div>
+        <p class="text-slate-500">节点和关联成就保存到角色草稿，通过顶部「发布角色」生效。全部开场共用的节点只需配置一次。</p>
         <form hidden class="space-y-3">
             <div class="flex flex-wrap items-center gap-3">
                 <label>节点名称 <input name="node_name" class="${control}" required maxlength="80"></label>
@@ -3510,18 +3454,44 @@ function renderStoryNodeEditor(body, char) {
                 <label>好感阈值 <input type="number" name="threshold" class="${control}" min="1" max="100" step="1"></label>
             </div>
             <div class="flex flex-wrap items-center gap-3">
+                <div data-node-media></div>
                 <label>解锁视频 <select name="video" class="${control}"></select></label>
                 <label><input type="checkbox" name="autoplay"> 达成时自动播放</label>
                 <label>关联成就 <select name="achievement" class="${control}"><option value="">无</option>
                     ${achievements.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join('')}
                 </select></label>
+                <button type="button" data-node-award class="text-indigo-600"></button>
                 <button type="submit" class="text-indigo-600 dark:text-indigo-400">保存节点</button>
                 <button type="button" data-delete-story-node class="text-rose-500">删除节点</button>
                 <button type="button" data-cancel-story-node>取消</button>
             </div>
             <p role="status" class="text-slate-500"></p>
         </form>`;
-    body.firstElementChild.append(panel);
+    body.append(panel);
+    const list = panel.querySelector('[data-node-list]');
+    function refreshNodes() {
+        const awards = char.data.extensions?.aita_media?.achievements ?? [];
+        list.replaceChildren();
+        nodes.forEach((node,i) => {
+            if (node.opening_id != null && String(node.opening_id) !== String(opening)) return;
+            const award = awards.find(a => a.id === node.achievement_id);
+            const row = document.createElement('div');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.editStoryNode = String(i);
+            button.textContent = node.name;
+            button.onclick = () => edit(node);
+            const info = document.createElement('span');
+            info.textContent = [node.opening_id == null ? '全部开场' : '当前开场',
+                node.trigger.type === 'enter_scene' ? '进入 ' + node.trigger.scene : '好感达到 ' + node.trigger.threshold,
+                node.video && (node.video.autoplay ? '自动播放' : '手动播放'),
+                award?.name, ...(award?.rewards ?? []).map(r => characterMediaKinds[r.kind][0])].filter(Boolean).join(' · ');
+            row.append(button,info);
+            list.append(row);
+        });
+        if (!list.children.length) list.textContent = '当前开场暂无剧情节点';
+    }
+    refreshNodes();
     const form = panel.querySelector('form');
     const fields = Object.fromEntries([...form.elements].filter(element => element.name).map(element => [element.name, element]));
     const remove = form.querySelector('[data-delete-story-node]');
@@ -3532,6 +3502,7 @@ function renderStoryNodeEditor(body, char) {
         for (const [input, active] of [[fields.scene, isScene], [fields.threshold, !isScene]]) {
             input.parentElement.hidden = !active;
             input.required = active;
+            input.disabled = !active;
         }
         fields.autoplay.disabled = !fields.video.value;
     }
@@ -3547,7 +3518,7 @@ function renderStoryNodeEditor(body, char) {
         form.hidden = false;
         status.textContent = '';
         fields.node_name.value = node?.name ?? '';
-        fields.opening.value = node?.opening_id ?? '';
+        fields.opening.value = node ? node.opening_id ?? '' : String(opening);
         fields.trigger.value = node?.trigger.type ?? 'enter_scene';
         fields.scene.value = node?.trigger.scene ?? '';
         fields.threshold.value = node?.trigger.threshold ?? '';
@@ -3556,6 +3527,7 @@ function renderStoryNodeEditor(body, char) {
         fields.autoplay.checked = node?.video?.autoplay ?? false;
         remove.hidden = !node;
         updateFields();
+        updateAwardButton();
         fields.node_name.focus();
     }
     async function save(next) {
@@ -3567,7 +3539,7 @@ function renderStoryNodeEditor(body, char) {
         try {
             await flushCharacterSave(char);
             saveState();
-            if (panel.isConnected) renderCharacterUnlocksTab(body, char);
+            if (panel.isConnected) renderCharacterUnlocksTab(body, char, opening);
         } catch (error) {
             target.nodes = original;
             status.textContent = error.message;
@@ -3576,9 +3548,12 @@ function renderStoryNodeEditor(body, char) {
         }
     }
     panel.querySelector('[data-new-story-node]').onclick = () => edit(null);
-    panel.querySelectorAll('[data-edit-story-node]').forEach(button => {
-        button.onclick = () => edit(nodes[Number(button.dataset.editStoryNode)]);
-    });
+    const awardButton = panel.querySelector('[data-node-award]');
+    function updateAwardButton() {
+        awardButton.textContent = fields.achievement.value ? '编辑成就与奖励' : '新建成就与奖励';
+    }
+    fields.achievement.onchange = updateAwardButton;
+    awardButton.onclick = () => openAward(fields.achievement.value, editing);
     fields.trigger.onchange = fields.video.onchange = updateFields;
     form.querySelector('[data-cancel-story-node]').onclick = () => { form.hidden = true; };
     remove.onclick = () => void save(nodes.filter(node => node !== editing));
@@ -3595,9 +3570,21 @@ function renderStoryNodeEditor(body, char) {
         };
         void save(editing ? nodes.map(item => item === editing ? node : item) : [...nodes, node]);
     };
+    return (awards, savedId, sourceNode) => {
+        const link = !form.hidden && sourceNode === editing && savedId;
+        const selected = link || fields.achievement.value;
+        fields.achievement.replaceChildren(new Option('无',''), ...awards.map(a => new Option(a.name,a.id)));
+        fields.achievement.value = awards.some(a => a.id === selected) ? selected : '';
+        updateAwardButton();
+        refreshNodes();
+        if (link) {
+            status.textContent = '成就已选中，保存节点后关联生效。';
+            fields.achievement.focus();
+        }
+    };
 }
 
-function renderAchievementEditor(body, char) {
+function renderAchievementEditor(body, char, onSaved) {
     const media = char.data.extensions?.aita_media;
     const achievements = media?.achievements ?? [];
     const panel = document.createElement('section');
@@ -3608,7 +3595,7 @@ function renderAchievementEditor(body, char) {
             <h3 class="font-semibold text-slate-700 dark:text-slate-200">成就与奖励</h3>
             <button type="button" data-new-achievement class="text-indigo-600 dark:text-indigo-400" ${achievements.length >= 32 ? 'disabled' : ''}>新增成就</button>
         </div>
-        <p class="text-slate-500">保存成就后，在剧情节点中关联。玩家首次达成时获得成就，领取后可打开专属奖励。</p>
+        <p class="text-slate-500">从节点进入时，保存成就后会自动选中。保存节点即可完成关联。</p>
         ${achievements.map((item, index) => {
         const matching = (media.nodes ?? []).filter(node => node.achievement_id === item.id).map(node => node.name);
         return `<div class="flex items-center gap-3 border-t border-slate-200 dark:border-slate-700 pt-2">
@@ -3635,7 +3622,7 @@ function renderAchievementEditor(body, char) {
             </div>
             <p role="status" class="text-slate-500"></p>
         </form>`;
-    body.firstElementChild.append(panel);
+    body.replaceChildren(panel);
     const form = panel.querySelector('form');
     const remove = form.querySelector('[data-delete-achievement]');
     const status = form.querySelector('[role="status"]');
@@ -3671,7 +3658,9 @@ function renderAchievementEditor(body, char) {
     renderMediaCollection(panel.querySelector('[data-achievement-media]'), char,
         ['achievement_badge', ...storyRewardKinds], refreshRewards);
     refreshRewards();
-    function edit(item) {
+    let sourceNode;
+    function edit(item, source) {
+        sourceNode = source;
         editing = item;
         form.hidden = false;
         status.textContent = '';
@@ -3687,7 +3676,7 @@ function renderAchievementEditor(body, char) {
         remove.hidden = !item;
         form.elements.achievement_name.focus();
     }
-    async function save(next) {
+    async function save(next, savedId) {
         const target = ensureCharacterMedia(char);
         const original = target.achievements;
         const buttons = panel.querySelectorAll('button:not([disabled])');
@@ -3696,7 +3685,7 @@ function renderAchievementEditor(body, char) {
         try {
             await flushCharacterSave(char);
             saveState();
-            if (panel.isConnected) renderCharacterUnlocksTab(body, char);
+            if (panel.isConnected) onSaved(next, savedId, sourceNode);
         } catch (error) {
             target.achievements = original;
             status.textContent = error.message;
@@ -3727,7 +3716,12 @@ function renderAchievementEditor(body, char) {
         const badge = form.elements.badge.value;
         const item = { id: editing?.id ?? crypto.randomUUID(), name: form.elements.achievement_name.value.trim(),
             description: form.elements.description.value.trim(), ...(badge && { badge }), rewards };
-        void save(editing ? achievements.map(value => value === editing ? item : value) : [...achievements, item]);
+        void save(editing ? achievements.map(value => value === editing ? item : value) : [...achievements, item], item.id);
+    };
+    return (id, source) => {
+        const existing = achievements.find(item => item.id === id);
+        if (!existing && achievements.length >= 32) return showToast('最多配置 32 个成就。','error');
+        edit(existing ?? null, source);
     };
 }
 
@@ -3932,10 +3926,22 @@ function renderBasicMedia(body, char) {
     renderMediaCollection(body.querySelector('[data-basic-media]'), char, ['avatar', 'vlog', 'card']);
 }
 
-function renderCharacterUnlocksTab(body, char) {
-    body.innerHTML = '<div class="space-y-5"></div>';
-    renderStoryNodeEditor(body, char);
-    renderAchievementEditor(body, char);
+function renderCharacterUnlocksTab(body, char, opening) {
+    body.replaceChildren();
+    const refresh = renderStoryNodeEditor(body, char, opening, (id, source) => {
+        library.open = true;
+        editAward(id, source);
+    });
+    const library = document.createElement('details');
+    library.innerHTML = '<summary>管理角色全部成就与奖励</summary><div></div>';
+    body.append(library);
+    const host = library.querySelector('div');
+    function saved(awards, savedId, source) {
+        library.open = false;
+        refresh(awards, savedId, source);
+        editAward = renderAchievementEditor(host, char, saved);
+    }
+    let editAward = renderAchievementEditor(host, char, saved);
 }
 
 function renderOpeningMedia(row, char) {
@@ -4038,8 +4044,8 @@ function mountOpeningWorkspace(body, char, first) {
     const add = body.querySelector('#btn-add-alt-greeting');
     const header = document.createElement('div');
     header.className = 'studio-opening-header';
-    header.innerHTML = '<h3>开场选择</h3><button type="button">攻略目标</button>';
-    header.querySelector('button').onclick = () => document.querySelector('[data-char-tab="objectives"]').click();
+    header.innerHTML = '<h3>开场选择</h3><button type="button">剧情设计</button>';
+    header.querySelector('button').onclick = () => document.querySelector('[data-char-tab="plot"]').click();
     header.append(add);
     const badges = openingCards(layout, char, index);
     layout.prepend(header);
@@ -4049,7 +4055,7 @@ function mountOpeningWorkspace(body, char, first) {
     else if (cached?.dirty) badges(cached.plans);
     else void ApiService.workObjectives(key).then(result => {
         if (body.isConnected && header.isConnected) badges(result.plans);
-    }).catch(() => { header.querySelector('button').textContent = '攻略目标 · 同步失败'; });
+    }).catch(() => { header.querySelector('button').textContent = '剧情设计 · 目标同步失败'; });
     primary.hidden = media.hidden = index !== 0;
     alternatives.hidden = index === 0;
     alternatives.firstElementChild.hidden = true;
@@ -4318,420 +4324,6 @@ function renderCharPromptsTab(body, char) {
     bind('f-char-notes', 'creator_notes');
 }
 
-function renderCharBookTab(body, char) {
-    const book = char.data.character_book;
-    const linkedIds = char._linkedLoreIds || [];
-    const linkedBooks = linkedIds.map(id => state.lorebooks.find(l => l._id === id)).filter(Boolean);
-    const unlinkedBooks = state.lorebooks.filter(l => !linkedIds.includes(l._id));
-
-    const entries = (book && Array.isArray(book.entries)) ? book.entries : [];
-    entries.forEach((e, idx) => { if (e.uid === undefined || e.uid === null) e.uid = idx; });
-    if (entries.length > 0 && !entries.some(e => Number(e.uid) === Number(state.selectedCharBookEntryUid))) {
-        state.selectedCharBookEntryUid = Number(entries[0].uid);
-    }
-    const selectedEntry = entries.find(e => Number(e.uid) === Number(state.selectedCharBookEntryUid)) || entries[0] || null;
-
-    body.innerHTML = `
-        <div class="w-full space-y-5">
-          <!-- Linked Shared Worldbooks Bar -->
-          <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 class="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                  <i data-lucide="link-2" class="w-3.5 h-3.5 text-emerald-500"></i>
-                  <span>关联共享世界书 (${linkedBooks.length})</span>
-                </h3>
-                <p class="text-[11px] text-slate-400 mt-0.5">多角色可共用同一本独立世界书；导出角色卡时可自动合并进内嵌 character_book。</p>
-              </div>
-              <label class="inline-flex items-center gap-1.5 text-xs cursor-pointer">
-                <input id="chk-merge-linked-export" type="checkbox" ${state.mergeLinkedOnExport ? 'checked' : ''} class="rounded text-emerald-600" />
-                <span>导出时自动合并关联世界书</span>
-              </label>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2">
-              ${linkedBooks.length === 0 ? '<span class="text-xs text-slate-400">暂未关联独立世界书</span>' : linkedBooks.map(lb => `
-                <div class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
-                  <button type="button" data-open-linked-lore="${escapeHtml(lb._id)}" class="font-medium hover:underline">${escapeHtml(lb.name)} (${Object.keys(lb.entries || {}).length})</button>
-                  <button type="button" data-unlink-lore="${escapeHtml(lb._id)}" class="p-0.5 rounded hover:bg-rose-500/20 hover:text-rose-500" title="取消关联"><i data-lucide="x" class="w-3 h-3"></i></button>
-                </div>
-              `).join('')}
-
-              ${unlinkedBooks.length > 0 ? `
-                <div class="inline-flex items-center gap-1.5 ml-auto">
-                  <select id="sel-link-lore" class="rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs">
-                    ${unlinkedBooks.map(lb => `<option value="${escapeHtml(lb._id)}">${escapeHtml(lb.name)}</option>`).join('')}
-                  </select>
-                  <button id="btn-link-lore" type="button" class="px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white">+ 关联</button>
-                </div>
-              ` : ''}
-            </div>
-          </div>
-
-          <!-- Embedded Character Book Workbench -->
-          ${!book ? `
-            <div class="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-3">
-              <p class="text-xs text-slate-500 dark:text-slate-400">此角色卡尚未创建内嵌专属角色书 (character_book)</p>
-              <div class="flex items-center justify-center gap-2 flex-wrap">
-                <button id="btn-init-char-book" type="button" class="px-4 py-2 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white">创建内嵌专属角色书</button>
-                ${state.lorebooks.length > 0 ? `
-                  <select id="sel-import-lore-to-char" class="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs">
-                    ${state.lorebooks.map(l => `<option value="${escapeHtml(l._id)}">${escapeHtml(l.name)}</option>`).join('')}
-                  </select>
-                  <button id="btn-clone-lore-to-char" type="button" class="px-3.5 py-2 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white">从世界书复制导入</button>
-                ` : ''}
-              </div>
-            </div>
-          ` : `
-            <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-              <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                <div class="flex items-center gap-3 flex-1 min-w-[200px]">
-                  <i data-lucide="book-marked" class="w-4 h-4 text-indigo-500 shrink-0"></i>
-                  <input id="f-cb-name" type="text" value="${escapeHtml(book.name || '')}" class="text-sm font-semibold bg-transparent focus:outline-none border-b border-transparent focus:border-indigo-500 flex-1" />
-                </div>
-                <div class="flex items-center gap-2">
-                  <div class="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-xs">
-                    <button type="button" data-cb-subtab="entries" class="px-2.5 py-1 rounded-md font-medium ${state.charBookSubTab !== 'simulator' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'}">条目编辑 (${entries.length})</button>
-                    <button type="button" data-cb-subtab="simulator" class="px-2.5 py-1 rounded-md font-medium ${state.charBookSubTab === 'simulator' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'}">触发模拟</button>
-                  </div>
-                  <button id="btn-cb-add-entry" type="button" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white">
-                    <i data-lucide="plus" class="w-3.5 h-3.5"></i><span>新增</span>
-                  </button>
-                  <button id="btn-cb-unlink" type="button" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30" title="移除内嵌角色书">
-                    <i data-lucide="trash-2" class="w-4 h-4"></i>
-                  </button>
-                </div>
-                </div>
-                <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400">
-                  <label class="inline-flex items-center gap-1">
-                    <span>扫描深度 (scan_depth):</span>
-                    <input id="f-cb-scandepth" type="number" min="1" max="50" value="${Number(book.scan_depth ?? 4)}" class="w-12 rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-slate-800 dark:text-slate-200 focus:outline-none" />
-                  </label>
-                  <label class="inline-flex items-center gap-1">
-                    <span>Token 预算 (token_budget):</span>
-                    <input id="f-cb-budget" type="number" min="64" step="64" value="${Number(book.token_budget ?? 512)}" class="w-16 rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-slate-800 dark:text-slate-200 focus:outline-none" />
-                  </label>
-                  <label class="inline-flex items-center gap-1 cursor-pointer">
-                    <input id="f-cb-recursive" type="checkbox" ${book.recursive_scanning !== false ? 'checked' : ''} class="rounded text-indigo-600" />
-                    <span>递归扫描 (recursive_scanning)</span>
-                  </label>
-                </div>
-              </div>
-
-              ${state.charBookSubTab === 'simulator' ? `
-                <div class="p-4 space-y-4">
-                  <textarea id="cb-sim-input" rows="3" placeholder="输入测试对话，同时测试内嵌角色书与关联世界书的触发效果..." class="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none">${escapeHtml(state.simulatorInput)}</textarea>
-                  <div id="cb-sim-results" class="space-y-2.5"></div>
-                </div>
-              ` : `
-                <div class="flex flex-col md:flex-row min-h-[380px]">
-                  <!-- Left Entry List -->
-                  <div class="w-full md:w-64 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 p-2 space-y-1 max-h-72 md:max-h-none">
-                    ${entries.length === 0 ? '<div class="p-6 text-center text-xs text-slate-400">暂无条目，点击上方「新增」</div>' : entries.map(e => {
-        const isSel = selectedEntry && Number(selectedEntry.uid) === Number(e.uid);
-        const dotColor = e.disable ? 'bg-slate-400' : (e.constant ? 'bg-sky-500' : 'bg-emerald-500');
-        return `
-                        <div data-cb-sel-entry="${e.uid}" class="cursor-pointer rounded-xl p-2.5 border transition-all ${isSel ? 'bg-indigo-50/90 dark:bg-indigo-950/40 border-indigo-500/60' : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/60'}">
-                          <div class="flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-2 min-w-0">
-                              <span class="w-2 h-2 rounded-full shrink-0 ${dotColor}"></span>
-                              <span class="text-xs font-semibold truncate">${escapeHtml(e.comment || '未命名条目')}</span>
-                            </div>
-                            <span class="text-[10px] font-mono text-slate-400">#${e.order ?? 100}</span>
-                          </div>
-                          <div class="mt-1 text-[10px] text-slate-400 truncate">${e.constant ? '常驻 (Constant)' : ((e.key || e.keys || []).slice(0, 3).join(', ') || '无关键词')}</div>
-                        </div>
-                      `;
-    }).join('')}
-                  </div>
-                  <!-- Right Entry Form -->
-                  <div class="flex-1 p-4 space-y-4 overflow-y-auto">
-                    ${selectedEntry ? `
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <input id="cb-e-comment" type="text" value="${escapeHtml(selectedEntry.comment || '')}" placeholder="条目备注名" class="flex-1 min-w-[180px] rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-sm font-semibold focus:border-indigo-500 focus:outline-none" />
-                        <div class="flex items-center gap-2">
-                          <div class="inline-flex items-center gap-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 pl-2.5 pr-1 py-1">
-                            <span class="w-2 h-2 rounded-full shrink-0 ${selectedEntry.disable ? 'bg-slate-400' : (selectedEntry.constant ? 'bg-sky-500' : 'bg-emerald-500')}"></span>
-                            <select id="cb-e-mode" class="bg-transparent text-xs font-medium pr-1 focus:outline-none">
-                              <option value="keyword" ${!selectedEntry.disable && !selectedEntry.constant ? 'selected' : ''}>关键词触发 (Normal)</option>
-                              <option value="constant" ${!selectedEntry.disable && selectedEntry.constant ? 'selected' : ''}>常驻 (Constant)</option>
-                              <option value="disabled" ${selectedEntry.disable ? 'selected' : ''}>已禁用 (Disable)</option>
-                            </select>
-                          </div>
-                          <button id="cb-e-del" type="button" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
-                        </div>
-                      </div>
-                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label class="text-[11px] text-slate-400">主关键词 (key)</label>
-                          <input id="cb-e-key" type="text" value="${escapeHtml((selectedEntry.key || selectedEntry.keys || []).join(', '))}" class="w-full mt-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none" />
-                        </div>
-                        <div>
-                          <label class="text-[11px] text-slate-400">次要关键词 (keysecondary)</label>
-                          <input id="cb-e-keysec" type="text" value="${escapeHtml((selectedEntry.keysecondary || selectedEntry.secondary_keys || []).join(', '))}" class="w-full mt-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none" />
-                        </div>
-                      </div>
-                      <div>
-                        <div class="flex items-center justify-between">
-                          <label class="text-[11px] text-slate-400">注入正文 (content)</label>
-                          <span id="cb-e-tok" class="text-[11px] font-mono text-slate-400">~${estimateTokens(selectedEntry.content)} tokens</span>
-                        </div>
-                        <div data-dbl-display="cb-e-content" class="w-full mt-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words cursor-text hover:border-indigo-400/70" title="双击进入编辑"><span data-dbl-text class="${!selectedEntry.content ? 'text-slate-400' : ''}">${escapeHtml(selectedEntry.content || '（暂无内容，双击此处进入编辑）')}</span></div>
-                        <textarea id="cb-e-content" data-dbl-input="cb-e-content" rows="4" class="hidden w-full mt-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-indigo-500 ring-2 ring-indigo-500/20 px-3 py-2 text-sm leading-relaxed focus:outline-none resize-none overflow-hidden">${escapeHtml(selectedEntry.content || '')}</textarea>
-                      </div>
-                      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                        <div>
-                          <label class="text-[11px] text-slate-400">插入位置 (position)</label>
-                          <select id="cb-e-pos" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2 py-1 text-xs">
-                            <option value="0" ${(selectedEntry.position === 0 || selectedEntry.position === 'before_char') ? 'selected' : ''}>0 · 角色定义前</option>
-                            <option value="1" ${(selectedEntry.position === 1 || selectedEntry.position === 'after_char') ? 'selected' : ''}>1 · 角色定义后</option>
-                            <option value="2" ${(selectedEntry.position === 2 || selectedEntry.position === 'before_an') ? 'selected' : ''}>2 · 作者注释前</option>
-                            <option value="3" ${(selectedEntry.position === 3 || selectedEntry.position === 'after_an') ? 'selected' : ''}>3 · 作者注释后</option>
-                            <option value="4" ${(selectedEntry.position === 4 || selectedEntry.position === 'at_depth') ? 'selected' : ''}>4 · 指定深度 @D</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label class="text-[11px] text-slate-400">注入角色 (role)</label>
-                          <select id="cb-e-role" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2 py-1 text-xs">
-                            <option value="0" ${Number(selectedEntry.role ?? 0) === 0 ? 'selected' : ''}>0 · System</option>
-                            <option value="1" ${Number(selectedEntry.role ?? 0) === 1 ? 'selected' : ''}>1 · User</option>
-                            <option value="2" ${Number(selectedEntry.role ?? 0) === 2 ? 'selected' : ''}>2 · Assistant</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label class="text-[11px] text-slate-400">优先级 (order)</label>
-                          <input id="cb-e-order" type="number" value="${Number(selectedEntry.order ?? selectedEntry.insertion_order ?? 100)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
-                        </div>
-                        <div>
-                          <label class="text-[11px] text-slate-400">深度 (depth)</label>
-                          <input id="cb-e-depth" type="number" value="${Number(selectedEntry.depth ?? 4)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
-                        </div>
-                        <div>
-                          <label class="text-[11px] text-slate-400">粘性 (sticky)</label>
-                          <input id="cb-e-sticky" type="number" min="0" value="${Number(selectedEntry.sticky ?? 0)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
-                        </div>
-                        <div>
-                          <label class="text-[11px] text-slate-400">冷却 (cooldown)</label>
-                          <input id="cb-e-cooldown" type="number" min="0" value="${Number(selectedEntry.cooldown ?? 0)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
-                        </div>
-                        <div>
-                          <label class="text-[11px] text-slate-400">延迟 (delay)</label>
-                          <input id="cb-e-delay" type="number" min="0" value="${Number(selectedEntry.delay ?? 0)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
-                        </div>
-                        <div>
-                          <label class="text-[11px] text-slate-400">概率 (%)</label>
-                          <input id="cb-e-prob" type="number" min="0" max="100" value="${Number(selectedEntry.probability ?? 100)}" class="w-full mt-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1 font-mono" />
-                        </div>
-                      </div>
-                      <div class="flex flex-wrap items-center gap-4 text-xs pt-1">
-                        <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input id="cb-e-sel" type="checkbox" ${selectedEntry.selective ? 'checked' : ''} class="rounded text-indigo-600" />
-                          <span>选择性 (selective)</span>
-                        </label>
-                        <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input id="cb-e-case" type="checkbox" ${(selectedEntry.caseSensitive ?? selectedEntry.case_sensitive) ? 'checked' : ''} class="rounded text-indigo-600" />
-                          <span>区分大小写</span>
-                        </label>
-                      </div>
-                    ` : '<div class="py-12 text-center text-xs text-slate-400">请选择或新增一个条目</div>'}
-                  </div>
-                </div>
-              `}
-            </div>
-          `}
-        </div>
-      `;
-
-    // Wire Linked Worldbook events
-    document.getElementById('chk-merge-linked-export').addEventListener('change', (ev) => {
-        state.mergeLinkedOnExport = ev.target.checked;
-        saveState();
-    });
-    const linkBtn = document.getElementById('btn-link-lore');
-    if (linkBtn) {
-        linkBtn.addEventListener('click', () => {
-            const lid = document.getElementById('sel-link-lore').value;
-            char._linkedLoreIds = char._linkedLoreIds || [];
-            if (lid && !char._linkedLoreIds.includes(lid)) {
-                char._linkedLoreIds = [lid];
-                saveState();
-                renderAll();
-                showToast('已关联共享世界书', 'success');
-            }
-        });
-    }
-    body.querySelectorAll('[data-unlink-lore]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const lid = btn.getAttribute('data-unlink-lore');
-            char._linkedLoreIds = (char._linkedLoreIds || []).filter(x => x !== lid);
-            saveState();
-            renderAll();
-        });
-    });
-    body.querySelectorAll('[data-open-linked-lore]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            state.mode = 'lorebooks';
-            state.selectedLoreId = btn.getAttribute('data-open-linked-lore');
-            saveState();
-            renderAll();
-        });
-    });
-
-    if (!book) {
-        document.getElementById('btn-init-char-book').addEventListener('click', () => {
-            char.data.character_book = {
-                name: (char.data.name || '角色') + ' 专属世界书',
-                description: '',
-                scan_depth: 4,
-                token_budget: 512,
-                recursive_scanning: true,
-                extensions: {},
-                entries: [],
-            };
-            saveState();
-            renderAll();
-        });
-        const cloneBtn = document.getElementById('btn-clone-lore-to-char');
-        if (cloneBtn) {
-            cloneBtn.addEventListener('click', () => {
-                const loreId = document.getElementById('sel-import-lore-to-char').value;
-                const lore = state.lorebooks.find(l => l._id === loreId);
-                if (!lore) return;
-                char.data.character_book = {
-                    name: lore.name,
-                    description: lore.description || '',
-                    scan_depth: lore.scanDepth,
-                    token_budget: lore.tokenBudget,
-                    recursive_scanning: lore.recursiveScanning,
-                    extensions: {},
-                    entries: Object.values(lore.entries || {}).map(e => JSON.parse(JSON.stringify(e))),
-                };
-                saveState();
-                renderAll();
-                showToast(`已将「${lore.name}」嵌入角色卡`, 'success');
-            });
-        }
-        return;
-    }
-
-    document.getElementById('f-cb-name').addEventListener('input', (ev) => { book.name = ev.target.value; saveState(); });
-    document.getElementById('f-cb-scandepth').addEventListener('input', (ev) => { book.scan_depth = Number(ev.target.value || 4); saveState(); });
-    document.getElementById('f-cb-budget').addEventListener('input', (ev) => { book.token_budget = Number(ev.target.value || 512); saveState(); });
-    document.getElementById('f-cb-recursive').addEventListener('change', (ev) => { book.recursive_scanning = ev.target.checked; saveState(); });
-    body.querySelectorAll('[data-cb-subtab]').forEach(b => {
-        b.addEventListener('click', () => {
-            state.charBookSubTab = b.getAttribute('data-cb-subtab');
-            renderMainEditor();
-            activateDblClickFields(document.getElementById('main-editor'));
-            if (window.lucide) lucide.createIcons();
-        });
-    });
-    document.getElementById('btn-cb-add-entry').addEventListener('click', () => {
-        const nextUid = entries.reduce((m, x) => Math.max(m, Number(x.uid || 0)), -1) + 1;
-        book.entries.push(normalizeLoreEntry({ comment: '新条目', key: [], content: '' }, nextUid));
-        state.selectedCharBookEntryUid = nextUid;
-        state.charBookSubTab = 'entries';
-        saveState();
-        renderAll();
-    });
-    document.getElementById('btn-cb-unlink').addEventListener('click', () => {
-        openModal({
-            title: '移除内嵌角色书',
-            bodyHtml: '确定要移除此角色卡的内嵌角色书吗？',
-            confirmText: '移除',
-            confirmClass: 'bg-rose-600 hover:bg-rose-500 text-white',
-            onConfirm: () => {
-                char.data.character_book = undefined;
-                saveState();
-                renderAll();
-            },
-        });
-    });
-
-    if (state.charBookSubTab === 'simulator') {
-        const runCbSim = () => {
-            const combinedEntries = {};
-            let idx = 0;
-            entries.forEach(e => { combinedEntries[String(idx++)] = normalizeLoreEntry(e, idx); });
-            linkedBooks.forEach(lb => Object.values(lb.entries || {}).forEach(le => { combinedEntries[String(idx++)] = normalizeLoreEntry(le, idx); }));
-            const sim = simulateLorebookTriggers({ entries: combinedEntries, recursiveScanning: true, tokenBudget: 512 }, state.simulatorInput);
-            const resBox = document.getElementById('cb-sim-results');
-            if (resBox) {
-                resBox.innerHTML = sim.activated.length === 0
-                    ? '<div class="p-4 text-center text-xs text-slate-400">未命中任何内嵌或关联世界书条目</div>'
-                    : sim.activated.map(item => `
-                <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-emerald-500/30 space-y-1">
-                  <div class="flex items-center justify-between text-xs">
-                    <span class="font-semibold">${escapeHtml(item.entry.comment)}</span>
-                    <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px]">${escapeHtml(item.reason)}</span>
-                  </div>
-                  <p class="text-xs text-slate-600 dark:text-slate-300">${escapeHtml(item.entry.content)}</p>
-                </div>
-              `).join('');
-            }
-        };
-        runCbSim();
-        document.getElementById('cb-sim-input').addEventListener('input', (ev) => {
-            state.simulatorInput = ev.target.value;
-            saveState();
-            runCbSim();
-        });
-    } else {
-        body.querySelectorAll('[data-cb-sel-entry]').forEach(el => {
-            el.addEventListener('click', () => {
-                state.selectedCharBookEntryUid = Number(el.getAttribute('data-cb-sel-entry'));
-                renderMainEditor();
-                activateDblClickFields(document.getElementById('main-editor'));
-                if (window.lucide) lucide.createIcons();
-            });
-        });
-        if (selectedEntry) {
-            document.getElementById('cb-e-comment').addEventListener('input', (ev) => { selectedEntry.comment = ev.target.value; saveState(); });
-            document.getElementById('cb-e-mode').addEventListener('change', (ev) => {
-                selectedEntry.disable = ev.target.value === 'disabled';
-                selectedEntry.constant = ev.target.value === 'constant';
-                saveState();
-                renderMainEditor();
-                activateDblClickFields(document.getElementById('main-editor'));
-                if (window.lucide) lucide.createIcons();
-            });
-            document.getElementById('cb-e-key').addEventListener('input', (ev) => {
-                const arr = ev.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-                selectedEntry.key = arr;
-                selectedEntry.keys = arr;
-                saveState();
-            });
-            document.getElementById('cb-e-keysec').addEventListener('input', (ev) => {
-                const arr = ev.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-                selectedEntry.keysecondary = arr;
-                selectedEntry.secondary_keys = arr;
-                saveState();
-            });
-            document.getElementById('cb-e-content').addEventListener('input', (ev) => {
-                selectedEntry.content = ev.target.value;
-                saveState();
-                document.getElementById('cb-e-tok').textContent = `~${estimateTokens(ev.target.value)} tokens`;
-            });
-            document.getElementById('cb-e-pos').addEventListener('change', (ev) => { selectedEntry.position = Number(ev.target.value); saveState(); });
-            document.getElementById('cb-e-role').addEventListener('change', (ev) => { selectedEntry.role = Number(ev.target.value); saveState(); });
-            document.getElementById('cb-e-order').addEventListener('input', (ev) => { selectedEntry.order = Number(ev.target.value || 0); selectedEntry.insertion_order = selectedEntry.order; saveState(); });
-            document.getElementById('cb-e-sticky').addEventListener('input', (ev) => { selectedEntry.sticky = Number(ev.target.value || 0); saveState(); });
-            document.getElementById('cb-e-cooldown').addEventListener('input', (ev) => { selectedEntry.cooldown = Number(ev.target.value || 0); saveState(); });
-            document.getElementById('cb-e-delay').addEventListener('input', (ev) => { selectedEntry.delay = Number(ev.target.value || 0); saveState(); });
-            document.getElementById('cb-e-prob').addEventListener('input', (ev) => { selectedEntry.probability = Math.max(0, Math.min(100, Number(ev.target.value || 100))); saveState(); });
-            document.getElementById('cb-e-depth').addEventListener('input', (ev) => { selectedEntry.depth = Number(ev.target.value || 4); saveState(); });
-            document.getElementById('cb-e-sel').addEventListener('change', (ev) => { selectedEntry.selective = ev.target.checked; saveState(); });
-            document.getElementById('cb-e-case').addEventListener('change', (ev) => { selectedEntry.caseSensitive = ev.target.checked; saveState(); });
-            document.getElementById('cb-e-del').addEventListener('click', () => {
-                book.entries = book.entries.filter(x => Number(x.uid) !== Number(selectedEntry.uid));
-                saveState();
-                renderAll();
-            });
-        }
-    }
-}
-
 function renderCharExportTab(body, char) {
     const jsonStr = JSON.stringify(buildCleanV2Json(char), null, 2);
     body.innerHTML = `
@@ -4821,7 +4413,12 @@ function renderLorebookEditor(container, lore) {
       `;
 
     document.querySelector('#studio-save-lore').onclick = () => runStudioAction(false);
-    renderLoreScopeBar(lore);
+    if (activeWorkBook) {
+        // Keep operations spanning the entire library in the global worldbook view.
+        for (const id of ['lore-scope-bar','btn-lore-duplicate','btn-lore-delete']) {
+            document.getElementById(id).hidden = true;
+        }
+    } else renderLoreScopeBar(lore);
     wireLoreHeaderEvents(lore);
 
     const body = document.getElementById('lore-tab-body');
@@ -5385,6 +4982,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     if (window.innerWidth < 1280) state.rightSidebarOpen = false;
+    window.addEventListener('resize', () => sizePreview(document.getElementById('right-chat-sidebar')));
     if (!ApiService.isOfficial) mountStudioSystemSettings(ApiService);
     if (!ApiService.isOfficial && location.pathname === '/') {
         void ApiService.readSession().then(session => {
@@ -5396,6 +4994,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }).catch(error => showToast(error.message, 'error'));
     }
     document.getElementById('nav-chars').addEventListener('click', () => {
+        leaveWorkEditor();
         state.mode = 'characters';
         state.searchQuery = '';
         saveState();
@@ -5403,6 +5002,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     document.getElementById('nav-lore').addEventListener('click', () => {
+        leaveWorkEditor();
         state.mode = 'lorebooks';
         state.loreScopeToChar = false;
         state.searchQuery = '';
@@ -5419,7 +5019,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('btn-mobile-sidebar').addEventListener('click', () => toggleMobileSidebar(true));
     document.getElementById('btn-toggle-right-sidebar').addEventListener('click', () => {
         state.rightSidebarOpen = !state.rightSidebarOpen;
-        saveState();
         renderRightSidebar();
     });
     document.getElementById('sidebar-backdrop').addEventListener('click', () => toggleMobileSidebar(false));
@@ -5434,17 +5033,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         renderSidebar();
         if (window.lucide) lucide.createIcons();
     });
-    document.getElementById('btn-close-lore-drawer').addEventListener('click', closeLoreDrawer);
-    document.getElementById('lore-drawer-backdrop').addEventListener('click', closeLoreDrawer);
-    document.querySelectorAll('[data-sidebar-view]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            state.sidebarView = btn.getAttribute('data-sidebar-view');
-            saveState();
-            renderSidebar();
-            if (window.lucide) lucide.createIcons();
-        });
-    });
-
     document.getElementById('sidebar-search').addEventListener('input', (e) => {
         state.searchQuery = e.target.value;
         renderSidebar();
@@ -5473,8 +5061,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     document.getElementById('sidebar-list').addEventListener('click', (e) => {
+        const page = e.target.closest('[data-work-page]');
+        const book = e.target.closest('[data-work-book]');
+        if (page || book) {
+            activeWork = page?.dataset.workPage || null;
+            activeWorkBook = book?.dataset.workBook || null;
+            if (book) {
+                const members = state.characters.filter(c => workKey(c) === activeWorkBook);
+                if (!members.includes(getSelectedCharacter())) state.selectedCharId = members[0]?._id;
+                state.selectedLoreId = activeWorkBook;
+                state.loreTab = 'entries';
+                state.selectedLoreEntryUid = 0;
+                state.loreScopeToChar = false;
+            }
+            toggleMobileSidebar(false);
+            renderAll();
+            return;
+        }
         const charEl = e.target.closest('[data-select-char]');
         if (charEl) {
+            leaveWorkEditor();
             state.selectedCharId = charEl.getAttribute('data-select-char');
             const newChar = getSelectedCharacter();
             const charLores = getCharacterLorebooks(newChar);
@@ -5497,6 +5103,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     document.getElementById('btn-create-new').addEventListener('click', () => {
         if (state.mode === 'characters') {
+            leaveWorkEditor();
             const newChar = normalizeImportedCharacter({
                 spec: 'chara_card_v2',
                 spec_version: '2.0',
@@ -5547,6 +5154,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const book = findSharedWorldBook(char.data.extensions?.world, state.lorebooks);
         if (book) char._linkedLoreIds = [book._id];
         state.mode = 'characters';
+        leaveWorkEditor();
         char._originalFile = file;
         state.characters.unshift(char);
         state.selectedCharId = char._id;
@@ -5612,3 +5220,227 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     renderAll();
 });
+
+// Work pages are edited outside the ST card and lorebook autosave paths.
+function workTree(name, characters, card) {
+    const key = workKey(characters[0]);
+    const book = state.lorebooks.find(b => b._id === key);
+    const attr = escapeHtml(key);
+    return `<details class="work-tree" data-work-key="${attr}" ${state.searchQuery || activeWork === key || activeWorkBook === key || (!activeWorkBook && !activeWork && characters.includes(getSelectedCharacter())) ? 'open' : ''}>
+      <summary><i data-lucide="folder"></i>${escapeHtml(name.replace(/\s*·\s*系列世界书$/u,""))}<i data-lucide="chevron-down"></i></summary>
+      <div><button type="button" data-work-page="${attr}" aria-pressed="${activeWork===key}"><i data-lucide="panels-top-left"></i>作品信息</button>
+      ${book ? `<button type="button" data-work-book="${attr}" aria-pressed="${activeWorkBook===key}"><i data-lucide="book-open"></i>世界书</button>` : ''}
+      <small>角色入口　${characters.length}</small>${characters.map(card).join('')}</div></details>`;
+}
+
+async function renderWorkPage(main) {
+    const work = activeWork;
+    const group = state.characters.filter(c => workKey(c) === work);
+    if (!group.length) { activeWork = null; return renderAll(); }
+    const page = document.createElement('section');
+    page.className = 'work-page';
+    const frame = mountWorkPreview();
+    main.replaceChildren(page);
+    page.textContent = '正在读取作品信息…';
+    let model = pageEdits.get(work);
+    try {
+        if (!model || (!model.dirty && !model.pending)) {
+            const [saved, catalog] = await Promise.all([ApiService.workInfo(work), ApiService.publicDirectory()]);
+            if (!page.isConnected) return;
+            const source = getCharacterWorldGroup(group[0]);
+            const entries = catalog.characters.filter(c => group.some(g => g._id === c.id));
+            const draft = saved.draft || {
+                title:source.key === 'no-worldbook' ? group[0].data.name : source.name.replace(/\s*·\s*系列世界书$/u,''),
+                work_summary:'', description:'', tags:[], poster:'', trailer:'', members:entries.map(c=>({id:c.id,release_id:c.release_id,public_bio:'',banner:'',previews:{}}))
+            };
+            model = {...saved, draft, entries, dirty:false, pending:0};
+            pageEdits.set(work,model);
+        }
+    } catch (error) { page.textContent = error.message; return; }
+    const {draft,entries} = model;
+    const esc = escapeHtml;
+    const get = s => page.querySelector(s);
+    const members = entries.map(c=>draft.members.find(m=>m.id===c.id) ||
+        {id:c.id, release_id:c.release_id, public_bio:'', banner:'', previews:{}});
+    const slot = (kind, name, index = -1) => `<div class="work-asset" data-kind="${kind}" data-index="${index}">
+        <label><span></span>${name}<input type="file" accept="${kind==='work_trailer'?'video/webm':'image/jpeg,image/png'}"></label>
+        <button type="button">移除</button></div>`;
+    page.innerHTML = `<header><div><h2>作品信息</h2><small></small></div>
+        <button data-save>保存草稿</button><button data-live>发布作品信息</button></header>
+        <div class="work-layout"><section><fieldset>
+        <h3>作品展示</h3><div class="work-art">${slot('work_poster','作品海报 · 3:4')}${slot('work_trailer','预告片 · WebM')}</div>
+        <label>作品名<input data-field="title" maxlength="100"></label>
+        <label>一句话简介<input data-field="work_summary" maxlength="240" placeholder="用一句话告诉玩家故事从哪里开始"></label>
+        <label>作品介绍<textarea data-field="description" rows="5" maxlength="6000" placeholder="支持分段。仅填写可公开的剧情背景。"></textarea></label>
+        <label>标签<input data-field="tags" placeholder="以逗号分隔，最多 16 个"></label>
+        <h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的「剧情设计」中编辑。</p>
+        <label>首位展示角色<select data-lead></select></label><div data-members></div></fieldset></section>
+</div>`;
+    const fieldset=get('fieldset');
+    const status=get('header small');
+    // Keep edits in memory across Studio navigation, including a pending remove.
+    if (!model.revision && !model.dirty) model.dirty=true;
+    function refresh(message) {
+        if (!page.isConnected && work===activeWork && !model.pending) { renderAll(); return; }
+        const stale = draft.members.some(m=>!entries.some(c=>c.id===m.id && c.release_id===m.release_id));
+        status.textContent = message || (model.pending ? '正在处理…' : stale ? '角色版本有变化，请核对后再发布' :
+            (model.dirty ? '未保存 · ' : '')+'草稿 v'+model.revision+' · '+(model.published_revision?'已发布 v'+model.published_revision:'未发布'));
+        get('[data-save]').disabled = !!model.pending || !model.dirty;
+        get('[data-live]').disabled = !!model.pending || stale || !ApiService.canPublish || model.dirty || !model.revision || model.revision===model.published_revision;
+        fieldset.disabled = !!model.pending;
+    }
+    function media(kind,id) {
+        if (!id) return '';
+        const url = esc(ApiService.characterMediaPath(kind,id));
+        return kind==='work_trailer' ? `<video controls playsinline src="${url}"></video>` : `<img alt="" src="${url}">`;
+    }
+    // Run the real H5 components in their own viewport, with Studio assets and read-only navigation.
+    const doc=frame.contentDocument;
+    doc.documentElement.lang='zh-CN';
+    doc.body.style.margin='0';
+    doc.body.id='root';
+    const styles=doc.createElement('link');
+    styles.rel='stylesheet';
+    styles.href='/css/aita-tavernforge-h5.css';
+    const client=doc.createElement('script');
+    client.src='/scripts/aita-tavernforge-h5.js';
+    client.onload=()=>{ if(page.isConnected) preview(); };
+    client.onerror=()=>{ doc.body.textContent='H5 预览加载失败，请检查工作台资源。'; };
+    doc.head.append(styles,client);
+    const targets=new Map();
+    function preview() {
+        const lead=get('[data-lead]');
+        lead.replaceChildren(...draft.members.map(m=>new Option(entries.find(c=>c.id===m.id)?.name||'已下架',m.id)));
+        lead.disabled=!draft.members.length;
+        lead.onchange=()=>{
+            const index=draft.members.findIndex(m=>m.id===lead.value);
+            if(index>0) draft.members.unshift(...draft.members.splice(index,1));
+            dirty();
+        };
+        if (!frame.contentWindow?.renderStudioWork) return;
+        const rows=draft.members.flatMap((member,i)=>{
+            const entry=entries.find(c=>c.id===member.id);
+            if (!entry) return [];
+            return [{
+                ...entry,work_id:work,work_title:draft.title,work_summary:draft.work_summary,work_lead:i===0,
+                public_bio:member.public_bio,
+                openings:entry.openings.map(o=>({...o,preview:member.release_id===entry.release_id ? member.previews[o.id] : undefined})),
+            }];
+        });
+        frame.contentWindow.renderStudioWork({
+            rows, cover:draft.poster ? ApiService.characterMediaPath('work_poster',draft.poster) : undefined,
+            back:()=>get('[data-field="title"]').focus(),
+            pick:(id,opening)=>{
+                const item=targets.get(id);
+                if (!item) return;
+                item.open=true;
+                const input=[...item.querySelectorAll('[data-opening-id]')].find(el=>el.dataset.openingId===opening);
+                const target=input||item.querySelector('[data-openings] button');
+                target?.scrollIntoView({block:'center'});
+                target?.focus({preventScroll:true});
+            },
+        });
+    }
+    function dirty(){ model.dirty=true; refresh(); preview(); }
+    for (const input of page.querySelectorAll('[data-field]')) {
+        const key=input.dataset.field;
+        input.value=key==='tags'?draft.tags.join('，'):draft[key];
+        input.oninput=()=>{
+            draft[key]=key==='tags'?input.value.split(/[,，]/u).map(s=>s.trim()).filter(Boolean):input.value;
+            dirty();
+        };
+    }
+    entries.forEach((c,i)=>{
+        const m=members[i];
+        const item=document.createElement('details');
+        targets.set(c.id,item);
+        item.open = entries.length === 1;
+        item.innerHTML=`<summary>${esc(c.name)} · ${c.openings.length} 个开场</summary>
+            <label><input type="checkbox">在作品页展示</label>
+            <p>${esc(c.subtitle||'暂无一句简介')}</p>
+            <div class="work-art">${slot('character_banner','角色横图 · 16:9',i)}</div>
+            <label>公开长介绍<textarea rows="4" maxlength="4000"></textarea></label>
+            <div data-openings></div>`;
+        const check=item.querySelector('input');
+        check.checked=draft.members.includes(m);
+        check.onchange=()=>{
+            draft.members=draft.members.filter(other=>other.id!==m.id);
+            if(check.checked) draft.members.push(m);
+            dirty();
+        };
+        const bio=item.querySelector('textarea');
+        bio.value=m.public_bio;
+        function include(){ if(!check.checked) {check.checked=true; check.onchange();} dirty(); }
+        bio.oninput=()=>{m.public_bio=bio.value;include();};
+        const openings=item.querySelector('[data-openings]');
+        function draw(){
+            if (m.release_id!==c.release_id) {
+                openings.innerHTML='<button type="button">核对新版本并重填开场预览</button>';
+                openings.firstChild.onclick=()=>{
+                    if(!confirm('清空此角色旧版预览并绑定新版本？保存发布后生效。')) return;
+                    m.previews={};m.release_id=c.release_id;draw();dirty();
+                };
+                return;
+            }
+            openings.innerHTML='';
+            for (const o of c.openings) {
+                const label=document.createElement('label');
+                label.textContent='开场 '+String(Number(o.id)+1).padStart(2,'0')+' · '+o.title+' · '+o.detail;
+                const input=document.createElement('textarea');
+                input.dataset.openingId=o.id;
+                input.maxLength=300;input.placeholder='公开开场预览，留空则省略';
+                input.value=m.previews[o.id]||'';
+                input.oninput=()=>{m.previews[o.id]=input.value;include();};
+                label.append(input);openings.append(label);
+            }
+        }
+        draw();get('[data-members]').append(item);
+    });
+    if (!entries.length) get('[data-members]').textContent='暂无已发布角色';
+    if(draft.members.some(m=>!entries.some(c=>c.id===m.id))){
+        const btn=document.createElement('button');
+        btn.textContent='移除已下架或移出作品的角色';
+        btn.onclick=()=>{draft.members=draft.members.filter(m=>entries.some(c=>c.id===m.id));btn.remove();dirty();};
+        get('[data-members]').append(btn);
+    }
+    for (const box of page.querySelectorAll('[data-kind]')) {
+        const {kind,index}=box.dataset;
+        const obj=members[index]||draft;
+        const key=kind==='work_poster'?'poster':kind==='work_trailer'?'trailer':'banner';
+        const draw=()=>{
+            box.querySelector('span').innerHTML=media(kind,obj[key])||'+';
+            box.querySelector('button').hidden=!obj[key];
+        };
+        draw();
+        box.querySelector('button').onclick=()=>{obj[key]='';draw();dirty();};
+        box.querySelector('input').onchange=async e=>{
+            const file=e.target.files[0]; if (!file) return;
+            model.pending++;refresh();
+            let error;
+            try {
+                obj[key]=(await ApiService.uploadCharacterMedia(kind,file)).id;
+                if(index!=='-1' && !draft.members.includes(obj)) itemCheck();
+                draw();dirty();
+            } catch(err){error=err.message;}
+            finally {model.pending--;refresh(error);e.target.value='';}
+            function itemCheck(){
+                const check=box.closest('details').querySelector('input');
+                check.checked=true;check.onchange();
+            }
+        };
+    }
+    async function sync(publish){
+        if(model.pending) return;
+        if(publish&&!confirm('公开发布「'+draft.title+'」的作品信息和 '+draft.members.length+' 位同行角色？角色卡和世界书保持原样。')) return;
+        model.pending++;refresh(publish?'发布中…':'保存中…');
+        let error;
+        try {
+            const result=await ApiService.workInfo(work,{revision:model.revision,...(!publish&&{draft})},publish);
+            Object.assign(model,result);model.dirty=false;
+        } catch(err){error=err.message;}
+        finally {model.pending--;refresh(error);}
+    }
+    get('[data-save]').onclick=()=>sync(false);
+    get('[data-live]').onclick=()=>sync(true);
+    refresh();preview();
+}

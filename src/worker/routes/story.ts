@@ -1,3 +1,4 @@
+import { workMedia } from './work-info';
 import { objectiveEnv } from './objective-catalog';
 import { memoryInstruction, memoryEvidence, memoryInstalled, memoryLive, recentMemory, processMemory, observerSnapshot, type Observation } from './story-memory';
 import { campVectorsEnabled, processCampJobs } from './story-camp-vectors';
@@ -1018,6 +1019,7 @@ async function storyRequest(context: RouteContext) {
 
 export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/story') {
     if (prefix === '/v1/story') {
+        router.on('GET',prefix+'/work-media/:id/:kind/:digest',workMedia);
         registerStoryVoiceArchive(router, prefix);
         registerStoryAchievements(router, prefix);
         router.on('GET', prefix + '/node-video/:session/:node', readUnlockedNodeVideo);
