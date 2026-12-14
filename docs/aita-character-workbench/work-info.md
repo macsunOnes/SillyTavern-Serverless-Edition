@@ -25,9 +25,9 @@ Studio 在「按作品」下显示作品信息、可用的共享世界书与角�
 
 ## Studio 的 H5 预览
 
-右侧使用 [aita H5 2bbe3bf](https://github.com/macsunOnes/aita/tree/2bbe3bfc3468c2e85af1b7d344fa03b40ca54050/web/client) 的 WorkDetail、OpeningCard、worksOf、媒体解析和页面样式。独立同源 iframe 隔离样式并提供移动端视口。使用系统字体回退，不请求远端字体。作品海报可由编辑器直接传给 H5。长篇作品介绍、标签、横图和预告片等字段以 H5 实际支持为准，Studio 不另写一套展示逻辑。
+作品信息与剧情试玩共用 [aita H5](https://github.com/macsunOnes/aita/tree/fa0bb82a70b6145f6d3d6e34cebfe9849b08d566/web/client) 的 App、WorkDetail、OpeningDeck 和 Reader，统一打包到 aita-tavernforge-reader.js。Studio 在 iframe 中提供预览数据、初始页面、历史栈和请求适配。直接进入试玩时，上一页为当前作品详情。返回由 H5 exitReader 和 leave 处理，时间线的故事菜单单独操作。
 
-组件仅接收当前勾选的公开角色、编辑中的文案和媒体路径。点击开场定位到对应角色和开场 ID 的编辑框，不调用 start，不持久化玩家称呼。显示序号从 01 起，存储仍从 0 起。
+作品信息页选择开场会定位到文案。试玩中选择开场按角色与开场 ID 恢复分支。两个入口都不创建玩家存档。目录不可用时仍可以当前草稿预览。账号写入与退出登录不接入预览。
 
 升级时在 aita 的 web/client 中按锁文件安装依赖，更新 cloudflare/scripts/sync-studio-h5.mjs 的 revision，然后在 Worker 仓库根目录执行：
 
@@ -36,4 +36,4 @@ node cloudflare/scripts/sync-studio-h5.mjs /path/to/aita/web/client
 npm run build
 ```
 
-脚本只从指定 Git 提交读取组件和样式，不使用 H5 工作区未提交的修改。页面内尚未独立导出的片段按源码边界提取，边界变化时构建中止。提交生成的 JS、CSS 和授权文件。用内置浏览器检查角色展开、开场选择、返回及草稿联动。
+脚本只从指定 Git 提交读取组件和样式，不使用 H5 工作区未提交的修改。页面内尚未独立导出的片段按源码边界提取，边界变化时构建中止。提交内含页面样式的 JS 和授权文件。用内置浏览器检查角色展开、开场选择、返回及草稿联动。

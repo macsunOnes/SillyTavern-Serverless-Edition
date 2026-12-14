@@ -10,7 +10,7 @@ async function mount(published = false) {
     const tree = { activeBranchId: 'here' };
     const branch = {id: 'here', ...(published && {publishedSession: 'saved',
         openingImage: {location:'井边', path:'/story/opening-image/x/y/0'}})};
-    const char = {data:{name:'师姐', first_mes:'井边', alternate_greetings:['营地'],
+    const char = {_id:'qing',data:{name:'师姐', first_mes:'井边', alternate_greetings:['营地'],
         extensions:{aita_media:{openings:[{image_asset:'first'},{image_asset:'second',idle_asset:'loop'}]}}}};
     let props;
     const win = { mountReader(value) { props = value; } };
@@ -19,8 +19,8 @@ async function mount(published = false) {
     }};
     const load = vm.runInNewContext(source + '\nmountStudioReader', {
         TextEncoder, Response, ReadableStream, Blob, state:{userName:'你'}, activeReplies:new Set(),
-        getSelectedCharacter:()=>char,
-        ApiService:{characterMediaPath:(kind,id)=>'/api/aita-content/media/'+kind+'/'+id},
+        getSelectedCharacter:()=>char, workKey:()=> 'work', getCharacterWorldGroup:()=>({name:'问道'}),
+        ApiService:{publicDirectory:async()=>({characters:[]}),characterMediaPath:(kind,id)=>'/api/aita-content/media/'+kind+'/'+id},
         sendChatMessage:async (_, text, reader)=>{
             reader.onEvent({type:'preview', blocks:[{text}]});
             reader.onEvent({type:'final',raw_reply:'hidden',turn:{blocks:[{speaker:'师姐',text}]}});
@@ -33,6 +33,9 @@ async function mount(published = false) {
 
 test('H5 draft uses selected opening media and forwards only display events', async () => {
     const {props, tree, bridge} = await mount();
+    assert.equal(props.exit, undefined);
+    assert.equal(props.rows[0].work_title, '问道');
+    assert.equal(props.actorId, 'qing');
     assert.equal(props.story.story_media.opening_image.path, '/api/aita-content/media/opening_image/second');
     assert.equal(props.story.story_media.scene_videos['营地'], '/api/aita-content/media/scene_idle/loop');
     const send = () => bridge.post('say', {session:'here',text:'你好'}, new AbortController());

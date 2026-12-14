@@ -1185,10 +1185,43 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
     };
     const fresh = history.length === 1 && Boolean(branch.pendingOpeningVideo);
     branch.pendingOpeningVideo = false;
-    win.mountReader({story, name: state.userName || '你', fresh,
-        exit: () => { if (current()) frame.closest('aside').querySelector('#phone-story-menu').open = true; },
-        begin: o => { if (current() && !published) switchOpening(char, Number(o.id)); },
-    });
+    const key = workKey(char);
+    const group = getCharacterWorldGroup(char);
+    const title = group.key === 'no-worldbook' ? char.data.name : group.name.replace(/\s*·\s*系列世界书$/u, '');
+    const fallback = { id: char._id, work_id:key, work_title:title, ...story.character };
+    function pick(id, openingId) {
+        if (!current()) return;
+        const target = state.characters.find(c => c._id === id && workKey(c) === key);
+        if (!target) return;
+        const next = Number(openingId);
+        const texts = [target.data.first_mes, ...(target.data.alternate_greetings || [])];
+        if (!Number.isInteger(next) || next < 0 || next >= texts.length) return;
+        if (target !== char) {
+            state.selectedCharId = id;
+            state.selectedLoreId = getCharacterLorebooks(target)[0]?._id ?? state.selectedLoreId;
+        }
+        const targetTree = ensureCharChatTree(target);
+        if (next !== targetTree.greetingIdx) activateOpening(targetTree, next, texts[next]);
+        if (target !== char || next !== index) renderAll();
+        else renderRightSidebar();
+    }
+    // A direct Studio entry has the current work as its parent in the H5 stack.
+    const seed = {story, name:state.userName || '你', fresh, actorId:char._id, pick};
+    win.mountReader({...seed, rows:[fallback]});
+    const directory = await ApiService.publicDirectory().catch(() => null);
+    if (directory) {
+        const { characters } = directory;
+        if (!current()) return;
+        const entry = characters.find(c => c.id === char._id);
+        if (!entry?.work_id) return;
+        const members = new Set(state.characters.filter(c => workKey(c) === key).map(c => c._id));
+        const rows = characters.filter(c => c.work_id === entry.work_id && members.has(c.id)).map(c => ({...c}));
+        if (!published) {
+            const actor = rows.find(c => c.id === char._id);
+            actor.openings = openings.map(o => ({...entry.openings.find(item => item.id === o.id), ...o}));
+        }
+        win.mountReader({...seed, rows});
+    }
 }
 
 // 440 × 954 preserves the iPhone 1179 × 2556 ratio to the nearest CSS pixel.
@@ -5067,14 +5100,11 @@ async function renderWorkPage(main) {
     doc.documentElement.lang='zh-CN';
     doc.body.style.margin='0';
     doc.body.id='root';
-    const styles=doc.createElement('link');
-    styles.rel='stylesheet';
-    styles.href='/css/aita-tavernforge-h5.css';
     const client=doc.createElement('script');
-    client.src='/scripts/aita-tavernforge-h5.js';
+    client.src='/scripts/aita-tavernforge-reader.js';
     client.onload=()=>{ if(page.isConnected) preview(); };
     client.onerror=()=>{ doc.body.textContent='H5 预览加载失败，请检查工作台资源。'; };
-    doc.head.append(styles,client);
+    doc.head.append(client);
     const targets=new Map();
     function preview() {
         const lead=get('[data-lead]');
@@ -5097,7 +5127,6 @@ async function renderWorkPage(main) {
         });
         frame.contentWindow.renderStudioWork({
             rows, cover:draft.poster ? ApiService.characterMediaPath('work_poster',draft.poster) : undefined,
-            back:()=>get('[data-field="title"]').focus(),
             pick:(id,opening)=>{
                 const item=targets.get(id);
                 if (!item) return;
