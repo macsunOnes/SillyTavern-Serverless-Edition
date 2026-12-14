@@ -98,3 +98,24 @@
   #studio-status{max-width:16vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }
 #studio-system-link:not([hidden]){display:inline-flex}
+
+/* Plot design shares one opening selection across both publication scopes. */
+.plot-design [data-events]{margin-top:18px}
+.plot-design :is([data-goals],[data-events])>section{border-radius:14px;padding:18px}
+.plot-head,.plot-list>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.plot-head h3{font-size:15px;font-weight:650}
+.plot-head span,.plot-list span{font-size:12px;color:#77869f}
+.plot-head button,.plot-list [data-edit-story-node]{font-weight:600;color:#7450f3}
+.plot-head button{margin-left:auto;font-size:13px}
+.plot-list{counter-reset:step;font-size:13px;overflow-wrap:anywhere}
+.plot-list>div{padding:11px 0;border-bottom:1px solid #94a3b82b}
+.plot-list>div:before{counter-increment:step;content:counter(step,decimal-leading-zero);font-variant-numeric:tabular-nums;color:#8060ec}
+.plot-list span{flex:1;min-width:120px}
+.plot-design [data-events] .plot-list>div:before{content:"";width:8px;height:8px;border-radius:50%;background:#9982ed}
+.plot-fields,.plot-design form{padding:14px;border-radius:10px;background:#8772d90c;border:1px solid #8772d92e}
+.plot-fields>*+*{margin-top:14px}
+.plot-fields input,.plot-design form :is(input,select){max-width:100%}
+.plot-design label{min-width:0;max-width:100%}
+.plot-design [data-node-media]{width:100%}
+.plot-design summary{cursor:pointer;font-size:13px;font-weight:600;padding:14px 0}
+.plot-design [data-export]{font-size:12px}

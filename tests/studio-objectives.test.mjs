@@ -168,3 +168,67 @@ test('one global preview keeps H5 mounted on collapse and shares its width with 
     assert.equal(toggle.getAttribute('aria-pressed'),'true');
     window.close();
 });
+
+test('plot design filters by opening, links an inline award and keeps objective edits independent', async () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js',import.meta.url),'utf8');
+    const window = new Window();
+    const {document} = window;
+    const body = document.createElement('div');
+    document.body.append(body);
+    const media = {assets:[{kind:'reward_voice',id:'a'.repeat(64),name:'约定'}],openings:{},nodes:[
+        {id:'a',name:'井边',opening_id:'0',trigger:{type:'enter_scene',scene:'井边'}},
+        {id:'b',name:'共用',trigger:{type:'affinity_crosses',threshold:40}},
+        {id:'c',name:'守夜',opening_id:'1',trigger:{type:'enter_scene',scene:'秘境'}},
+    ]};
+    const char = {_id:'qing',_aita:{active_release:'r1'},data:{name:'苏清漪',first_mes:'井边',alternate_greetings:['秘境'],extensions:{aita_media:media}}};
+    let writes=0;
+    const render = vm.runInNewContext(source.slice(source.indexOf('const characterMediaKinds'),source.indexOf('function renderOpeningMedia('))+
+        '\nrenderPlotDesign',{window,document,crypto,state:{characters:[char]},escapeHtml:String,openingSceneName:String,
+        getCharacterWorldGroup:()=>({key:'work'}),ApiService:{workObjectives:async()=>({plans:[],revision:0})},
+        flushCharacterSave:async()=>{writes++;},saveState(){},
+        Option:function(name,value){const o=document.createElement('option');o.textContent=name;o.value=value;return o;}});
+    const tick = () => new Promise(resolve=>setTimeout(resolve,0));
+    const get = selector => body.querySelector(selector);
+    render(body,char,1);
+    await tick();
+    assert.equal(get('[data-edit-story-node="0"]'),null);
+    assert.equal(get('[data-edit-story-node="1"]').textContent,'共用');
+    assert.equal(get('[data-edit-story-node="2"]').textContent,'守夜');
+    get('[data-new-step]').click();
+    get('[data-title]').value='初获信任';
+    get('[data-condition]').value='affinity_crosses';
+    get('[data-condition]').onchange();
+    get('[data-threshold]').value='101';
+    await get('[data-add]').onclick();
+    assert.match(get('[data-note]').textContent,/1 到 100/);
+    get('[data-threshold]').value='40';
+    await get('[data-add]').onclick();
+    assert.match(get('[data-list]').textContent,/好感达到 40/);
+    get('[data-new-step]').click();
+    get('[data-title]').value='未提交的目标';
+    get('[data-new-story-node]').click();
+    assert.equal(get('[name=opening]').value,'1');
+    get('[name=node_name]').value='重逢';
+    get('[name=scene]').value='营地';
+    get('[data-node-award]').click();
+    assert.equal(writes,0);
+    get('[name=achievement_name]').value='再见';
+    get('[data-achievement-rewards] input').click();
+    get('details form').dispatchEvent(new window.Event('submit',{cancelable:true}));
+    await tick();
+    assert.equal(writes,1);
+    assert.equal(media.achievements[0].rewards[0].kind,'reward_voice');
+    assert.equal(get('[name=achievement]').value,media.achievements[0].id);
+    assert.equal(get('[name=node_name]').value,'重逢');
+    get('[data-events] form').dispatchEvent(new window.Event('submit',{cancelable:true}));
+    await tick();
+    assert.equal(writes,2);
+    assert.equal(media.nodes[3].opening_id,'1');
+    assert.equal(media.nodes[3].achievement_id,media.achievements[0].id);
+    assert.equal(get('[data-title]').value,'未提交的目标');
+    render(body,char,0);
+    await tick();
+    assert.equal(get('[data-edit-story-node="3"]'),null);
+    assert.equal(get('[data-edit-story-node="0"]').textContent,'井边');
+    window.close();
+});
