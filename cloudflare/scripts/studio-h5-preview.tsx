@@ -1,29 +1,27 @@
-import { useState } from 'react';
-import { createRoot } from 'react-dom/client';
-import { ArrowLeft, ChevronRight, PencilLine } from 'lucide-react';
-import WorkDetail, { FramedArt } from './WorkDetail';
-import { media, openingImage, worksOf, type Hero, type Opening } from './story';
+// App and its imports are taken from the same H5 commit as Reader.
+const root = createRoot(document.getElementById('root')!)
+window.addEventListener('pagehide', () => root.unmount(), {once:true})
 
-/* H5_CARD */
-
-function Preview({ rows, cover, pick, back }) {
-    const [work] = worksOf(rows);
-    const [selected, select] = useState('');
-    const [page, setPage] = useState('作品详情');
-    const [name, setName] = useState('');
-    const actor = work?.cast.find(h => h.id === selected) || work?.cast[0];
-    if (!actor) return <main>选择已发布角色后可预览作品。</main>;
-    const poster = () => cover || media(work.cast[0].portrait_path);
-    const setActor = h => select(h.id);
-    const go = value => { setPage(value); window.scrollTo(0,0); };
-    const leave = () => page === '作品详情' ? back() : go('作品详情');
-    const begin = o => pick(actor.id,o.id);
-    const isRoot = false, busy = false, setError = () => {};
-    return <main className={page === '作品详情' ? 'work-page' : undefined}>
-        {/* H5_HEADER */}
-        {/* H5_PAGES */}
-    </main>;
+function mount({story, rows, name = '你', fresh, pick, cover, actorId}) {
+    const bridge = window.readerBridge ??= {assets: new Set()}
+    if (cover) bridge.assets.add(cover)
+    const works = worksOf(rows)
+    const work = works[0]
+    if (!work) {
+        root.render(<main>选择已发布角色后可预览作品。</main>)
+        return
+    }
+    if (cover) work.poster = cover
+    const actor = work.cast.find(h => h.id === actorId) || work.cast[0]
+    const history = story ? ['首页', '作品详情'] : ['首页']
+    const account = async path => path === '/v1/account'
+        ? Response.json({display_name:name}) : new Response(null, {status:403})
+    window.studioPost = async (path, body, options) => {
+        if (path === 'characters') return Response.json({characters:rows})
+        if (path === 'list') return Response.json({sessions:[]})
+        return bridge.post(path, body, options)
+    }
+    root.render(<App seed={{story,works,work,actor,history,name,account,fresh,pick}} />)
 }
-
-const root = createRoot(document.getElementById('root')!);
-window.renderStudioWork = props => root.render(<Preview {...props} />);
+window.mountReader = mount
+window.renderStudioWork = mount

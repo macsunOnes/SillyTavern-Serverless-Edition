@@ -6,7 +6,7 @@ import { openCamp, campReply, campHistory, campGuestId, type Camp } from './stor
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
-import { actionSet, blocksFor, historyBlocks, clientTurn, expandStoryNames, normalizeStoryReplyTags, openingTurn, parseTurn,
+import { actionSet, blocksFor, historyBlocks, clientTurn, expandStoryNames, expandStoryTurn, previewStoryBlocks, normalizeStoryReplyTags, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryBlock, type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
@@ -632,7 +632,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
-                        const blocks = blocksFor(withoutStoryPlayerDialogue(text, card.name, playerInput), card.name, voice);
+                        const blocks = previewStoryBlocks(text, card, playerInput, voice, playerName);
                         const partialDialogue = storyDialogueSignature(blocks);
                         if (partialDialogue && lastDialogue.startsWith(partialDialogue)) return;
                         const encoded = JSON.stringify(blocks);
@@ -647,7 +647,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     let parsed: StoryTurn;
                     stage = 'format';
                     try {
-                        parsed = parseTurn(continuation, card.name, voice, format, story.scene, previousStatus);
+                        parsed = expandStoryTurn(parseTurn(continuation, card.name, voice, format, story.scene, previousStatus),
+                            card.nickname?.trim() || card.name, playerName);
                         if (lastDialogue && storyDialogueSignature(parsed.blocks) === lastDialogue) {
                             throw new HttpError(422, '角色重复了上一轮台词，请重试这一步。');
                         }
@@ -658,7 +659,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     if (signal.aborted) return;
                     const withoutVoiceCues = (text: string) => voice
                         ? text.replace(/([「“])\s*\[[^\[\]\r\n]{1,48}\]\s*/gu, '$1') : text;
-                    const content = withoutStoryOptions(withoutVoiceCues(continuation));
+                    const content = expandStoryNames(withoutStoryOptions(withoutVoiceCues(continuation)), card.nickname?.trim() || card.name, playerName);
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn({ ...parsed, blocks: storyDisplayBlocks(parsed.blocks, card) }, actionSetId);
                     const nodeRules = card.extensions?.aita_media?.nodes;

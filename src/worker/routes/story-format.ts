@@ -53,7 +53,7 @@ export function storyPlayerName(value: unknown): string | undefined {
 }
 
 export function expandStoryNames(text: string, character: string, player = '你'): string {
-    return text.replace(/\{\{(char|user)\}\}/giu, (_, macro: string) =>
+    return text.replace(/\{\{[ \t]*(char|user)[ \t]*\}\}/giu, (_, macro: string) =>
         macro.toLowerCase() === 'user' ? player : character);
 }
 
@@ -220,16 +220,38 @@ export function parseTurn(raw: string, name: string, voice: boolean, format: Sto
 export type StoryTurn = ReturnType<typeof parseTurn>;
 
 export function openingTurn(raw: string, character: string, format: StoryFormat, player?: string, nickname?: string): StoryTurn {
-    const turn = parseTurn(raw, character, false, format);
-    const expand = (text: string) => expandStoryNames(text, nickname?.trim() || character, player);
+    return expandStoryTurn(parseTurn(raw, character, false, format), nickname?.trim() || character, player);
+}
+
+// Parse structure before inserting names: a name can contain quotes or a field delimiter.
+function namedBlocks(blocks: StoryBlock[], expand: (value: string) => string): StoryBlock[] {
+    return blocks.map(block => ({
+        ...block, text: expand(block.text),
+        ...(block.speaker === undefined ? {} : { speaker: expand(block.speaker) }),
+    }));
+}
+
+// Some model replies lose a brace. Keep authored ST templates and player input unchanged.
+function displayNames(text: string, character: string, player = '你') {
+    return text.replace(/(?<!\{)(\{\{?)[ \t]*(char|user)[ \t]*(\}\}?)(?!\})/giu,
+        (raw, left, key, right) => left.length !== right.length ? raw :
+            key.toLowerCase() === 'user' ? player : character);
+}
+
+export function previewStoryBlocks(raw: string, card: StoryCard, input: string, voice: boolean, player?: string) {
+    // Streaming deltas may stop partway through a macro. Wait for the closing braces.
+    const complete = raw.replace(/\{(?:\{?[ \t]*(?:u(?:s(?:e(?:r)?)?)?|c(?:h(?:a(?:r)?)?)?)?[ \t]*\}?)?$/iu, '');
+    const blocks = blocksFor(withoutStoryPlayerDialogue(complete, card.name, input), card.name, voice);
+    return namedBlocks(blocks, text => displayNames(text, card.nickname?.trim() || card.name, player));
+}
+
+export function expandStoryTurn(turn: StoryTurn, character: string, player?: string): StoryTurn {
+    const expand = (text: string) => displayNames(text, character, player);
     return {
         ...turn,
         scene: turn.scene.map(expand),
         status: { ...turn.status, mood: expand(turn.status.mood ?? ''), thought: expand(turn.status.thought ?? '') },
-        blocks: turn.blocks.map(block => ({
-            ...block, text: expand(block.text),
-            ...(block.speaker === undefined ? {} : { speaker: expand(block.speaker) }),
-        })),
+        blocks: namedBlocks(turn.blocks, expand),
     };
 }
 

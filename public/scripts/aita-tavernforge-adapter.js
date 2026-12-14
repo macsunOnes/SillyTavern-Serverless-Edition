@@ -102,45 +102,18 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             const result = await response.json().catch(() => null);
             throw new Error(result?.error || '续写失败，请重试。');
         }
-        const segments = new Map();
-        let turn, sequence, source, failure, preview;
-        function readEvent(event) {
+        let turn, sequence, source, failure;
+        for await (const event of readStoryEvents(response)) {
+            onUpdate?.(event);
             if (event.type === 'final') {
                 turn = event.turn;
                 sequence = event.sequence;
                 source = event.raw_reply;
             }
             if (event.type === 'error') failure = event.error;
-            if (event.type === 'preview') preview = { blocks: event.blocks };
-            if (event.type === 'voice.reset') {
-                segments.clear();
-                onUpdate?.({ reset: true });
-            }
-            if (event.type === 'voice.transcript') {
-                segments.set(event.segment, { blocks: event.blocks, chunks: [], complete: false });
-            }
-            const segment = segments.get(event.segment);
-            if (!segment) return;
-            if (event.type === 'voice.chunk') {
-                segment.chunks.push(Uint8Array.from(atob(event.audio), byte => byte.charCodeAt(0)));
-            }
-            if (event.type === 'voice.error') segment.complete = false;
-            if (event.type === 'voice.end') {
-                segment.complete = true;
-                onUpdate?.({ segment: event.segment, blocks: segment.blocks,
-                    audio: segment.chunks.length ? new Blob(segment.chunks, { type: 'audio/mpeg' }) : null });
-            }
         }
-        for await (const event of readStoryEvents(response)) {
-            readEvent(event);
-            if (event.type === 'preview') onUpdate?.({ preview });
-        }
-        if (!turn) throw new Error(failure || '发布版续写没有返回完整内容。');
-        const voiceSegments = [...segments.entries()].sort(([a], [b]) => a - b).map(([, segment]) => ({
-            blocks: segment.blocks,
-            audio: segment.complete && segment.chunks.length ? new Blob(segment.chunks, { type: 'audio/mpeg' }) : null,
-        }));
-        return { turn, sequence, source, content: turn.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n'), voiceSegments };
+        if (!turn) throw new Error(failure || '续写没有返回完整内容。');
+        return { turn, sequence, source, content: turn.blocks.map(block => block.speaker ? `${block.speaker}：「${block.text}」` : block.text).join('\n') };
     }
 
     async function toJpeg(dataUrl) {
@@ -333,13 +306,13 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             const { draft } = await request(path, payload);
             return draft;
         },
-        async previewOpening(char, openingId) {
-            const { openings } = await request(root + '/preview', { ...draftPayload(char), opening_id: openingId });
+        async previewOpening(char, openingId, playerName) {
+            const { openings } = await request(root + '/preview', { ...draftPayload(char), opening_id: openingId, player_name: playerName });
             const opening = openings[openingId];
             if (!opening?.preview) throw new Error(opening?.errors.join('；') || '无法预览当前开场。');
             return opening.preview;
         },
-        async generateReply({ char, branch, openingId, voice, onUpdate }) {
+        async generateReply({ char, branch, openingId, voice, onUpdate, playerName }) {
             const messages = await applyPlaytestRegex(char, branch.nodes, 'prompt');
             const nodes = messages.slice(1);
             const input = nodes.at(-1)?.content ?? '';
@@ -356,7 +329,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
-                    ...draftPayload(char), opening_id: String(openingId), input, history, run: true, stream: true, voice_reply: voice,
+                    ...draftPayload(char), opening_id: String(openingId), player_name: playerName, input, history, run: true, stream: true, voice_reply: voice,
                     node_preview: nodePreview,
                     ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
                 }),

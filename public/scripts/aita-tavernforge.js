@@ -17,10 +17,10 @@ const pageEdits = new Map();
 const initialState = {
     mode: 'characters', theme: savedTheme(),
     selectedCharId: null, selectedLoreId: null, selectedLoreEntryUid: 0,
-    charTab: 'dialogue', loreTab: 'entries', searchQuery: '', activeTagFilter: '',
+    charTab: 'dialogue', loreTab: 'entries', searchQuery: '',
     loreFilter: 'all',
     mergeLinkedOnExport: true, loreScopeToChar: false,
-    tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 380,
+    rightSidebarOpen: true, rightSidebarWidth: 465,
     rightSplitPercent: 78, userName: '你', chatTrees: {}, simulatorInput: '',
     characters: [], lorebooks: [],
 };
@@ -770,9 +770,6 @@ function getCombinedLorebookForChar(char) {
 }
 
 const activeReplies = new Set();
-const playtestAudio = new Map();
-let playtestInputMode = 'keyboard';
-let stopActiveRecording;
 
 function playtestAvatar(char) {
     return char._avatar
@@ -780,7 +777,7 @@ function playtestAvatar(char) {
         : `<div class="w-8 h-8 rounded-full bg-indigo-500 text-white flex items-center justify-center text-xs font-bold shrink-0">${escapeHtml((char.data.name || '?').slice(0, 1))}</div>`;
 }
 
-async function sendChatMessage(char, text) {
+async function sendChatMessage(char, text, reader) {
     const tree = ensureCharChatTree(char);
     const branch = tree.branches[tree.activeBranchId];
     if (!branch || !text.trim() || activeReplies.has(branch.id)) return;
@@ -789,7 +786,7 @@ async function sendChatMessage(char, text) {
     const activeIdx = branch.nodes.findIndex(n => n.id === tree.activeNodeId);
     if (activeIdx !== -1 && activeIdx < branch.nodes.length - 1) {
         // Auto-fork if user sends from a historical node on current branch!
-        forkBranchFromNode(char, tree.activeBranchId, tree.activeNodeId, text.trim());
+        await forkBranchFromNode(char, tree.activeBranchId, tree.activeNodeId, text.trim());
         return;
     }
 
@@ -806,49 +803,21 @@ async function sendChatMessage(char, text) {
     branch.nodes.push(userNode);
     tree.activeNodeId = userNode.id;
     saveState();
-    renderRightSidebar();
+    if (!reader) renderRightSidebar();
 
-    // Run Worldbook Trigger Engine on recent messages
-    const voiceReply = !ApiService.isOfficial && (branch.voiceReply ?? Boolean(branch.publishedSession));
-    let replyContent = '';
-    let playingSegment;
-    const pendingAudio = new Map();
-    const updatePublished = update => {
-        if (update.reset) {
-            for (const segment of pendingAudio.values()) URL.revokeObjectURL(segment.url);
-            pendingAudio.clear();
-        }
-        if (update.audio) pendingAudio.set(update.segment, {
-            blocks: update.blocks, url: URL.createObjectURL(update.audio),
-        });
-        const pending = document.querySelector('[data-streaming-branch]');
-        if (pending?.dataset.streamingBranch !== branch.id) return;
-        const nearbyBottom = pending.parentElement.parentElement;
-        const follow = nearbyBottom.scrollHeight - nearbyBottom.scrollTop - nearbyBottom.clientHeight < 64;
-        if (update.reset) pending.replaceChildren();
-        if (update.preview && !pendingAudio.size) {
-            pending.innerHTML = storyPreviewBlocks(update.preview, playtestAvatar(char), char.data.name);
-        }
-        if (update.audio) {
-            if (pendingAudio.size === 1) pending.replaceChildren();
-            const row = document.createElement('div');
-            row.dataset.segment = update.segment;
-            row.innerHTML = renderVoiceSegments([pendingAudio.get(update.segment)], playtestAvatar(char), char.data.name);
-            const later = [...pending.children].find(item => Number(item.dataset.segment) > update.segment);
-            pending.insertBefore(row, later ?? null);
-            bindPlaytestVoice(row, pending.closest('aside') ?? pending);
-        }
-        if (follow) nearbyBottom.scrollTop = nearbyBottom.scrollHeight;
-    };
+    const voiceReply = reader?.voice ?? false;
+    const onUpdate = reader?.onEvent;
+    let replyContent;
     try {
         replyContent = branch.publishedSession
-            ? await ApiService.generatePublishedReply(branch.publishedSession, userNode.content, state.userName, voiceReply, updatePublished)
+            ? await ApiService.generatePublishedReply(branch.publishedSession, userNode.content, state.userName, voiceReply, onUpdate)
             : await ApiService.generateReply({
                 char,
                 branch,
                 openingId: branch.openingId ?? 0,
                 voice: voiceReply,
-                onUpdate: updatePublished,
+                playerName: state.userName,
+                onUpdate,
                 triggeredLore: ApiService.isOfficial ? simulateLorebookTriggers(getCombinedLorebookForChar(char),
                     branch.nodes.slice(-4).map(node => node.content).join('\n')).activated : [],
             });
@@ -857,6 +826,11 @@ async function sendChatMessage(char, text) {
         branch.nodes.pop();
         if (tree.activeBranchId === branch.id) tree.activeNodeId = branch.nodes.at(-1)?.id;
         else if (tree.cursors?.get(branch.openingId)?.branch === branch) tree.cursors.get(branch.openingId).node = branch.nodes.at(-1)?.id;
+        if (reader) {
+            if (!reader.current()) branch.composer ||= text;
+            if (!reader.current() && getSelectedCharacter() === char && tree.activeBranchId === branch.id) renderRightSidebar();
+            throw err;
+        }
         branch.composer ||= text;
         if (getSelectedCharacter() !== char || tree.activeBranchId !== branch.id) return;
         renderRightSidebar();
@@ -869,15 +843,6 @@ async function sendChatMessage(char, text) {
         }
         showToast(err.message, 'error');
         return;
-    } finally {
-        const pending = document.querySelector('[data-streaming-branch]');
-        if (pending?.dataset.streamingBranch === branch.id) {
-            for (const row of pending.children) {
-                const audio = row.querySelector('audio');
-                if (audio && !audio.paused) playingSegment = { index: Number(row.dataset.segment), time: audio.currentTime };
-            }
-        }
-        for (const segment of pendingAudio.values()) URL.revokeObjectURL(segment.url);
     }
 
     const charNode = {
@@ -891,11 +856,6 @@ async function sendChatMessage(char, text) {
         triggeredLore: [],
         timestamp: Date.now(),
     };
-    if (replyContent.voiceSegments?.length) {
-        playtestAudio.set(charNode.id, replyContent.voiceSegments.map(segment => ({
-            blocks: segment.blocks, url: segment.audio ? URL.createObjectURL(segment.audio) : null,
-        })));
-    } else if (voiceReply) charNode.audioUnavailable = true;
     delete branch.scrollTop;
     branch.nodes.push(charNode);
     if (tree.activeBranchId === branch.id) tree.activeNodeId = charNode.id;
@@ -906,18 +866,8 @@ async function sendChatMessage(char, text) {
     activeReplies.delete(branch.id);
     if (getSelectedCharacter() !== char || tree.activeBranchId !== branch.id) return;
     saveState();
+    if (reader?.current()) return;
     renderRightSidebar();
-    let resumedVoice;
-    if (playingSegment && getSelectedCharacter()?._id === char._id && tree.activeBranchId === branch.id) {
-        const message = document.querySelector(`[data-voice-node="${charNode.id}"]`);
-        const audio = message?.querySelectorAll('.story-voice-segment')[playingSegment.index]?.querySelector('audio');
-        if (audio) {
-            audio.currentTime = playingSegment.time;
-            resumedVoice = audio;
-            void audio.play().catch(() => {});
-        }
-    }
-    autoplayPlaytestNodeVideos(char, tree, branch, charNode, resumedVoice);
 }
 
 async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText = '') {
@@ -955,7 +905,7 @@ async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText 
     tree.branches[newBranchId] = {
         id: newBranchId,
         name: fork?.title ?? draftFork?.name ?? `分支 ${branchCount}（从第 ${idx + 1} 条消息）`,
-        ...(fork && { publishedSession: fork.session, main_chat: fork.main_chat, sceneVideos: srcBranch.sceneVideos, openingImage: srcBranch.openingImage }),
+        ...(fork && { publishedSession: fork.session, main_chat: fork.main_chat, sceneVideos: srcBranch.sceneVideos, openingImage: srcBranch.openingImage, openingVideo: srcBranch.openingVideo, portrait: srcBranch.portrait }),
         ...(draftFork && { draftStoryId: draftFork.id, draftRevision: draftFork.revision, main_chat: draftFork.main_chat }),
         parentBranchId: sourceBranchId,
         forkFromNodeId: nodeId,
@@ -981,11 +931,11 @@ function fetchStoryOpening(char, index, content) {
         previews = new Map();
         openingPreviews.set(char, previews);
     }
-    const signature = JSON.stringify([content, char.data.name, char.data.nickname,
+    const signature = JSON.stringify([content, state.userName, char.data.name, char.data.nickname,
         char.data.extensions?.regex_scripts, char._aita?.draft?.scenePolicy]);
     const previous = previews.get(index);
     if (previous?.signature === signature) return previous.request;
-    const request = ApiService.previewOpening(char, index).catch(error => {
+    const request = ApiService.previewOpening(char, index, state.userName).catch(error => {
         if (previews.get(index)?.request === request) previews.delete(index);
         throw error;
     });
@@ -993,335 +943,10 @@ function fetchStoryOpening(char, index, content) {
     return request;
 }
 
-function storyPreviewStatus(turn) {
-    if (!turn) return '';
-    const fields = [
-        ['heart', '好感', turn.status?.affinity], ['smile', '心情', turn.status?.mood],
-        ['quote', '心声', turn.status?.thought], ['map-pin', '地点', turn.scene?.[0]],
-    ];
-    return fields.filter(([, , value]) => value !== undefined && value !== '').map(([icon, label, value]) =>
-        `<div><i data-lucide="${icon}" aria-hidden="true"></i><span aria-label="${label}">${escapeHtml(String(value))}</span></div>`).join('');
-}
-
-function storyPreviewBlocks(turn, avatar, characterName) {
-    let html = '';
-    let dialogue;
-    const flush = () => {
-        if (!dialogue) return;
-        html += `<div class="story-preview-line">${avatar}<div class="story-preview-bubble">
-            ${dialogue.speaker !== characterName ? `<small>${escapeHtml(dialogue.speaker)}</small>` : ''}
-            <div>${escapeHtml(dialogue.text)}</div>
-            ${dialogue.actions.map(action => `<em>${escapeHtml(action)}</em>`).join('')}
-        </div></div>`;
-        dialogue = undefined;
-    };
-    for (const block of turn.blocks ?? []) {
-        const text = block.text.trim();
-        if (!text) continue;
-        if (block.speaker) {
-            flush();
-            dialogue = { ...block, actions: [] };
-        } else if (dialogue && /^(?:（[\s\S]*）|\([\s\S]*\))$/u.test(text)) {
-            dialogue.actions.push(text);
-        } else {
-            flush();
-            html += `<p class="story-preview-narration">${escapeHtml(text)}</p>`;
-        }
-    }
-    flush();
-    return html;
-}
-
-function renderVoiceSegments(segments, avatar, characterName) {
-    return segments.map(({ blocks, url, archived }) => {
-        const transcript = storyPreviewBlocks({ blocks }, avatar, characterName);
-        if (!url) return transcript + '<p class="story-preview-narration">这段语音未生成</p>';
-        return `<div class="story-voice-segment">
-            <div class="story-preview-line">${avatar}
-                <button type="button" class="story-voice-play" aria-label="播放语音" aria-pressed="false">
-                    <span class="story-voice-waves" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-                    <span class="story-voice-duration" aria-label="语音时长">…</span>
-                </button>
-                <button type="button" class="story-voice-transcribe" aria-expanded="false">转文字</button>
-            </div>
-            <audio preload="${archived ? 'none' : 'metadata'}" src="${escapeHtml(url)}"></audio>
-            <div class="story-voice-transcript" hidden>${transcript}</div>
-        </div>`;
-    }).join('');
-}
-
-function bindPlaytestVoice(scope, aside = scope) {
-    for (const row of scope.querySelectorAll('.story-voice-segment')) {
-        const audio = row.querySelector('audio');
-        const play = row.querySelector('.story-voice-play');
-        const transcribe = row.querySelector('.story-voice-transcribe');
-        const transcript = row.querySelector('.story-voice-transcript');
-        const duration = row.querySelector('.story-voice-duration');
-        audio.onloadedmetadata = () => {
-            if (Number.isFinite(audio.duration)) duration.textContent = Math.ceil(audio.duration) + '″';
-        };
-        const sync = () => {
-            play.setAttribute('aria-pressed', String(!audio.paused));
-            play.setAttribute('aria-label', audio.paused ? '播放语音' : '暂停语音');
-        };
-        audio.onplay = audio.onpause = audio.onended = sync;
-        play.onclick = () => {
-            if (!audio.paused) {
-                audio.pause();
-                return;
-            }
-            for (const other of aside.querySelectorAll('.story-voice-segment audio')) {
-                if (other !== audio) other.pause();
-            }
-            void audio.play().catch(() => showToast('语音播放失败，请重试。', 'error'));
-        };
-        transcribe.onclick = () => {
-            transcript.hidden = !transcript.hidden;
-            transcribe.setAttribute('aria-expanded', String(!transcript.hidden));
-            transcribe.textContent = transcript.hidden ? '转文字' : '收起文字';
-        };
-    }
-}
-
-function restorePublishedVoice(aside, session, nodes, avatar, characterName) {
-    const messages = aside.querySelector('.story-preview-messages');
-    if (!messages) return;
-    const rows = new Map([...messages.querySelectorAll('[data-archived-voice]')]
-        .map(row => [row.dataset.archivedVoice, row]));
-    if (!rows.size) return;
-
-    async function refresh() {
-        if (!messages.isConnected) return;
-        try {
-            const { segments } = await ApiService.publishedVoiceManifest(session);
-            if (!messages.isConnected) return;
-            const byTurn = new Map();
-            for (const segment of segments) {
-                if (!byTurn.has(segment.sequence)) byTurn.set(segment.sequence, []);
-                byTurn.get(segment.sequence).push(segment);
-            }
-            for (const node of nodes) {
-                const row = rows.get(String(node.storySequence));
-                const archived = byTurn.get(node.storySequence);
-                if (!row || !archived?.length || playtestAudio.has(node.id)) continue;
-                const signature = archived.map(segment => segment.audio_id).join(',');
-                if (row.dataset.voiceSignature === signature) continue;
-                const playing = [...row.querySelectorAll('audio')].some(audio => !audio.paused);
-                if (playing) continue;
-                row.dataset.voiceSignature = signature;
-                const voice = archived.map(segment => ({
-                    blocks: segment.blocks,
-                    archived: true,
-                    url: '/v1/story/voice/' + encodeURIComponent(session) + '/' + encodeURIComponent(segment.audio_id),
-                }));
-                const expected = Math.min(8, Math.max(1, node.storyTurn.blocks.filter(block => block.speaker).length));
-                row.innerHTML = renderVoiceSegments(voice, avatar, characterName) +
-                    (voice.length < expected ? storyPreviewBlocks(node.storyTurn, avatar, characterName) : '');
-                bindPlaytestVoice(row, aside);
-            }
-        } catch {
-            // The story text stays readable when archival is disabled or temporarily unavailable.
-        }
-    }
-
-    void refresh();
-    for (const delay of [4000, 15000, 35000]) setTimeout(refresh, delay);
-}
-
-function bindStoryAssistance(aside, char, branch, input, visibleNodes, showKeyboard) {
-    const panel = aside.querySelector('#published-suggestions-panel');
-    if (!panel) return;
-    const current = branch.publishedSession ? branch : { ...branch, nodes: visibleNodes };
-    const toggle = aside.querySelector('#btn-published-suggestions');
-    const draft = aside.querySelector('#btn-published-draft');
-    const refresh = aside.querySelector('#btn-published-refresh');
-    const rows = aside.querySelector('#published-suggestion-rows');
-    let suggestions = [];
-    const show = open => {
-        panel.hidden = !open;
-        toggle.setAttribute('aria-expanded', String(open));
-    };
-    async function load(previous) {
-        refresh.disabled = true;
-        rows.textContent = '正在生成建议…';
-        try {
-            const result = await ApiService.storySuggestions(char, current, state.userName, previous);
-            if (!panel.isConnected) return;
-            suggestions = result;
-            rows.replaceChildren(...suggestions.map(({ label, text }) => {
-                const button = document.createElement('button');
-                button.type = 'button';
-                if (label) {
-                    const tag = document.createElement('span');
-                    tag.className = 'story-suggestion-tag';
-                    tag.textContent = label;
-                    button.append(tag);
-                }
-                const message = document.createElement('span');
-                message.className = 'story-suggestion-text';
-                message.textContent = text;
-                button.append(message);
-                button.onclick = () => {
-                    if (input.value.trim()) {
-                        showToast('输入框已有草稿，请先发送或清空。');
-                        return;
-                    }
-                    show(false);
-                    void sendChatMessage(char, text);
-                };
-                return button;
-            }));
-        } catch (error) {
-            rows.textContent = error.message;
-        } finally {
-            refresh.disabled = false;
-        }
-    }
-    toggle.onclick = () => {
-        const opening = panel.hidden;
-        show(opening);
-        if (opening && !suggestions.length && !refresh.disabled) void load([]);
-    };
-    refresh.onclick = () => void load(suggestions.map(({ text }) => text));
-    draft.onclick = async () => {
-        if (input.value.trim()) {
-            showToast('输入框已有草稿，请先发送或清空。');
-            return;
-        }
-        show(false);
-        draft.disabled = true;
-        try {
-            const text = await ApiService.storyPlayerDraft(char, current, state.userName);
-            if (input.isConnected && !input.value.trim()) {
-                input.value = text;
-                showKeyboard();
-            }
-        } catch (error) {
-            if (input.isConnected) showToast(error.message, 'error');
-        } finally {
-            draft.disabled = false;
-        }
-    };
-}
-
 function fitPlaytestComposer(input) {
     if (input.hidden || CSS.supports('field-sizing', 'content')) return;
     input.style.height = 'auto';
     input.style.height = input.scrollHeight + 'px';
-}
-
-function bindPlaytestInput(aside, branch, input, sendButton) {
-    const mode = aside.querySelector('#phone-keyboard-mode');
-    const hold = aside.querySelector('#phone-hold-to-talk');
-    if (!mode || !hold) return;
-    const supported = navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined'
-        && MediaRecorder.isTypeSupported('audio/mp4');
-    let recording;
-    function showMode() {
-        const voice = playtestInputMode === 'voice' && supported;
-        input.hidden = sendButton.hidden = Boolean(voice);
-        hold.hidden = !voice;
-        mode.setAttribute('aria-label', voice ? '切换到键盘输入' : '切换到语音输入');
-        mode.title = mode.getAttribute('aria-label');
-        mode.innerHTML = `<i data-lucide="${voice ? 'keyboard' : 'mic'}"></i>`;
-        window.lucide?.createIcons();
-    }
-    function showKeyboard() {
-        playtestInputMode = 'keyboard';
-        showMode();
-        fitPlaytestComposer(input);
-        input.focus();
-    }
-    mode.onclick = () => {
-        if (!supported) {
-            showToast('当前浏览器不支持 App 使用的 MP4 录音，请使用键盘输入。');
-            return;
-        }
-        if (input.hidden) {
-            showKeyboard();
-        } else {
-            playtestInputMode = 'voice';
-            showMode();
-        }
-    };
-    function stop(cancel = false) {
-        const capture = recording;
-        if (!capture) return;
-        capture.cancelled ||= cancel;
-        capture.released = true;
-        clearTimeout(capture.timer);
-        if (capture.recorder?.state === 'recording') capture.recorder.stop();
-    }
-    stopActiveRecording = () => stop(true);
-    async function start() {
-        if (!supported || recording || activeReplies.has(branch.id)) return;
-        const capture = { chunks: [] };
-        recording = capture;
-        hold.textContent = '准备录音…';
-        let stream;
-        try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            if (capture.released || !hold.isConnected) {
-                if (hold.isConnected && !capture.cancelled) showToast('麦克风已就绪，请重新按住说话。');
-                return;
-            }
-            const recorder = new MediaRecorder(stream, { mimeType: 'audio/mp4', audioBitsPerSecond: 64000 });
-            capture.recorder = recorder;
-            const stopped = new Promise((resolve, reject) => {
-                recorder.ondataavailable = event => capture.chunks.push(event.data);
-                recorder.onstop = resolve;
-                recorder.onerror = () => reject(new Error('录音失败，请重试。'));
-            });
-            const started = performance.now();
-            recorder.start();
-            capture.timer = setTimeout(stop, 40000);
-            hold.textContent = '松开转文字';
-            await stopped;
-            const duration = (performance.now() - started) / 1000;
-            if (capture.cancelled || duration < .25 || !hold.isConnected) return;
-            stream.getTracks().forEach(track => track.stop());
-            hold.textContent = '正在转文字…';
-            const text = await ApiService.transcribeRecording(branch.publishedSession,
-                new Blob(capture.chunks, { type: 'audio/mp4' }), duration);
-            if (!capture.cancelled && input.isConnected && text) {
-                input.value = [input.value, text].filter(Boolean).join(' ');
-                showKeyboard();
-            }
-        } catch (error) {
-            if (!capture.cancelled && hold.isConnected) {
-                showToast(error.name === 'NotAllowedError' ? '请允许麦克风权限后重试。' : error.message, 'error');
-            }
-        } finally {
-            stream?.getTracks().forEach(track => track.stop());
-            clearTimeout(capture.timer);
-            recording = null;
-            hold.textContent = '按住说话';
-        }
-    }
-    hold.onpointerdown = event => {
-        if (event.button !== 0) return;
-        hold.setPointerCapture(event.pointerId);
-        void start();
-    };
-    hold.onpointerup = () => stop();
-    hold.onpointercancel = hold.onlostpointercapture = () => {
-        if (!recording?.released) stop(true);
-    };
-    hold.onkeydown = event => {
-        if (event.code !== 'Space') return;
-        event.preventDefault();
-        if (!event.repeat) void start();
-    };
-    hold.onkeyup = event => {
-        if (event.code !== 'Space') return;
-        event.preventDefault();
-        stop();
-    };
-    hold.onblur = () => {
-        if (!recording?.released) stop(true);
-    };
-    showMode();
-    return showKeyboard;
 }
 
 function bindPlaytestStories(aside, char, tree, branch, openingId) {
@@ -1348,7 +973,7 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         const id = uidGen('branch');
         const created = { id, name: title || '故事', openingId: history[0]?.turn?.opening_id ?? openingId,
             publishedSession: session, main_chat: parent, sceneVideos: storyMedia?.scene_videos ?? character?.scene_videos,
-            openingImage: storyMedia?.opening_image, nodes };
+            openingImage: storyMedia?.opening_image, openingVideo: storyMedia?.opening_video, portrait: character?.portrait_path, nodes };
         tree.branches[id] = created;
         return created;
     }
@@ -1441,185 +1066,202 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
     };
 }
 
-function showPlaytestVideo(aside, path, label, autoplay, trigger, onEnded) {
-    if (!path || aside.querySelector('dialog[data-story-video][open]')) return;
-    aside.querySelectorAll('audio').forEach(audio => audio.pause());
-    const idle = aside.querySelector('[data-story-scene-video]');
-    idle?.pause();
-    const dialog = document.createElement('dialog');
-    dialog.dataset.storyVideo = '';
-    dialog.className = 'rounded-xl bg-slate-900 text-white max-w-full';
-    dialog.setAttribute('aria-label', label);
-    const media = document.createElement('video');
-    media.className = 'max-w-full';
-    media.style.maxHeight = '75vh';
-    media.controls = true;
-    media.playsInline = true;
-    media.muted = autoplay;
-    media.src = path;
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'p-3 text-sm';
-    close.textContent = '跳过' + label;
-    close.onclick = () => dialog.close();
-    let finished = false;
-    media.onended = () => {
-        finished = true;
-        dialog.close();
-    };
-    media.onerror = () => {
-        if (!dialog.open) return;
-        dialog.close();
-        showToast(label + '暂时无法播放。', 'error');
-    };
-    dialog.onclose = () => {
-        media.pause();
-        media.removeAttribute('src');
-        dialog.remove();
-        trigger?.focus();
-        if (idle?.isConnected && idle.getAttribute('src')) void idle.play().catch(() => {});
-        if (finished) onEnded?.();
-    };
-    dialog.append(media, close);
-    aside.append(dialog);
-    dialog.showModal();
-    void media.play().catch(() => {});
-}
-
-function bindPlaytestOpeningVideo(aside, branch, video) {
-    const trigger = aside.querySelector('#phone-opening-video');
-    if (!trigger || !video) return;
-    const play = (autoplay) => {
-        trigger.setAttribute('aria-label', '重播开场视频');
-        trigger.title = '重播开场视频';
-        branch.playedOpeningVideo = true;
-        showPlaytestVideo(aside, video.path, '开场视频', autoplay, trigger);
-    };
-    trigger.onclick = () => play(false);
-    if (branch.pendingOpeningVideo) play(true);
-    delete branch.pendingOpeningVideo;
-}
-
 function nodeVideoPath(char, branch, id) {
     if (branch.publishedSession) return '/v1/story/node-video/' + encodeURIComponent(branch.publishedSession) + '/' + encodeURIComponent(id);
     const video = char.data.extensions?.aita_media?.nodes?.find(node => node.id === id)?.video;
     return video ? ApiService.characterMediaPath('node_video', video.asset) : '';
 }
 
-function playtestNodeUnlocks(node, char) {
-    return (node.storyTurn?.node_unlocks ?? []).map(unlock => {
-        const label = escapeHtml('已解锁 · ' + unlock.name);
-        const achievement = char.data.extensions?.aita_media?.achievements?.find(item => item.id === unlock.achievement_id);
-        const badge = achievement ? `<p class="story-preview-narration">成就条件达成 · ${escapeHtml(achievement.name)}</p>` : '';
-        return (unlock.video
-            ? `<button type="button" class="story-preview-narration underline" data-node-video="${escapeHtml(unlock.id)}">${label} · 播放视频</button>`
-            : `<p class="story-preview-narration">${label}</p>`) + badge;
-    }).join('');
-}
-
-function autoplayPlaytestNodeVideos(char, tree, branch, reply, voice) {
-    const pending = (reply.storyTurn?.node_unlocks ?? []).filter(node => node.video?.autoplay);
-    if (!pending.length) return;
-    const aside = document.getElementById('right-chat-sidebar');
-    const message = aside?.querySelector(`[data-voice-node="${reply.id}"]`);
-    function playNext() {
-        if (getSelectedCharacter()?._id !== char._id || tree.activeBranchId !== branch.id
-            || branch.nodes.at(-1) !== reply || (message && !message.isConnected)) return;
-        const node = pending.shift();
-        if (!node || !aside) return;
-        const trigger = [...aside.querySelectorAll('[data-node-video]')].find(button => button.dataset.nodeVideo === node.id);
-        if (!trigger) return;
-        showPlaytestVideo(aside, nodeVideoPath(char, branch, node.id), '节点视频', true, trigger, playNext);
-    }
-    if (voice && !voice.paused) {
-        const finished = () => {
-            voice.removeEventListener('ended', finished);
-            voice.removeEventListener('pause', finished);
-            playNext();
-        };
-        voice.addEventListener('ended', finished);
-        voice.addEventListener('pause', finished);
-    } else playNext();
+// Normalize old assistant replies for display without rewriting stored turns or player text.
+function studioReplyText(text, char) {
+    return text.replace(/(?<!\{)(\{\{?)[ \t]*(char|user)[ \t]*(\}\}?)(?!\})/gi,
+        (raw, left, key, right) => left.length !== right.length ? raw :
+            key.toLowerCase() === 'user' ? (state.userName || '你') : (char.data.nickname || char.data.name));
 }
 
 function openingSceneName(greeting) {
     return /^\s*<场景>\s*([^|｜<>\n]+)[|｜]/u.exec(greeting ?? '')?.[1]?.trim() ?? '';
 }
 
-function showPlaytestSceneIdle(aside, char, branch, location) {
-    const player = aside.querySelector('[data-story-scene-video]');
-    if (!player) return;
+// Only the selected branch's public display data enters the H5 frame.
+// Studio owns generation, drafts, forks and the timeline.
+async function mountStudioReader(frame, char, tree, branch, index, nodes, refreshTimeline) {
+    const published = Boolean(branch.publishedSession);
+    const current = () => frame.isConnected && tree.activeBranchId === branch.id && getSelectedCharacter() === char;
+    const doc = frame.contentDocument;
+    doc.documentElement.lang = 'zh-CN';
+    doc.body.id = 'root';
+    doc.body.textContent = '正在加载 H5…';
+    const client = doc.createElement('script');
+    client.src = '/scripts/aita-tavernforge-reader.js';
+    const loaded = new Promise((resolve, reject) => {
+        client.onload = resolve;
+        client.onerror = () => reject(Error('H5 资源加载失败'));
+    });
+    doc.head.append(client);
+    const opening = nodes[0];
+    const [, first] = await Promise.all([loaded, opening.storyTurn ??
+        fetchStoryOpening(char, index, opening.content)]);
+    if (!current()) return;
+    const session = branch.publishedSession || branch.id;
+    const history = [];
+    let choice;
+    for (const node of nodes) {
+        if (node.role === 'user') { choice = node.content; continue; }
+        const turn = node === opening ? first : node.storyTurn;
+        history.push({ sequence: node.storySequence ?? history.length, choice,
+            turn: { ...turn, blocks: (turn?.blocks ?? [{ text: node.content }]).map(block => ({
+                ...block, text: studioReplyText(block.text, char),
+                ...(block.speaker && { speaker: studioReplyText(block.speaker, char) }),
+            })) } });
+        choice = undefined;
+    }
+    let sequence = history.at(-1).sequence;
+    const assets = new Set();
+    function asset(kind, id) {
+        if (!id) return;
+        const path = ApiService.characterMediaPath(kind, id);
+        assets.add(path);
+        return path;
+    }
     const media = char.data.extensions?.aita_media;
-    const index = branch.openingId ?? state.chatTrees[char._id]?.greetingIdx ?? 0;
-    const greeting = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][index];
-    const opening = openingSceneName(greeting) === location ? media?.openings?.[index] : undefined;
-    const poster = aside.querySelector('[data-story-scene-image]');
-    const publishedImage = branch.openingImage;
-    const image = branch.publishedSession
-        ? (publishedImage?.location === location && publishedImage.path?.startsWith('/story/opening-image/')
-            ? '/v1' + publishedImage.path : '')
-        : (opening?.image_asset ? ApiService.characterMediaPath('opening_image', opening.image_asset) : '');
-    const openingIdle = opening?.idle_asset;
-    const asset = openingIdle ?? media?.scenes?.[location];
-    const released = branch.sceneVideos?.[location];
-    const path = branch.publishedSession
-        ? (typeof released === 'string' && released.startsWith('/story/scene-video/') ? '/v1' + released : '')
-        : (typeof asset === 'string' ? ApiService.characterMediaPath('scene_idle', asset) : '');
-    const cover = aside.querySelector('[data-story-fallback-cover]');
-    const refreshCover = () => {
-        if (!cover) return;
-        const hasSceneImage = poster?.hasAttribute('src') && !poster.dataset.failed;
-        const hasSceneVideo = player.hasAttribute('src') && !player.dataset.failed;
-        const show = !hasSceneImage && !hasSceneVideo;
-        if (show && !cover.hasAttribute('src')) cover.src = cover.dataset.storyFallbackCover;
-        cover.hidden = !show;
+    const location = first.scene?.[0] || openingSceneName(opening.content);
+    const slot = media?.openings?.[index];
+    const sceneVideos = Object.create(null);
+    if (!published) {
+        for (const [place, id] of Object.entries(media?.scenes ?? {})) sceneVideos[place] = asset('scene_idle', id);
+        if (slot?.idle_asset) sceneVideos[location] = asset('scene_idle', slot.idle_asset);
+    }
+    const cover = published ? branch.portrait : char._aita?.preview_background_path;
+    if (cover?.startsWith('/api/aita-content/cover/')) assets.add(cover);
+    const openings = published ? [] : [char.data.first_mes, ...(char.data.alternate_greetings || [])].map((text, i) => ({
+        id: String(i), title: openingSceneName(text) || (i ? '备选 ' + i : '主开场'),
+        image_path: asset('opening_image', media?.openings?.[i]?.image_asset) || cover,
+    }));
+    const story = { session, history, character: { name: char.data.name, portrait_path: cover, openings },
+        story_media: published ? { opening_image: branch.openingImage, scene_videos: branch.sceneVideos,
+            opening_video: branch.openingVideo ?? first.opening_video } : {
+            opening_image: slot?.image_asset ? { location, path: asset('opening_image', slot.image_asset) } : undefined,
+            scene_videos: sceneVideos,
+            opening_video: slot?.asset ? { path: asset('opening_video', slot.asset), autoplay: slot.autoplay } : undefined,
+        } };
+    const win = frame.contentWindow;
+    const encode = new TextEncoder();
+    const line = event => encode.encode(JSON.stringify(event) + '\n');
+    win.readerBridge = {
+        assets, nodeVideo: id => nodeVideoPath(char, branch, id),
+        draft: branch.composer ?? '', voice: branch.voiceReply ?? false,
+        remember(draft, voice) {
+            if (!current()) return;
+            branch.composer = draft;
+            branch.voiceReply = voice;
+        },
+        async post(path, body, {signal}) {
+            if (!current() || signal.aborted || body.session !== session) throw Error('预览已切换');
+            if (path === 'voice/manifest') return Response.json(published
+                ? await ApiService.publishedVoiceManifest(session) : {segments: []});
+            if (path === 'resume') return Response.json({session,mode:'unchanged'});
+            if (path === 'suggestions') {
+                if (body.mode === 'impersonate') return Response.json({
+                    draft: await ApiService.storyPlayerDraft(char, branch, state.userName),
+                });
+                const list = await ApiService.storySuggestions(char, branch, state.userName, body.previous);
+                return new Response(new Blob([...list.map((item, index) => line({...item, type:'suggestion', index})), line({type:'done'})]));
+            }
+            if (path !== 'say' || activeReplies.has(branch.id)) throw Error('请等待当前回复完成');
+            let closed = false;
+            const stream = new ReadableStream({
+                start(controller) {
+                    const emit = event => {
+                        if (!closed && !signal.aborted && current()) controller.enqueue(line(event));
+                    };
+                    sendChatMessage(char, body.text, {
+                        voice: body.voice, current,
+                        onEvent(event) {
+                            if (event.type === 'final') {
+                                sequence = event.sequence ?? sequence + 1;
+                                emit({type:'final', session, sequence, turn:event.turn, achievement_unlocks:event.achievement_unlocks});
+                            } else if (event.type === 'preview' || event.type.startsWith('voice.')) emit(event);
+                        },
+                    }).then(() => {
+                        if (current()) refreshTimeline();
+                    }).catch(error => emit({type:'error', error:error.message})).finally(() => {
+                        if (!closed) controller.close();
+                    });
+                },
+                cancel() { closed = true; },
+            });
+            return new Response(stream);
+        },
     };
+    const fresh = history.length === 1 && Boolean(branch.pendingOpeningVideo);
+    branch.pendingOpeningVideo = false;
+    const key = workKey(char);
+    const group = getCharacterWorldGroup(char);
+    const title = group.key === 'no-worldbook' ? char.data.name : group.name.replace(/\s*·\s*系列世界书$/u, '');
+    const fallback = { id: char._id, work_id:key, work_title:title, ...story.character };
+    function pick(id, openingId) {
+        if (!current()) return;
+        const target = state.characters.find(c => c._id === id && workKey(c) === key);
+        if (!target) return;
+        const next = Number(openingId);
+        const texts = [target.data.first_mes, ...(target.data.alternate_greetings || [])];
+        if (!Number.isInteger(next) || next < 0 || next >= texts.length) return;
+        if (target !== char) {
+            state.selectedCharId = id;
+            state.selectedLoreId = getCharacterLorebooks(target)[0]?._id ?? state.selectedLoreId;
+        }
+        const targetTree = ensureCharChatTree(target);
+        if (next !== targetTree.greetingIdx) activateOpening(targetTree, next, texts[next]);
+        if (target !== char || next !== index) renderAll();
+        else renderRightSidebar();
+    }
+    // A direct Studio entry has the current work as its parent in the H5 stack.
+    const seed = {story, name:state.userName || '你', fresh, actorId:char._id, pick};
+    win.mountReader({...seed, rows:[fallback]});
+    const directory = await ApiService.publicDirectory().catch(() => null);
+    if (directory) {
+        const { characters } = directory;
+        if (!current()) return;
+        const entry = characters.find(c => c.id === char._id);
+        if (!entry?.work_id) return;
+        const members = new Set(state.characters.filter(c => workKey(c) === key).map(c => c._id));
+        const rows = characters.filter(c => c.work_id === entry.work_id && members.has(c.id)).map(c => ({...c}));
+        if (!published) {
+            const actor = rows.find(c => c.id === char._id);
+            actor.openings = openings.map(o => ({...entry.openings.find(item => item.id === o.id), ...o}));
+        }
+        win.mountReader({...seed, rows});
+    }
+}
 
-    if (poster && poster.getAttribute('src') !== (image || null)) {
-        delete poster.dataset.failed;
-        poster.onerror = () => {
-            poster.dataset.failed = 'true';
-            refreshCover();
-        };
-        if (image) poster.src = image;
-        else poster.removeAttribute('src');
-    }
-    if (player.getAttribute('src') === (path || null)) {
-        refreshCover();
-        return;
-    }
-    delete player.dataset.failed;
-    player.style.opacity = '0';
-    if (!path) {
-        player.removeAttribute('src');
-        player.load();
-        refreshCover();
-        return;
-    }
-    player.muted = true;
-    player.onplaying = () => { player.style.opacity = '1'; };
-    player.onerror = () => {
-        player.style.opacity = '0';
-        player.dataset.failed = 'true';
-        refreshCover();
+// 440 × 954 preserves the iPhone 1179 × 2556 ratio to the nearest CSS pixel.
+let readerResize;
+function fitReaderViewport(frame) {
+    const zone = frame.closest('#right-top-zone');
+    const resize = () => {
+        const {width, height} = zone.getBoundingClientRect();
+        const scale = Math.max(0, Math.min(1, width / frame.offsetWidth, height / frame.offsetHeight));
+        frame.style.transform = 'translateX(-50%) scale(' + scale + ')';
+        zone.style.maxHeight = Math.ceil(frame.offsetHeight * Math.min(1, width / frame.offsetWidth)) + 'px';
     };
-    player.src = path;
-    refreshCover();
-    if (!aside.querySelector('dialog[open]')) void player.play().catch(() => {});
+    resize();
+    readerResize = new ResizeObserver(resize);
+    readerResize.observe(zone);
 }
 
 function renderRightSidebar() {
-    stopActiveRecording?.();
-    stopActiveRecording = undefined;
+    readerResize?.disconnect();
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
 
     if (activeWork || activeWorkBook || !state.rightSidebarOpen) {
+        aside.querySelector('#studio-reader')?.remove();
         aside.classList.add('hidden');
         return;
     }
     aside.classList.remove('hidden');
-    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 380)));
+    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 465)));
     aside.style.width = (window.innerWidth < 640 ? '100vw' : targetW + 'px');
     const topPct = Math.max(30, Math.min(80, Number(state.rightSplitPercent || 62)));
 
@@ -1642,19 +1284,6 @@ function renderRightSidebar() {
     const avatarHtml = playtestAvatar(char);
 
     const appPreview = !ApiService.isOfficial;
-    const previewBackground = char._aita?.preview_background_path;
-    const opening = visibleNodes[0];
-    const latestStoryTurn = visibleNodes.findLast(node => node.storyTurn)?.storyTurn;
-    const progress = branch.publishedSession && latestStoryTurn?.objective;
-    const progressLabel = progress ? (progress.current?.title || '全部完成') : '未配置';
-    const draftVideo = char.data.extensions?.aita_media?.openings?.[branch.openingId ?? gIdx];
-    const releasedVideo = branch.publishedSession && opening?.storyTurn?.opening_video;
-    const openingVideo = !appPreview ? undefined : branch.publishedSession
-        ? (releasedVideo && /^\/story\/opening-video\//u.test(releasedVideo.path) ? { ...releasedVideo, path: '/v1' + releasedVideo.path } : undefined)
-        : (draftVideo?.asset ? { path: ApiService.characterMediaPath('opening_video', draftVideo.asset), autoplay: draftVideo.autoplay } : undefined);
-
-    aside.querySelectorAll('.story-voice-segment audio').forEach(audio => audio.pause());
-    aside.querySelectorAll('video').forEach(video => video.pause());
     aside.innerHTML = `
         <!-- Left-Edge Width Drag Handle -->
         <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
@@ -1663,16 +1292,15 @@ function renderRightSidebar() {
 
         <!-- Top Zone: Full-Width Adaptive Chat Panel -->
         <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden ${appPreview ? 'story-preview-viewport' : ''}">
-          <div class="w-full h-full flex flex-col overflow-hidden ${appPreview ? 'story-preview' : ''}">
-            ${appPreview && previewBackground ? `<img class="story-preview-cover" data-story-fallback-cover="${escapeHtml(previewBackground)}" hidden alt="" aria-hidden="true">` : ''}
-            ${appPreview ? '<img data-story-scene-image class="story-preview-cover" alt="" aria-hidden="true"><video data-story-scene-video class="story-preview-cover" muted loop playsinline aria-hidden="true" style="opacity: 0"></video>' : ''}
+          ${appPreview ? `<iframe id="studio-reader" width="440" height="954" title="H5 剧情试玩" data-branch="${escapeHtml(branch.id)}"></iframe>` : `
+          <div class="w-full h-full flex flex-col overflow-hidden">
             <!-- Chat Header -->
             <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
               <div class="flex items-center gap-2.5 min-w-0">
                 ${avatarHtml}
                 <div class="min-w-0">
                   <div class="text-xs font-semibold truncate">${escapeHtml(char.data.name || '角色')}</div>
-                  <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">${appPreview ? branch.publishedSession ? '发布版' : '草稿' : escapeHtml(branch.name)} · ${branch.nodes.length} 条消息</div>
+                  <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">${escapeHtml(branch.name)} · ${branch.nodes.length} 条消息</div>
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0">
@@ -1681,47 +1309,20 @@ function renderRightSidebar() {
                   <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">${gIdx + 1}/${allGreetings.length}</span>
                   <button id="btn-phone-swipe-next" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
                 ` : ''}
-                ${appPreview ? '<button id="btn-phone-voice-reply" class="story-composer-action story-voice-reply-toggle" type="button"></button>' : ''}
-                ${openingVideo ? `<button id="phone-opening-video" class="story-composer-action" type="button" aria-label="${branch.playedOpeningVideo ? '重播' : '播放'}开场视频" title="${branch.playedOpeningVideo ? '重播' : '播放'}开场视频"><i data-lucide="play"></i></button>` : ''}
                 <button id="btn-phone-api-cfg" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 " title="配置真实 LLM API (可选)">
                   <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
                 </button>
-                ${appPreview ? `<details id="phone-story-menu" class="story-menu">
-                  <summary>故事</summary>
-                  <div class="story-menu-panel">
-                    <button id="phone-new-story" type="button">新建故事</button>
-                    ${char._aita?.active_release ? '<button id="phone-new-draft-story" type="button">新建草稿故事</button>' : ''}
-                    <div id="phone-story-list" aria-label="故事列表"></div>
-                    <div id="phone-story-feedback" aria-live="polite"></div>
-                  </div>
-                </details>` : `<button id="btn-phone-reset-chat" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="重置对话">
+                <button id="btn-phone-reset-chat" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="重置对话">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
-                </button>`}
+                </button>
               </div>
             </div>
 
-            ${appPreview ? `<div class="story-preview-status" aria-label="剧情状态">${storyPreviewStatus(latestStoryTurn)}</div>` : ''}
-            ${appPreview && branch.publishedSession ? `<div class="studio-progress">攻略目标 · ${escapeHtml(progressLabel)}</div>` : ''}
             <!-- Phone Chat Messages -->
             <div id="phone-chat-scroll" class="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-50 dark:bg-slate-950/80 text-xs">
-              <div class="${appPreview ? 'story-preview-messages' : 'space-y-3'}">
+              <div class="space-y-3">
               ${visibleNodes.map(node => {
         const isUser = node.role === 'user';
-        if (appPreview) {
-            if (isUser) return `<div class="story-preview-user">${escapeHtml(node.content)}</div>`;
-            const segments = playtestAudio.get(node.id);
-            const unlocks = playtestNodeUnlocks(node, char);
-            if (segments) return `<div data-voice-node="${node.id}">${renderVoiceSegments(segments, avatarHtml, char.data.name)}</div>${unlocks}`;
-            if (node.storyTurn) {
-                const text = storyPreviewBlocks(node.storyTurn, avatarHtml, char.data.name) +
-                    (node.audioUnavailable ? '<p class="story-preview-narration">本轮语音生成失败</p>' : '');
-                if (branch.publishedSession && node.storySequence > 0) {
-                    return `<div data-archived-voice="${node.storySequence}">${text}</div>${unlocks}`;
-                }
-                return text + unlocks;
-            }
-            if (node === opening) return '<div data-story-preview-opening class="story-preview-narration">正在加载开场…</div>';
-        }
         return `
                   <div class="flex flex-col ${isUser ? 'items-end' : 'items-start'} gap-1">
                     <div class="max-w-[88%] rounded-2xl px-3 py-2 leading-relaxed shadow-xs ${isUser ? 'bg-indigo-600 text-white rounded-br-sm' : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-sm'}">
@@ -1735,27 +1336,18 @@ function renderRightSidebar() {
                   </div>
                 `;
     }).join('')}
-                ${appPreview && activeReplies.has(branch.id) ? `<div data-streaming-branch="${branch.id}" aria-live="polite"></div>` : ''}
               </div>
             </div>
 
-            ${appPreview ? `<section id="published-suggestions-panel" class="story-suggestions" hidden>
-              <div><strong>回复建议</strong><button id="btn-published-refresh" type="button">换一批</button></div>
-              <div id="published-suggestion-rows" aria-live="polite"></div>
-            </section>` : ''}
             <!-- Phone Input Bar -->
             <div class="p-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-end gap-1.5 shrink-0">
-              ${appPreview ? `<button type="button" id="phone-keyboard-mode" class="story-composer-action story-input-mode" aria-label="切换到语音输入"></button>
-                <button type="button" id="phone-hold-to-talk" class="story-hold-to-talk" hidden>按住说话</button>` : ''}
               <textarea id="phone-chat-input" rows="1" placeholder="以「${escapeHtml(state.userName || '你')}」身份发送消息..." class="flex-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs resize-none max-h-24 focus:outline-none focus:ring-1 focus:ring-indigo-500"></textarea>
-              ${appPreview ? `
-                <button id="btn-published-draft" class="story-composer-action" type="button" aria-label="代我写" title="代我写" ${activeReplies.has(branch.id) ? 'disabled' : ''}><i data-lucide="pencil"></i></button>
-                <button id="btn-published-suggestions" class="story-composer-action" type="button" aria-label="回复建议" title="回复建议" aria-expanded="false" aria-controls="published-suggestions-panel" ${activeReplies.has(branch.id) ? 'disabled' : ''}><i data-lucide="sparkles"></i></button>` : ''}
               <button id="btn-phone-send" type="button" class="p-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shrink-0 transition-colors" title="发送">
                 <i data-lucide="send" class="w-3.5 h-3.5"></i>
               </button>
             </div>
           </div>
+          `}
         </div>
 
         <!-- Middle Horizontal Split Drag Handle -->
@@ -1763,12 +1355,85 @@ function renderRightSidebar() {
           <div class="w-10 h-0.5 rounded-full bg-slate-400 dark:bg-slate-600 group-hover:bg-indigo-500 transition-colors"></div>
         </div>
 
+        <div id="studio-history" style="display:contents"></div>
+      `;
+
+    if (!appPreview) {
+    // Auto-scroll phone chat to bottom
+        const chatScroll = document.getElementById('phone-chat-scroll');
+        if (chatScroll) {
+            chatScroll.scrollTop = branch.scrollTop ?? chatScroll.scrollHeight;
+            chatScroll.onscroll = () => {
+                if (chatScroll.isConnected) branch.scrollTop = chatScroll.scrollTop;
+            };
+        }
+
+        // Wire phone chat events
+        const inputEl = document.getElementById('phone-chat-input');
+        const sendBtn = document.getElementById('btn-phone-send');
+        inputEl.value = branch.composer ?? '';
+        fitPlaytestComposer(inputEl);
+        inputEl.addEventListener('input', () => {
+            branch.composer = inputEl.value;
+            fitPlaytestComposer(inputEl);
+        });
+        const doSend = () => {
+            const val = inputEl.value;
+            if (!val.trim() || activeReplies.has(branch.id)) return;
+            branch.composer = '';
+            inputEl.value = '';
+            sendChatMessage(char, val);
+        };
+        sendBtn.addEventListener('click', doSend);
+        inputEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                doSend();
+            }
+        });
+
+    }
+    const prevSwipe = document.getElementById('btn-phone-swipe-prev');
+    const nextSwipe = document.getElementById('btn-phone-swipe-next');
+    const applySwipe = delta => switchOpening(char, (gIdx + delta + allGreetings.length) % allGreetings.length);
+    if (prevSwipe) prevSwipe.addEventListener('click', () => applySwipe(-1));
+    if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
+
+    document.getElementById('btn-phone-reset-chat')?.addEventListener('click', () => {
+        for (const branch of Object.values(tree.branches)) {
+            if (Number(branch.openingId) !== gIdx) continue;
+            delete tree.branches[branch.id];
+        }
+        tree.cursors?.delete(gIdx);
+        activateOpening(tree, gIdx, greetings[gIdx]);
+        saveState();
+        renderRightSidebar();
+        showToast('已重置当前开场预览', 'success');
+    });
+
+    document.getElementById('btn-phone-api-cfg')?.addEventListener('click', () => {
+        if (ApiService.isOfficial) location.assign('/');
+        else location.hash = 'system-prompts';
+    });
+
+    function refreshTimeline() {
+        const activeIdx = branch.nodes.findIndex(n => n.id === tree.activeNodeId);
+        aside.querySelector('#studio-history').innerHTML = `
         <!-- Bottom Green Zone: Node-based Turn History & Branching Timeline -->
         <div id="right-bottom-zone" class="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900">
-          <div class="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+          <div class="relative px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
             <div class="flex items-center gap-1.5">
               <i data-lucide="git-branch" class="w-3.5 h-3.5 text-emerald-500"></i>
               <span class="text-xs font-semibold">轮次历史时间线</span>
+              ${appPreview ? `<details id="phone-story-menu" class="story-menu">
+                  <summary>故事</summary>
+                  <div class="story-menu-panel">
+                    <button id="phone-new-story" type="button">新建故事</button>
+                    ${char._aita?.active_release ? '<button id="phone-new-draft-story" type="button">新建草稿故事</button>' : ''}
+                    <div id="phone-story-list" aria-label="故事列表"></div>
+                    <div id="phone-story-feedback" aria-live="polite"></div>
+                  </div>
+                </details>` : ''}
             </div>
             <div class="flex items-center gap-1 overflow-x-auto">
               ${Object.values(tree.branches).filter(b => Number(b.openingId) === gIdx).map(b => {
@@ -1807,7 +1472,7 @@ function renderRightSidebar() {
                         ${replyId ? `<button type="button" data-copy-reply-id="${escapeHtml(replyId)}" aria-label="复制回复 ID" title="复制回复 ID" class="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"><i data-lucide="copy" class="h-3 w-3" aria-hidden="true"></i>ID</button>` : ''}
                         ${node.triggeredLore?.length ? `<span class="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-500 font-mono inline-flex items-center gap-0.5"><i data-lucide="book-open" class="w-2.5 h-2.5"></i>${node.triggeredLore.length}</span>` : ''}
                       </div>
-                      <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">${escapeHtml(formatMacros(node.content, char.data.name).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())}</p>
+                      <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">${escapeHtml((isUser ? node.content : studioReplyText(node.content, char)).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())}</p>
                     </div>
                     ${!branch.publishedSession || Number.isSafeInteger(node.storySequence) ? `<button type="button" data-fork-node="${escapeHtml(node.id)}" class="opacity-70 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-600 dark:text-indigo-300 shrink-0 transition-colors" title="从此轮次开启新分支">
                       分支
@@ -1818,154 +1483,52 @@ function renderRightSidebar() {
     }).join('')}
           </div>
         </div>
-      `;
+        `;
+        // Wire timeline node clicks & branch switching
+        aside.querySelectorAll('[data-switch-branch]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const bid = btn.getAttribute('data-switch-branch');
+                tree.activeBranchId = bid;
+                const b = tree.branches[bid];
+                if (b && b.nodes.length > 0) tree.activeNodeId = b.nodes[b.nodes.length - 1].id;
+                saveState();
+                renderRightSidebar();
+            });
+        });
 
-    // Auto-scroll phone chat to bottom
-    const chatScroll = document.getElementById('phone-chat-scroll');
-    bindPlaytestVoice(aside);
-    if (chatScroll) {
-        chatScroll.scrollTop = branch.scrollTop ?? chatScroll.scrollHeight;
-        chatScroll.onscroll = () => {
-            if (chatScroll.isConnected) branch.scrollTop = chatScroll.scrollTop;
-        };
+        aside.querySelectorAll('[data-jump-node]').forEach(el => {
+            el.addEventListener('click', (e) => {
+                if (e.target.closest('[data-fork-node]')) return;
+                tree.activeNodeId = el.getAttribute('data-jump-node');
+                saveState();
+                renderRightSidebar();
+            });
+        });
+
+        aside.querySelectorAll('[data-fork-node]').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                btn.disabled = true;
+                try { await forkBranchFromNode(char, tree.activeBranchId, btn.getAttribute('data-fork-node')); } finally { btn.disabled = false; }
+            });
+        });
+
+        aside.querySelectorAll('[data-copy-reply-id]').forEach(button => {
+            button.addEventListener('click', event => {
+                event.stopPropagation();
+                void copyToClipboard(button.dataset.copyReplyId);
+            });
+        });
+
+        bindPlaytestStories(aside, char, tree, branch, gIdx);
+        window.lucide?.createIcons();
     }
-
-    // Wire phone chat events
-    const inputEl = document.getElementById('phone-chat-input');
-    const sendBtn = document.getElementById('btn-phone-send');
-    const showKeyboard = bindPlaytestInput(aside, branch, inputEl, sendBtn);
-    bindStoryAssistance(aside, char, branch, inputEl, visibleNodes, showKeyboard);
-    inputEl.value = branch.composer ?? '';
-    fitPlaytestComposer(inputEl);
-    inputEl.addEventListener('input', () => {
-        branch.composer = inputEl.value;
-        fitPlaytestComposer(inputEl);
-    });
-    const doSend = () => {
-        const val = inputEl.value;
-        if (!val.trim() || activeReplies.has(branch.id)) return;
-        branch.composer = '';
-        inputEl.value = '';
-        sendChatMessage(char, val);
-    };
-    sendBtn.addEventListener('click', doSend);
-    inputEl.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            doSend();
-        }
-    });
-
-    const prevSwipe = document.getElementById('btn-phone-swipe-prev');
-    const nextSwipe = document.getElementById('btn-phone-swipe-next');
-    const applySwipe = delta => switchOpening(char, (gIdx + delta + allGreetings.length) % allGreetings.length);
-    if (prevSwipe) prevSwipe.addEventListener('click', () => applySwipe(-1));
-    if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
-
-    bindPlaytestStories(aside, char, tree, branch, gIdx);
-    bindPlaytestOpeningVideo(aside, branch, openingVideo);
-    aside.querySelectorAll('[data-node-video]').forEach(trigger => {
-        trigger.onclick = () => showPlaytestVideo(aside, nodeVideoPath(char, branch, trigger.dataset.nodeVideo),
-            '节点视频', false, trigger);
-    });
-    if (appPreview) showPlaytestSceneIdle(aside, char, branch, latestStoryTurn?.scene?.[0] ?? openingSceneName(opening?.content));
-    if (!ApiService.isOfficial && branch.publishedSession) {
-        restorePublishedVoice(aside, branch.publishedSession, visibleNodes, avatarHtml, char.data.name);
-    }
-    document.getElementById('btn-phone-reset-chat')?.addEventListener('click', () => {
-        for (const branch of Object.values(tree.branches)) {
-            if (Number(branch.openingId) !== gIdx) continue;
-            delete tree.branches[branch.id];
-            for (const node of branch.nodes) {
-                for (const segment of playtestAudio.get(node.id) ?? []) {
-                    if (segment.url) URL.revokeObjectURL(segment.url);
-                }
-                playtestAudio.delete(node.id);
-            }
-        }
-        tree.cursors?.delete(gIdx);
-        activateOpening(tree, gIdx, greetings[gIdx]);
-        saveState();
-        renderRightSidebar();
-        showToast('已重置当前开场预览', 'success');
-    });
-
-    const voiceReplyToggle = aside.querySelector('#btn-phone-voice-reply');
-    if (voiceReplyToggle) {
-        const updateToggle = () => {
-            const enabled = branch.voiceReply ?? Boolean(branch.publishedSession);
-            voiceReplyToggle.setAttribute('aria-pressed', String(enabled));
-            voiceReplyToggle.setAttribute('aria-label', '语音回复');
-            voiceReplyToggle.title = enabled ? '当前为语音回复，点击切换到文字' : '当前为文字回复，点击切换到语音';
-            voiceReplyToggle.innerHTML = `<i data-lucide="${enabled ? 'volume-2' : 'volume-x'}" aria-hidden="true"></i>`;
-            window.lucide?.createIcons();
-        };
-        updateToggle();
-        voiceReplyToggle.onclick = () => {
-            branch.voiceReply = !(branch.voiceReply ?? Boolean(branch.publishedSession));
-            saveState();
-            updateToggle();
-            showToast(branch.voiceReply ? '下一轮使用语音回复' : '下一轮使用文字回复');
-        };
-    }
-
-    document.getElementById('btn-phone-api-cfg').addEventListener('click', () => {
-        if (ApiService.isOfficial) location.assign('/');
-        else location.hash = 'system-prompts';
-    });
-
-    // Wire timeline node clicks & branch switching
-    aside.querySelectorAll('[data-switch-branch]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const bid = btn.getAttribute('data-switch-branch');
-            tree.activeBranchId = bid;
-            const b = tree.branches[bid];
-            if (b && b.nodes.length > 0) tree.activeNodeId = b.nodes[b.nodes.length - 1].id;
-            saveState();
-            renderRightSidebar();
-        });
-    });
-
-    aside.querySelectorAll('[data-jump-node]').forEach(el => {
-        el.addEventListener('click', (e) => {
-            if (e.target.closest('[data-fork-node]')) return;
-            tree.activeNodeId = el.getAttribute('data-jump-node');
-            saveState();
-            renderRightSidebar();
-        });
-    });
-
-    aside.querySelectorAll('[data-fork-node]').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            btn.disabled = true;
-            try { await forkBranchFromNode(char, tree.activeBranchId, btn.getAttribute('data-fork-node')); } finally { btn.disabled = false; }
-        });
-    });
-
-    aside.querySelectorAll('[data-copy-reply-id]').forEach(button => {
-        button.addEventListener('click', event => {
-            event.stopPropagation();
-            void copyToClipboard(button.dataset.copyReplyId);
-        });
-    });
-
-    const openingElement = aside.querySelector('[data-story-preview-opening]');
-    if (openingElement && opening) {
-        const scroller = aside.querySelector('#phone-chat-scroll');
-        const status = aside.querySelector('.story-preview-status');
-        void fetchStoryOpening(char, branch.openingId ?? 0, opening.content).then(turn => {
-            if (!openingElement.isConnected) return;
-            openingElement.classList.remove('story-preview-narration');
-            openingElement.innerHTML = storyPreviewBlocks(turn, avatarHtml, char.data.name);
-            if (!latestStoryTurn) {
-                status.innerHTML = storyPreviewStatus(turn);
-                showPlaytestSceneIdle(aside, char, branch, turn.scene?.[0]);
-            }
-            window.lucide?.createIcons();
-            scroller.scrollTop = branch.scrollTop ?? scroller.scrollHeight;
-        }).catch(error => {
-            if (openingElement.isConnected) openingElement.textContent = error.message;
+    refreshTimeline();
+    if (appPreview) {
+        const frame = aside.querySelector('#studio-reader');
+        fitReaderViewport(frame);
+        mountStudioReader(frame, char, tree, branch, gIdx, visibleNodes, refreshTimeline).catch(error => {
+            if (frame.isConnected) frame.contentDocument.body.textContent = error.message;
         });
     }
 
@@ -2179,50 +1742,16 @@ function renderTopNav() {
 }
 
 function renderSidebar() {
-    const titleEl = document.getElementById('sidebar-title');
-    const tagFiltersEl = document.getElementById('sidebar-tag-filters');
     const listEl = document.getElementById('sidebar-list');
     const searchEl = document.getElementById('sidebar-search');
-    const countLabelEl = document.getElementById('sidebar-count-label');
     if (searchEl.value !== state.searchQuery) searchEl.value = state.searchQuery;
 
     const q = (state.searchQuery || '').trim().toLowerCase();
 
     if (state.mode === 'characters') {
-        titleEl.textContent = '作品库';
-        // Collect top tags
-        const tagCounts = {};
-        state.characters.forEach(c => (c.data.tags || []).forEach(t => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
-        const allTags = Object.keys(tagCounts).slice(0, 10);
-        const tagBtn = document.getElementById('btn-toggle-tag-drawer');
-        const tagLbl = document.getElementById('tag-drawer-label');
-        if (tagBtn && tagLbl) {
-            tagBtn.classList.remove('hidden');
-            if (state.activeTagFilter) {
-                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 text-white font-medium transition-colors';
-                tagLbl.textContent = state.activeTagFilter;
-            } else if (state.tagDrawerOpen) {
-                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-medium transition-colors';
-                tagLbl.textContent = '收起';
-            } else {
-                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium transition-colors';
-                tagLbl.textContent = '筛选';
-            }
-        }
-        if (state.tagDrawerOpen || state.activeTagFilter) {
-            tagFiltersEl.innerHTML = allTags.map(t => {
-                const active = state.activeTagFilter === t;
-                return `<button type="button" data-tag-filter="${escapeHtml(t)}" class="px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${active ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'}">#${escapeHtml(t)}</button>`;
-            }).join('');
-        } else {
-            tagFiltersEl.innerHTML = '';
-        }
-
         const filtered = state.characters.filter(c => {
             const d = c.data;
-            const matchesQ = !q || getCharacterWorldGroup(c).name.toLowerCase().includes(q) || (d.name || '').toLowerCase().includes(q) || (d.tags || []).some(t => t.toLowerCase().includes(q));
-            const matchesTag = !state.activeTagFilter || (d.tags || []).includes(state.activeTagFilter);
-            return matchesQ && matchesTag;
+            return !q || getCharacterWorldGroup(c).name.toLowerCase().includes(q) || (d.name || '').toLowerCase().includes(q) || (d.tags || []).some(t => t.toLowerCase().includes(q));
         });
 
         if (filtered.length === 0) {
@@ -2230,7 +1759,6 @@ function renderSidebar() {
             return;
         }
 
-        if (countLabelEl) countLabelEl.textContent = `${filtered.length} 张`;
         const sel = getSelectedCharacter();
         const renderCharCardItem = (c) => {
             const isSel = !activeWork && !activeWorkBook && sel && sel._id === c._id;
@@ -2273,12 +1801,7 @@ function renderSidebar() {
         }
         listEl.scrollTop = previousScroll;
     } else {
-        titleEl.textContent = '世界书库';
-        tagFiltersEl.innerHTML = '';
-        const tagBtn = document.getElementById('btn-toggle-tag-drawer');
-        if (tagBtn) tagBtn.classList.add('hidden');
         const filtered = state.lorebooks.filter(l => !q || (l.name || '').toLowerCase().includes(q) || (l.description || '').toLowerCase().includes(q));
-        if (countLabelEl) countLabelEl.textContent = `${filtered.length} 本`;
         if (filtered.length === 0) {
             listEl.innerHTML = '<div class="text-center py-10 px-4 text-xs text-slate-400">没有匹配的世界书</div>';
             return;
@@ -5344,39 +4867,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     document.getElementById('sidebar-backdrop').addEventListener('click', () => toggleMobileSidebar(false));
     document.getElementById('modal-close').addEventListener('click', closeModal);
-    document.getElementById('btn-toggle-tag-drawer').addEventListener('click', () => {
-        if (state.activeTagFilter) {
-            state.activeTagFilter = '';
-            state.tagDrawerOpen = false;
-        } else {
-            state.tagDrawerOpen = !state.tagDrawerOpen;
-        }
-        renderSidebar();
-        if (window.lucide) lucide.createIcons();
-    });
     document.getElementById('sidebar-search').addEventListener('input', (e) => {
         state.searchQuery = e.target.value;
-        renderSidebar();
-        if (window.lucide) lucide.createIcons();
-    });
-
-    document.getElementById('sidebar-tag-filters').addEventListener('click', (e) => {
-        const scopeBtn = e.target.closest('#btn-toggle-lore-scope');
-        if (scopeBtn) {
-            state.loreScopeToChar = !state.loreScopeToChar;
-            const selChar = getSelectedCharacter();
-            const charLores = getCharacterLorebooks(selChar);
-            if (state.loreScopeToChar && charLores.length > 0 && !charLores.some(l => l._id === state.selectedLoreId)) {
-                state.selectedLoreId = charLores[0]._id;
-            }
-            saveState();
-            renderAll();
-            return;
-        }
-        const btn = e.target.closest('[data-tag-filter]');
-        if (!btn) return;
-        const tag = btn.getAttribute('data-tag-filter');
-        state.activeTagFilter = state.activeTagFilter === tag ? '' : tag;
         renderSidebar();
         if (window.lucide) lucide.createIcons();
     });
@@ -5619,14 +5111,11 @@ async function renderWorkPage(main) {
     doc.documentElement.lang='zh-CN';
     doc.body.style.margin='0';
     doc.body.id='root';
-    const styles=doc.createElement('link');
-    styles.rel='stylesheet';
-    styles.href='/css/aita-tavernforge-h5.css';
     const client=doc.createElement('script');
-    client.src='/scripts/aita-tavernforge-h5.js';
+    client.src='/scripts/aita-tavernforge-reader.js';
     client.onload=()=>{ if(page.isConnected) preview(); };
     client.onerror=()=>{ doc.body.textContent='H5 预览加载失败，请检查工作台资源。'; };
-    doc.head.append(styles,client);
+    doc.head.append(client);
     const targets=new Map();
     function preview() {
         const lead=get('[data-lead]');
@@ -5649,7 +5138,6 @@ async function renderWorkPage(main) {
         });
         frame.contentWindow.renderStudioWork({
             rows, cover:draft.poster ? ApiService.characterMediaPath('work_poster',draft.poster) : undefined,
-            back:()=>get('[data-field="title"]').focus(),
             pick:(id,opening)=>{
                 const item=targets.get(id);
                 if (!item) return;
