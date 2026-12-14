@@ -286,7 +286,9 @@ async function listStories({ env, identity, request }: RouteContext) {
     const provided = body.character_id;
     const id = typeof provided === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/u.test(provided)
         ? provided : (await resolveCharacter(env, provided)).id;
-    const rows = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt, character_id, main_chat, fork_sequence
+    const rows = await env.DB.prepare(`SELECT id AS session, title, updated_at AS updatedAt, character_id, main_chat, fork_sequence,
+        (SELECT json_extract(t.turn_json, '$.opening_id') FROM liveavatar_story_transcript t
+            WHERE t.session_id = liveavatar_story_turns.id AND t.sequence = 0) AS opening_id
         FROM liveavatar_story_turns WHERE owner = ? AND character_id = ? ORDER BY updated_at DESC, id ASC`)
         .bind(identity.diagnosticId, id).all<{ session: string; title: string; updatedAt: number }>();
     if (!rows.results.length && body.character_id !== undefined) await resolveCharacter(env, id);

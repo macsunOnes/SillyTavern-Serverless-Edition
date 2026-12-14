@@ -299,6 +299,8 @@ it('keeps stories per character, and restores inherited scenes without action se
     expect(catalog.characters[1].openings.map((item: { title: string }) => item.title)).toEqual(['御书房', '汴州灾民营']);
     const created = JSON.parse((await send('start', { character_id: 'suwantang', opening_id: '1' })).data);
     const { session } = created;
+    expect(JSON.parse((await send('list', { character_id: 'suwantang' })).data).sessions)
+        .toContainEqual(expect.objectContaining({ session, opening_id: '1' }));
     const say = await send('say', { session, text: '看一下账册。' });
     const sameScene = JSON.parse(say.data.trim().split('\n').at(-1)!);
     expect(sameScene).toMatchObject({ type: 'final', turn: { scene: ['汴州灾民营', '夜', '烛火微暖'],
