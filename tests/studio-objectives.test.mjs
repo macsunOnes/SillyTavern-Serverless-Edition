@@ -234,6 +234,14 @@ test('canvas restores only the selected opening and keeps objective rewards when
     render(body, char, 1);
     await new Promise(resolve => setTimeout(resolve, 0));
     const get = s => body.querySelector(s);
+    const openings = body.querySelectorAll('.studio-openings button');
+    assert.equal(openings.length, 2);
+    assert.equal(openings[0].querySelector('.opening-art').textContent, '井');
+    assert.equal(openings[0].getAttribute('aria-pressed'), 'false');
+    assert.equal(openings[1].getAttribute('aria-pressed'), 'true');
+    assert.equal(openings[1].querySelector('strong').textContent, '营地');
+    assert.equal(openings[1].querySelector('small').textContent, '秋夜 · 篝火');
+    assert.equal(openings[1].querySelector('em').textContent, '私语');
     assert.equal(get('[data-rule="wrong"]'), null);
     assert.equal(get('[data-graph] [data-kind="scene_idle"]').dataset.asset, 'idle');
     assert.equal(get('[data-graph] [data-kind="node_video"]').dataset.asset, 'clip');

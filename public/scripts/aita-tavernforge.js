@@ -1957,7 +1957,7 @@ function renderCharacterEditor(container, char) {
 
     container.innerHTML = `
         <!-- Character Header -->
-        <div class="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 pt-4 pb-0 shrink-0">
+        <div class="studio-character-header bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 pt-4 pb-0 shrink-0">
           <div class="flex flex-wrap items-center justify-between gap-3 pb-4">
             <div class="flex items-center gap-3.5 min-w-0">
               <div class="relative group cursor-pointer shrink-0" id="btn-change-avatar" title="${ApiService.isOfficial ? '点击更换头像' : '点击更换封面'}">
@@ -1972,14 +1972,14 @@ function renderCharacterEditor(container, char) {
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20">V2 Spec</span>
                 </div>
                 <div class="flex items-center gap-3 mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  <span>作者: <strong class="text-slate-700 dark:text-slate-200 font-medium">${escapeHtml(d.creator || '未知')}</strong></span>
-                  <span>•</span>
+                  <span class="studio-author">作者: <strong class="text-slate-700 dark:text-slate-200 font-medium">${escapeHtml(d.creator || '未知')}</strong></span>
+                  <span class="studio-author">•</span>
                   <span>总估算: <strong id="char-total-tokens" class="font-mono text-indigo-600 dark:text-indigo-400">${totalTokens}</strong> tokens</span>
                 </div>
               </div>
             </div>
 
-            <div class="flex items-center gap-1.5 flex-wrap">
+            <div class="studio-actions flex items-center gap-1.5 flex-wrap">
               ${ApiService.isOfficial ? `<button id="studio-save" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" ${studioActionRunning ? 'disabled' : ''}>保存角色</button>` : `
                 <button id="studio-save" type="button" class="studio-save" ${studioActionRunning ? 'disabled' : ''}>保存草稿</button>
                 <span id="studio-draft-status" class="text-xs text-slate-500" aria-live="polite"></span>
@@ -2009,7 +2009,7 @@ function renderCharacterEditor(container, char) {
           <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
             ${tabs.map(t => {
         const active = state.charTab === t.id;
-        return `<button type="button" data-char-tab="${t.id}" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${active ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"><i data-lucide="${t.icon}" class="w-3.5 h-3.5"></i><span>${escapeHtml(t.label)}</span></button>`;
+        return `<button type="button" data-char-tab="${t.id}" aria-pressed="${active}" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${active ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"><i data-lucide="${t.icon}" class="w-3.5 h-3.5"></i><span>${escapeHtml(t.label)}</span></button>`;
     }).join('')}
           </div>
         </div>
@@ -2681,9 +2681,25 @@ function openingCards(host, char, index) {
         button.setAttribute('aria-pressed', String(i === index));
         const [place, time, mood] = /^\s*<场景>([^<]+)<\/场景>/u.exec(text)?.[1].split(/[|｜]/u) ?? [];
         const id = media?.[i]?.image_asset;
-        button.innerHTML = (id ? '<img alt="" src="' + escapeHtml(ApiService.characterMediaPath('opening_image',id)) + '">' : '')
-            + '<span>' + (i ? '备选 ' + i : '主开场') + '</span><strong>' + escapeHtml(place || '未设置场景')
-            + '</strong><small>' + escapeHtml([time,mood].filter(Boolean).join(' · ') || '待填写') + '</small><em></em>';
+        const title = place || '未设置场景';
+        const subtitle = [time, mood].filter(Boolean).join(' · ') || '待填写';
+        button.innerHTML = `
+            <span class="opening-art" aria-hidden="true"></span>
+            <span class="opening-copy">
+                <span class="opening-kind">${i ? '备选 ' + i : '主开场'}</span>
+                <strong>${escapeHtml(title)}</strong>
+                <small>${escapeHtml(subtitle)}</small>
+                <em></em>
+            </span>
+            <span class="opening-tick" aria-hidden="true">✓</span>`;
+        const art = button.querySelector('.opening-art');
+        art.textContent = Array.from(title)[0];
+        if (id) {
+            const image = document.createElement('img');
+            image.alt = '';
+            image.onload = () => art.replaceChildren(image);
+            image.src = ApiService.characterMediaPath('opening_image', id);
+        }
         button.onclick = () => switchOpening(char, i);
         cards.append(button);
     });
@@ -3955,7 +3971,9 @@ function mountOpeningWorkspace(body, char, first) {
                 for (const {tag,i,input} of controls) {
                     input.value = tags.find(m => m[1] === tag)[2].split(/[|｜]/u)[i];
                 }
-                const active = layout.querySelector('[aria-pressed=true]');
+                const active = layout.querySelector('.studio-openings [aria-pressed=true]');
+                const art = active.querySelector('.opening-art');
+                if (!art.querySelector('img')) art.textContent = Array.from(controls[0].input.value)[0] || '未';
                 active.querySelector('strong').textContent = controls[0].input.value;
                 active.querySelector('small').textContent = controls[1].input.value + ' · ' + controls[2].input.value;
             }
