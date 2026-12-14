@@ -34,7 +34,7 @@
         return state;
     }
 
-    globalThis.aitaPlotBoard = function ({ graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button, api, picker, kinds, selectAsset, toast }) {
+    globalThis.aitaPlotBoard = function ({ graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button, newGoal, newNode, api, picker, kinds, selectAsset, toast }) {
         const store = session(api, char, index);
         const toolbar = make(graph, 'div', 'flow-tools');
         const view = make(graph, 'div', 'flow-view');
@@ -56,10 +56,11 @@
                 box.classList.add('flow-' + tile.dataset.kind);
             } else tile.title = '拖动移动 · 点击编辑';
             box.append(tile);
-            const item = { key, box, tile, type, link, x, y, baseX: x, baseY: y };
+            const item = { key, box, tile, type, link, x, y };
             nodes.set(key, item);
             item.edit = tile.onclick;
             tile.onclick = () => inspect(item);
+            tile.ondblclick = () => panel.querySelector('.flow-head button')?.click();
             for (const side of ['in', 'out']) {
                 if (side === 'in' ? type === 'start' : type === 'asset') continue;
                 const port = make(box, 'span', 'flow-port flow-' + side);
@@ -85,6 +86,16 @@
             slotMap.set(tile.dataset.kind, tile);
             wire(origin, node('slot.' + tile.dataset.kind, tile, 240 + i * 232, 0, 'asset'));
         });
+        const scene = slotMap.get('opening_image')?.assetInfo;
+        const poster = make(start, 'span', 'flow-poster', '暂无场景图');
+        start.prepend(poster);
+        if (scene) {
+            const image = make(poster, 'img', '');
+            image.alt = '';
+            image.onload = () => poster.replaceChildren(image);
+            image.onerror = () => { image.remove(); poster.textContent = '场景图不可用'; };
+            image.src = api.characterMediaPath('opening_image', scene.id);
+        }
         let previous = origin, row = 200;
         for (const link of links) {
             const { line, goal, rule, award } = link;
@@ -128,7 +139,9 @@
             const { x, y, zoom } = camera;
             stage.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + zoom + ')';
             view.style.backgroundPosition = x + 'px ' + y + 'px';
-            view.style.backgroundSize = 22 * zoom + 'px ' + 22 * zoom + 'px';
+            const grid = Math.max(18, 32 * zoom);
+            view.style.backgroundSize = grid + 'px ' + grid + 'px';
+            anchorPanel();
             percent.textContent = Math.round(zoom * 100) + '%';
         }
         function draw() {
@@ -143,6 +156,51 @@
                 } else curve(p, a, b);
             });
             paint();
+        }
+        // Pack siblings using the occupied height in each column. Shared nodes
+        // have one layout parent, but keep every binding in the wire layer.
+        function arrange() {
+            const seen = new Set();
+            const children = new Map();
+            for (const { from, to } of wires) {
+                if (!children.has(from)) children.set(from, []);
+                children.get(from).push(to);
+            }
+            function branch(item, depth) {
+                seen.add(item);
+                const points = [], bottom = new Map(), centers = [];
+                for (const next of children.get(item) || []) {
+                    if (seen.has(next)) continue;
+                    const group = branch(next, depth + 1);
+                    let offset = 0;
+                    for (const p of group) {
+                        if (bottom.has(p.col)) offset = Math.max(offset, bottom.get(p.col) + 40 - p.y);
+                    }
+                    for (const p of group) {
+                        p.y += offset;
+                        bottom.set(p.col, Math.max(bottom.get(p.col) ?? 0, p.y + p.height));
+                        points.push(p);
+                    }
+                    centers.push(group[0].y + group[0].height / 2);
+                }
+                const height = item.box.offsetHeight;
+                const mid = centers.length ? (centers[0] + centers.at(-1)) / 2 : height / 2;
+                return [{ item, col: depth, y: mid - height / 2, height }, ...points];
+            }
+            // The longest branches sit on opposite edges, leaving the middle
+            // columns available for portrait previews.
+            children.get(origin)?.sort((a, b) => Number(b.type === 'step') - Number(a.type === 'step'));
+            const points = branch(origin, 0);
+            let shelf = Math.max(...points.map(p => p.y + p.height)) + 64;
+            for (const p of points) {
+                p.item.x = p.col * 264;
+                p.item.y = p.y;
+            }
+            for (const n of nodes.values()) if (!seen.has(n)) {
+                n.x = 264;
+                n.y = shelf;
+                shelf += n.box.offsetHeight + 40;
+            }
         }
         function fit() {
             const all = [...nodes.values()];
@@ -170,7 +228,7 @@
         button(toolbar, '＋', () => { zoomAt(camera.zoom * 1.2); save(); });
         button(toolbar, '适应', () => { fit(); save(); });
         button(toolbar, '自动排版', () => {
-            nodes.forEach(n => { n.x = n.baseX; n.y = n.baseY; });
+            closePanel(); dismissMenu(); arrange();
             fit(); save();
         });
         const kindsList = make(toolbar, 'select', 'pc-tool');
@@ -201,10 +259,11 @@
             });
         });
         button(toolbar, '保存布局', save);
-        make(graph, 'div', 'flow-hint', '拖空白平移 · 滚轮缩放 · 从圆点拖到目标节点连线 · 点击节点编辑 · 虚线为待补素材');
+        make(graph, 'div', 'flow-hint', '拖空白平移 · 滚轮缩放 · 拖线到空白处添加关联 · 单击查看参数 · 双击编辑 · 虚线为待补素材');
         view.inert = toolbar.inert = true;
         store.ready.then(() => {
             if (!view.isConnected) return;
+            arrange();
             const layout = store.layout;
             if (layout) {
                 for (const { key, x, y, prompt } of layout.nodes) {
@@ -222,15 +281,126 @@
             status.textContent = store.status || (layout ? '已恢复布局' : '默认布局');
         }).catch(err => { status.textContent = err.message; fit(); view.inert = false; });
 
-        const panel = make(graph, 'section', 'flow-panel');
+        const panel = make(view, 'section', 'flow-panel');
         panel.hidden = true;
-        graph.insertBefore(panel, view);
+        const menu = make(view, 'div', 'flow-menu');
+        menu.hidden = true;
+        let selected;
+        const bound = (v, max) => Math.max(8, Math.min(v, max - 8));
+        function anchorPanel() {
+            if (!selected) return;
+            const { x, y, zoom } = camera;
+            const left = x + selected.x * zoom;
+            const top = y + selected.y * zoom;
+            const width = selected.box.offsetWidth * zoom, height = selected.box.offsetHeight * zoom;
+            const w = panel.offsetWidth, h = panel.offsetHeight;
+            const cx = left + (width - w) / 2, cy = top + (height - h) / 2;
+            const candidates = [[cx, top - h - 14], [cx, top + height + 14], [left + width + 14, cy], [left - w - 14, cy],
+                [0, 0], [view.clientWidth - w, 0], [0, view.clientHeight - h], [view.clientWidth - w, view.clientHeight - h]];
+            const rects = Array.from(nodes.values(), n => ({
+                left: x + n.x * zoom, top: y + n.y * zoom, width: n.box.offsetWidth * zoom, height: n.box.offsetHeight * zoom,
+                weight: n === selected ? 1000 : 1,
+            }));
+            let min = Infinity;
+            for (const [u, v] of candidates) {
+                const a = bound(u, view.clientWidth - w), b = bound(v, view.clientHeight - h);
+                let cost = Math.hypot(a - cx, b - cy);
+                for (const r of rects) {
+                    const dx = Math.min(a + w, r.left + r.width) - Math.max(a, r.left);
+                    const dy = Math.min(b + h, r.top + r.height) - Math.max(b, r.top);
+                    cost += Math.max(0, dx) * Math.max(0, dy) * r.weight;
+                }
+                if (cost >= min) continue;
+                min = cost;
+                panel.style.left = a + 'px';
+                panel.style.top = b + 'px';
+            }
+        }
+        function dismissMenu() {
+            menu.hidden = true;
+            preview.removeAttribute('d');
+        }
+        function offer(g, point) {
+            closePanel();
+            const source = g.item;
+            const x = (point.x - camera.x) / camera.zoom, y = (point.y - camera.y) / camera.zoom;
+            menu.replaceChildren();
+            menu.scrollTop = 0;
+            const header = make(menu, 'div', 'flow-head');
+            make(header, 'strong', '', g.side === 'out' ? '从此节点连接' : '选择上游节点');
+            button(header, '关闭', dismissMenu);
+            function option(title, hint, run) {
+                const btn = button(menu, '', () => { dismissMenu(); run(); }, 'flow-choice');
+                make(btn, 'strong', '', title);
+                make(btn, 'small', '', hint);
+            }
+            function slot(kind) {
+                const dest = wires.find(w => w.from === source && w.to.tile.dataset.kind === kind)?.to;
+                if (!dest) return;
+                option(kinds[kind][0], dest.tile.assetInfo ? '查看或更换已绑定素材' : '从素材库选择或上传', () => {
+                    dest.edit();
+                });
+            }
+            if (g.side === 'out') {
+                if (source === origin) {
+                    slot('opening_image'); slot('scene_idle'); slot('opening_video');
+                    option('攻略目标', '添加里程碑', () => newGoal());
+                    option('好感节点', '按好感阈值触发', () => newNode('affinity_crosses'));
+                    option('到达地点', '按地点触发', () => newNode('enter_scene'));
+                } else if (source.type === 'step') {
+                    option('下一里程碑', '插入当前目标之后', () => newGoal(source.link.rule.id));
+                    option('目标成就', '编辑里程碑与奖励', source.edit);
+                } else if (source.type === 'event') {
+                    slot('node_video');
+                    option('剧情成就', '在节点参数中设置关联', source.edit);
+                } else if (source.type === 'award') {
+                    const options = ['reward_card', 'reward_video', 'reward_voice'];
+                    if (!source.link.goal) options.push('achievement_badge');
+                    for (const kind of options) option(kinds[kind][0], kind === 'achievement_badge' ? '设置成就展示图' : '选取素材并关联奖励', () => {
+                        picker(kind, kinds[kind][0], null, async asset => {
+                            if (!view.isConnected) throw new Error('请重新选择开场。');
+                            const key = 'loose.' + kind + '.' + asset.id;
+                            const candidate = { type: 'asset', tile: { assetInfo: asset, dataset: { kind } } };
+                            if (!operation(source, candidate)) throw new Error('该素材已关联或成就奖励已满。');
+                            loose(asset, x, y);
+                            draw(); save();
+                            await connect(g, nodes.get(key));
+                        });
+                    });
+                }
+            }
+            for (const other of nodes.values()) {
+                const [from, to] = pair(g, other);
+                if (!operation(from, to) || wires.some(w => w.from === from && w.to === to)) continue;
+                option(other.tile.querySelector('strong').textContent, '连接已有 · ' + other.tile.querySelector('.pc-label').textContent, () => void connect(g, other));
+            }
+            if (!menu.querySelector('.flow-choice')) option('查看节点', '当前没有其他兼容连接', () => inspect(source));
+            menu.hidden = false;
+            const left = bound(point.x + 10, view.clientWidth - menu.offsetWidth);
+            const top = bound(point.y - 20, view.clientHeight - menu.offsetHeight);
+            menu.style.left = left + 'px';
+            menu.style.top = top + 'px';
+            const fixed = port(source, g.side === 'out');
+            const endpoint = { x: (left + (g.side === 'in' ? menu.offsetWidth : 0) - camera.x) / camera.zoom, y: (top + 24 - camera.y) / camera.zoom };
+            if (g.side === 'out') curve(preview, fixed, endpoint);
+            else curve(preview, endpoint, fixed);
+            menu.querySelector('.flow-choice').focus({ preventScroll: true });
+        }
+        view.tabIndex = 0;
+        view.onkeydown = e => {
+            if (e.key !== 'Escape') return;
+            dismissMenu(); closePanel();
+            view.focus({ preventScroll: true });
+        };
+
         function closePanel() {
+            selected = null;
             panel.hidden = true;
             nodes.forEach(n => n.box.classList.remove('flow-selected'));
         }
         function inspect(item) {
             closePanel();
+            selected = item;
             item.box.classList.add('flow-selected');
             panel.replaceChildren();
             panel.hidden = false;
@@ -239,6 +409,7 @@
             const head = make(panel, 'div', 'flow-head');
             make(head, 'strong', '', title + ' · ' + tile.querySelector('strong').textContent);
             button(head, type === 'asset' ? '预览与更换' : '编辑参数', () => {
+                closePanel();
                 if (type === 'start') document.querySelector('[data-char-tab="dialogue"]').click();
                 else item.edit();
             });
@@ -279,7 +450,7 @@
                 input.disabled = !ready;
                 make(panel, 'small', '', '随个人布局保存，仅供创作参考。');
             }
-            panel.scrollIntoView({ block: 'nearest' });
+            anchorPanel();
         }
 
         // Edges project existing Studio bindings. Never serialize a second story graph.
@@ -355,6 +526,8 @@
         }
         const find = el => nodes.get(el?.closest('.flow-node')?.dataset.key);
         view.onwheel = e => {
+            if (e.target.closest('.flow-panel,.flow-menu')) return;
+            dismissMenu();
             e.preventDefault();
             if (gesture || !ready) return;
             const { x, y } = local(e);
@@ -363,15 +536,18 @@
         };
         view.ondragstart = e => e.preventDefault();
         view.addEventListener('click', e => {
-            if (suppress) { e.stopPropagation(); e.preventDefault(); suppress = false; }
+            if (suppress && !e.target.closest('.flow-menu,.flow-panel')) { e.stopPropagation(); e.preventDefault(); suppress = false; }
         }, true);
         view.onpointerdown = e => {
+            if (e.target.closest('.flow-panel,.flow-menu')) return;
+            dismissMenu();
             if (gesture || !ready || e.button > 1 || e.target.closest('.pc-insert,.pc-tool')) return;
             suppress = false;
             const item = e.button === 1 ? null : find(e.target);
             const side = item && e.target.dataset.side;
             const subject = item || camera;
             gesture = { id: e.pointerId, item, side, subject, x: subject.x, y: subject.y, start: local(e) };
+            if (side || !item || item !== selected) closePanel();
             if (side) nodes.forEach(n => {
                 if (operation(...pair(gesture, n))) n.box.classList.add('flow-compatible');
             });
@@ -384,6 +560,7 @@
             const { x, y } = local(e);
             const dx = x - g.start.x, dy = y - g.start.y;
             if (!suppress && Math.hypot(dx, dy) < 4) return;
+            if (!suppress && selected) closePanel();
             suppress = true;
             if (g.side) {
                 const out = g.side === 'out';
@@ -409,7 +586,9 @@
             }
             if (g.side) {
                 const el = document.elementFromPoint(e.clientX, e.clientY);
-                if (el && view.contains(el) && (!el.dataset.side || el.dataset.side !== g.side)) void connect(g, find(el));
+                if (!el || !view.contains(el)) return;
+                if (!find(el)) offer(g, local(e));
+                else if (!el.dataset.side || el.dataset.side !== g.side) void connect(g, find(el));
             } else if (suppress) save();
             else if (!g.item) closePanel();
         };

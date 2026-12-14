@@ -191,9 +191,9 @@
 .flow-stage>svg{width:1px;height:1px;overflow:visible;pointer-events:none}
 .flow-stage path{stroke:var(--pc-brand);stroke-width:2.2;fill:none;opacity:.72}
 .flow-stage .flow-preview{stroke-width:3;stroke-dasharray:6 4;opacity:1}
-.flow-node{--flow-color:var(--pc-brand);width:176px;border-radius:12px;background:var(--pc-bg);box-shadow:0 4px 12px #1328590b}
+.flow-node{--flow-color:var(--pc-brand);width:200px;border-radius:12px;background:var(--pc-bg);box-shadow:0 4px 12px #1328590b}
 .flow-node .pc-tile{width:100%;cursor:grab;min-height:104px;border-top:3px solid var(--flow-color)}
-.flow-node .pc-asset{height:146px}
+
 .flow-node .pc-label{color:var(--flow-color)}
 .flow-node .pc-label svg{width:16px;height:16px}
 .flow-node .pc-insert{left:50%}
@@ -210,7 +210,29 @@
 .flow-selected,.flow-compatible{outline:3px solid var(--flow-color);outline-offset:3px}
 .flow-compatible{outline-style:dashed}
 .flow-node .pc-asset{padding:9px;gap:4px}
-.flow-node .pc-asset img,.flow-node .pc-asset video{flex:none;height:74px}
+
 .flow-node .pc-asset strong{flex:none;width:100%;line-height:18px}
 .flow-node .pc-asset .pc-label{font-size:12px;line-height:18px}
 .flow-node.flow-reward_voice .pc-asset{height:104px}
+.flow-view{background-image:linear-gradient(90deg,var(--flow-grid) 1px,transparent 1px),linear-gradient(var(--flow-grid) 1px,transparent 1px);--flow-grid:color-mix(in srgb,var(--pc-edge) 35%,transparent)}
+.flow-panel,.flow-menu{position:absolute;z-index:5;cursor:auto;user-select:text;touch-action:auto;overscroll-behavior:contain;max-height:calc(100% - 16px);overflow:auto;background:var(--pc-bg);border:1px solid var(--pc-edge);border-radius:14px;box-shadow:0 8px 30px #10182f21,0 2px 6px #10182f0c}
+.flow-panel{width:min(320px,calc(100% - 16px))}
+.flow-menu{width:min(226px,calc(100% - 16px));padding:6px;max-height:min(452px,calc(100% - 16px))}
+.flow-menu .flow-head{padding:5px 9px;color:var(--pc-sub);font-size:12px}
+.flow-head .pc-tool{font-size:12px;padding:4px 8px}
+.flow-choice{display:grid;text-align:left;gap:2px;width:100%;padding:10px;border-radius:9px;overflow-wrap:anywhere}
+.flow-choice:hover,.flow-choice:focus-visible{background:var(--pc-grid);color:var(--pc-brand)}
+.flow-choice small{font-size:12px;color:var(--pc-sub)}
+
+
+.flow-node .pc-asset.pc-empty{height:104px;align-items:center}
+.flow-selected{outline:2px solid #307eff;outline-offset:1px}
+.flow-view .flow-port:before{background:var(--pc-bg);border:2px solid var(--flow-color);box-shadow:none}
+.flow-view .flow-port:hover:before{background:var(--flow-color)}
+.flow-start .pc-tile{gap:4px;padding:9px}
+.flow-poster{position:relative;display:grid;place-items:center;width:100%;height:206px;background:var(--pc-grid);border-radius:8px;color:var(--pc-sub);font-size:12px;overflow:hidden}
+.flow-poster img{width:100%;height:206px;object-fit:contain;position:absolute;inset:0}
+.flow-node .pc-asset:has(img,video){display:grid;grid-template-columns:78px minmax(0,1fr);grid-template-rows:1fr 1fr;gap:5px 9px;height:150px;padding:8px}
+.flow-node .pc-asset :is(img,video){width:100%;height:130px;grid-area:1/1/3/2;object-fit:contain;object-position:center;background:var(--pc-grid);border-radius:4px}
+.flow-node .pc-asset:has(img,video) .pc-label{align-self:end;display:grid;gap:6px}
+.flow-node .pc-asset:has(img,video) strong{align-self:start;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}

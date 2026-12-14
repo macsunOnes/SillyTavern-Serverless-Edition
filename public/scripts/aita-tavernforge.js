@@ -3466,7 +3466,7 @@ function drawPlotCanvas(root, char, index, draft, refresh) {
     });
     if (window.aitaPlotBoard && ApiService.plotLayout) {
         window.aitaPlotBoard({ graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button,
-            api: ApiService, picker: showMediaPicker, kinds: characterMediaKinds, selectAsset, toast: showToast });
+            newGoal, newNode, api: ApiService, picker: showMediaPicker, kinds: characterMediaKinds, selectAsset, toast: showToast });
     }
     detail.hidden = true;
     detail.replaceChildren();

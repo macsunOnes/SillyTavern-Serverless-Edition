@@ -211,6 +211,7 @@ test('canvas restores only the selected opening and keeps objective rewards when
         achievements: [{ id: 'obj-a', name: '私语', rewards }] }];
     const before = JSON.stringify(char);
     let saved, layout;
+    const requests = [];
     const canvas = readFileSync(new URL('../public/scripts/aita-tavernforge-canvas.js', import.meta.url), 'utf8');
     const option = function (name, value) { const o = document.createElement('option'); o.textContent = name; o.value = value; return o; };
     window.aitaPlotBoard = vm.runInNewContext(canvas + '\nglobalThis.aitaPlotBoard', {
@@ -218,7 +219,7 @@ test('canvas restores only the selected opening and keeps objective rewards when
     });
     const render = vm.runInNewContext(source.slice(source.indexOf('const characterMediaKinds'), source.indexOf('function renderOpeningMedia(')) +
         '\nrenderPlotDesign', { window, document, crypto, showToast: assert.fail, state: { characters: [char] }, escapeHtml: String, openingSceneName: String,
-        getCharacterWorldGroup: () => ({ key: 'work' }), ApiService: { characterMediaPath: (kind, id) => '/' + kind + '/' + id,
+        getCharacterWorldGroup: () => ({ key: 'work' }), ApiService: { characterMediaPath: (kind, id) => { requests.push(kind + '/' + id); return '/' + kind + '/' + id; },
             plotLayout: async (role, index, body) => {
                 assert.equal(role, char);
                 assert.equal(index, 1);
@@ -239,6 +240,10 @@ test('canvas restores only the selected opening and keeps objective rewards when
     assert.equal(body.querySelectorAll('[data-graph] [data-asset]').length, 6);
     assert.ok(get('[data-kind="opening_video"].pc-empty'));
     assert.equal(body.querySelectorAll('.flow-asset').length, 7);
+    assert.ok(get('.flow-start .flow-poster'));
+    assert.ok(requests.filter(key => key === 'opening_image/camp').length >= 2);
+    assert.equal(get('.flow-panel').parentElement, get('.flow-view'));
+    assert.equal(get('.flow-menu').hidden, true);
     get('.flow-asset .pc-tile').click();
     const input = get('.flow-panel textarea');
     input.value = '篝火旁的营地';
