@@ -15,7 +15,7 @@ async function mount(published = false) {
     let props;
     const win = { mountReader(value) { props = value; } };
     const frame = {isConnected:true, contentWindow:win, contentDocument:{
-        body:{}, documentElement:{}, createElement:()=>({}), head:{append(_, client){ client.onload(); }},
+        body:{}, documentElement:{}, createElement:()=>({}), head:{append(client){ assert.equal(arguments.length, 1); assert.equal(client.src, '/scripts/aita-tavernforge-reader.js'); client.onload(); }},
     }};
     const load = vm.runInNewContext(source + '\nmountStudioReader', {
         TextEncoder, Response, ReadableStream, Blob, state:{userName:'你'}, activeReplies:new Set(),

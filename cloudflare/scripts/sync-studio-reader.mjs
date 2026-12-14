@@ -51,4 +51,4 @@ const result = await build({
     }}],
 });
 writeFileSync('public/scripts/aita-tavernforge-reader.js', result.outputFiles[0].contents);
-writeFileSync('public/css/aita-tavernforge-reader.css', banner + '\n' + source('style.css'));
+// Reader embeds scene.css. The home page stylesheet would turn pagination into a fixed tab bar.

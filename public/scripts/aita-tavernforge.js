@@ -1084,16 +1084,13 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
     doc.documentElement.lang = 'zh-CN';
     doc.body.id = 'root';
     doc.body.textContent = '正在加载 H5…';
-    const styles = doc.createElement('link');
-    styles.rel = 'stylesheet';
-    styles.href = '/css/aita-tavernforge-reader.css';
     const client = doc.createElement('script');
     client.src = '/scripts/aita-tavernforge-reader.js';
     const loaded = new Promise((resolve, reject) => {
         client.onload = resolve;
         client.onerror = () => reject(Error('H5 资源加载失败'));
     });
-    doc.head.append(styles, client);
+    doc.head.append(client);
     const opening = nodes[0];
     const [, first] = await Promise.all([loaded, opening.storyTurn ??
         fetchStoryOpening(char, index, opening.content)]);
