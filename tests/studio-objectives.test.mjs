@@ -111,6 +111,8 @@ test('work book selection keeps the work tree and header actions', () => {
     document.body.innerHTML = readFileSync(new URL('../public/aita-tavernforge.html', import.meta.url), 'utf8');
     assert.equal(document.querySelectorAll('header #btn-create-new,header #btn-import-file').length, 2);
     assert.equal(document.querySelector('#sidebar-view-switch'),null);
+    assert.equal(document.querySelector('#left-sidebar > div:first-child > :first-child').id,'studio-system-link');
+    assert.equal(document.querySelector('#studio-system-link').getAttribute('href'),'#system-prompts');
     const characters = ['a','b'].map(id=>({_id:id,data:{name:id,tags:[]}}));
     const state = {mode:'characters',characters,lorebooks:[{_id:'a'},{_id:'b'}],searchQuery:''};
     const context = vm.createContext({document,state,activeWork:null,activeWorkBook:null,escapeHtml:String,
