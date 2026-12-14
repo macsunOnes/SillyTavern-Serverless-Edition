@@ -15,7 +15,7 @@ import { Router } from '../../src/worker/router';
 import { resolveCharacter, storyCatalog } from '../../src/worker/routes/story-characters';
 import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
-import { normalizeStoryReplyTags, parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
+import { normalizeStoryReplyTags, parseTurn, previewStoryBlocks, expandStoryTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
 import { boundStoryPersona, registerStoryRoutes, renderPersonaPrompt } from '../../src/worker/routes/story';
 import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
@@ -1247,4 +1247,23 @@ it('ignores invalid, ambiguous or unrelated objective plans and never attaches a
     const {session} = await memoryRoutes(enabled)('start',{character_id:entry.id});
     const call = memoryRoutes({...enabled,AITA_STORY_OBJECTIVES:JSON.stringify([plan])});
     expect((await call('say',{session,text:'你好',objective:plan})).turn.objective).toBeUndefined();
+});
+
+it('keeps incomplete name macros out of voice previews and preserves role boundaries', () => {
+    const card = { name: '澹台霜', first_mes: '' };
+    const prefix = '{{char}}：「[轻声]等我，';
+    const macro = '{{ User }}';
+    for (let i = 1; i < macro.length; i++) {
+        expect(previewStoryBlocks(prefix + macro.slice(0, i), card, '', true)).toEqual([
+            { speaker: card.name, voice_cue: '轻声', text: '等我，' },
+        ]);
+    }
+    const raw = prefix + macro + '。」\n（她扣住{{user}}的手指。）\n<状态>10|平静|等{{user}}回来。</状态>';
+    const parsed = parseTurn(raw, card.name, true, { scenePolicy:'inherit' }, ['阁楼','夜','海风']);
+    const name = '林|「风」';
+    const named = expandStoryTurn(parsed, card.name, name);
+    expect(named.blocks).toEqual(previewStoryBlocks(raw, card, '', true, name));
+    expect(named.blocks[0]).toEqual({ speaker: card.name, voice_cue: '轻声', text: '等我，林|「风」。' });
+    expect(named.status.thought).toBe('等林|「风」回来。');
+    expect(expandStoryTurn(parsed, card.name).blocks[1]?.text).toBe('（她扣住你的手指。）');
 });

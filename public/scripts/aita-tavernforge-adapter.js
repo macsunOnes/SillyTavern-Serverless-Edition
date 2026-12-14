@@ -306,13 +306,13 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             const { draft } = await request(path, payload);
             return draft;
         },
-        async previewOpening(char, openingId) {
-            const { openings } = await request(root + '/preview', { ...draftPayload(char), opening_id: openingId });
+        async previewOpening(char, openingId, playerName) {
+            const { openings } = await request(root + '/preview', { ...draftPayload(char), opening_id: openingId, player_name: playerName });
             const opening = openings[openingId];
             if (!opening?.preview) throw new Error(opening?.errors.join('；') || '无法预览当前开场。');
             return opening.preview;
         },
-        async generateReply({ char, branch, openingId, voice, onUpdate }) {
+        async generateReply({ char, branch, openingId, voice, onUpdate, playerName }) {
             const messages = await applyPlaytestRegex(char, branch.nodes, 'prompt');
             const nodes = messages.slice(1);
             const input = nodes.at(-1)?.content ?? '';
@@ -329,7 +329,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
-                    ...draftPayload(char), opening_id: String(openingId), input, history, run: true, stream: true, voice_reply: voice,
+                    ...draftPayload(char), opening_id: String(openingId), player_name: playerName, input, history, run: true, stream: true, voice_reply: voice,
                     node_preview: nodePreview,
                     ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
                 }),

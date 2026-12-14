@@ -816,6 +816,7 @@ async function sendChatMessage(char, text, reader) {
                 branch,
                 openingId: branch.openingId ?? 0,
                 voice: voiceReply,
+                playerName: state.userName,
                 onUpdate,
                 triggeredLore: ApiService.isOfficial ? simulateLorebookTriggers(getCombinedLorebookForChar(char),
                     branch.nodes.slice(-4).map(node => node.content).join('\n')).activated : [],
@@ -930,11 +931,11 @@ function fetchStoryOpening(char, index, content) {
         previews = new Map();
         openingPreviews.set(char, previews);
     }
-    const signature = JSON.stringify([content, char.data.name, char.data.nickname,
+    const signature = JSON.stringify([content, state.userName, char.data.name, char.data.nickname,
         char.data.extensions?.regex_scripts, char._aita?.draft?.scenePolicy]);
     const previous = previews.get(index);
     if (previous?.signature === signature) return previous.request;
-    const request = ApiService.previewOpening(char, index).catch(error => {
+    const request = ApiService.previewOpening(char, index, state.userName).catch(error => {
         if (previews.get(index)?.request === request) previews.delete(index);
         throw error;
     });
