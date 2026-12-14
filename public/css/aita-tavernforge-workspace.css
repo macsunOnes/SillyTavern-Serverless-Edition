@@ -97,6 +97,4 @@
   #btn-import-file span,#btn-create-new span,#studio-account-email{display:none}
   #studio-status{max-width:16vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }
-#studio-system-link:not([hidden]){display:flex;align-items:center;gap:9px;padding:9px 10px;font-size:13px;font-weight:600;border-radius:10px}
-#studio-system-link svg:last-child{margin-left:auto;color:#94a3b8}
-#studio-system-link:hover,#studio-system-link:focus-visible{background:#8166ff20;color:#7460ea}
+#studio-system-link:not([hidden]){display:inline-flex}

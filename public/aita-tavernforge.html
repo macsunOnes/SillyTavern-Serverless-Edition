@@ -45,6 +45,10 @@
         <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
         <span class="hidden sm:inline">预览</span>
       </button>
+      <a id="studio-system-link" href="#system-prompts" aria-label="全局设置" aria-haspopup="dialog" aria-controls="system-prompts" title="系统提示词与模型采样" class="items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors shrink-0">
+        <i data-lucide="settings" class="w-3.5 h-3.5"></i>
+        <span class="hidden sm:inline">全局设置</span>
+      </a>
       <button id="btn-theme-toggle" type="button" class="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors" title="切换深浅色主题">
         <i data-lucide="sun" class="w-4 h-4 hidden dark:block"></i>
         <i data-lucide="moon" class="w-4 h-4 block dark:hidden"></i>
@@ -68,9 +72,6 @@
     <!-- Left Sidebar: Library -->
     <aside id="left-sidebar" class="fixed lg:static inset-y-0 left-0 z-40 w-72 xl:w-80 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200">
       <div class="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
-        <a id="studio-system-link" href="#system-prompts" aria-haspopup="dialog" aria-controls="system-prompts" title="系统提示词与模型采样">
-          <i data-lucide="settings" class="w-4 h-4"></i>全局设置<i data-lucide="chevron-right" class="w-4 h-4"></i>
-        </a>
         <!-- Global Workspace Switcher in Left Sidebar -->
         <nav class="grid grid-cols-2 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-200/70 dark:border-slate-700/70 gap-1">
           <button id="nav-chars" type="button" class="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all">
