@@ -17,10 +17,10 @@ const pageEdits = new Map();
 const initialState = {
     mode: 'characters', theme: savedTheme(),
     selectedCharId: null, selectedLoreId: null, selectedLoreEntryUid: 0,
-    charTab: 'dialogue', loreTab: 'entries', searchQuery: '', activeTagFilter: '',
+    charTab: 'dialogue', loreTab: 'entries', searchQuery: '',
     loreFilter: 'all',
     mergeLinkedOnExport: true, loreScopeToChar: false,
-    tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 465,
+    rightSidebarOpen: true, rightSidebarWidth: 465,
     rightSplitPercent: 78, userName: '你', chatTrees: {}, simulatorInput: '',
     characters: [], lorebooks: [],
 };
@@ -1698,50 +1698,16 @@ function renderTopNav() {
 }
 
 function renderSidebar() {
-    const titleEl = document.getElementById('sidebar-title');
-    const tagFiltersEl = document.getElementById('sidebar-tag-filters');
     const listEl = document.getElementById('sidebar-list');
     const searchEl = document.getElementById('sidebar-search');
-    const countLabelEl = document.getElementById('sidebar-count-label');
     if (searchEl.value !== state.searchQuery) searchEl.value = state.searchQuery;
 
     const q = (state.searchQuery || '').trim().toLowerCase();
 
     if (state.mode === 'characters') {
-        titleEl.textContent = '作品库';
-        // Collect top tags
-        const tagCounts = {};
-        state.characters.forEach(c => (c.data.tags || []).forEach(t => { tagCounts[t] = (tagCounts[t] || 0) + 1; }));
-        const allTags = Object.keys(tagCounts).slice(0, 10);
-        const tagBtn = document.getElementById('btn-toggle-tag-drawer');
-        const tagLbl = document.getElementById('tag-drawer-label');
-        if (tagBtn && tagLbl) {
-            tagBtn.classList.remove('hidden');
-            if (state.activeTagFilter) {
-                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 text-white font-medium transition-colors';
-                tagLbl.textContent = state.activeTagFilter;
-            } else if (state.tagDrawerOpen) {
-                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-medium transition-colors';
-                tagLbl.textContent = '收起';
-            } else {
-                tagBtn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium transition-colors';
-                tagLbl.textContent = '筛选';
-            }
-        }
-        if (state.tagDrawerOpen || state.activeTagFilter) {
-            tagFiltersEl.innerHTML = allTags.map(t => {
-                const active = state.activeTagFilter === t;
-                return `<button type="button" data-tag-filter="${escapeHtml(t)}" class="px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${active ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'}">#${escapeHtml(t)}</button>`;
-            }).join('');
-        } else {
-            tagFiltersEl.innerHTML = '';
-        }
-
         const filtered = state.characters.filter(c => {
             const d = c.data;
-            const matchesQ = !q || getCharacterWorldGroup(c).name.toLowerCase().includes(q) || (d.name || '').toLowerCase().includes(q) || (d.tags || []).some(t => t.toLowerCase().includes(q));
-            const matchesTag = !state.activeTagFilter || (d.tags || []).includes(state.activeTagFilter);
-            return matchesQ && matchesTag;
+            return !q || getCharacterWorldGroup(c).name.toLowerCase().includes(q) || (d.name || '').toLowerCase().includes(q) || (d.tags || []).some(t => t.toLowerCase().includes(q));
         });
 
         if (filtered.length === 0) {
@@ -1749,7 +1715,6 @@ function renderSidebar() {
             return;
         }
 
-        if (countLabelEl) countLabelEl.textContent = `${filtered.length} 张`;
         const sel = getSelectedCharacter();
         const renderCharCardItem = (c) => {
             const isSel = !activeWork && !activeWorkBook && sel && sel._id === c._id;
@@ -1792,12 +1757,7 @@ function renderSidebar() {
         }
         listEl.scrollTop = previousScroll;
     } else {
-        titleEl.textContent = '世界书库';
-        tagFiltersEl.innerHTML = '';
-        const tagBtn = document.getElementById('btn-toggle-tag-drawer');
-        if (tagBtn) tagBtn.classList.add('hidden');
         const filtered = state.lorebooks.filter(l => !q || (l.name || '').toLowerCase().includes(q) || (l.description || '').toLowerCase().includes(q));
-        if (countLabelEl) countLabelEl.textContent = `${filtered.length} 本`;
         if (filtered.length === 0) {
             listEl.innerHTML = '<div class="text-center py-10 px-4 text-xs text-slate-400">没有匹配的世界书</div>';
             return;
@@ -4863,39 +4823,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     document.getElementById('sidebar-backdrop').addEventListener('click', () => toggleMobileSidebar(false));
     document.getElementById('modal-close').addEventListener('click', closeModal);
-    document.getElementById('btn-toggle-tag-drawer').addEventListener('click', () => {
-        if (state.activeTagFilter) {
-            state.activeTagFilter = '';
-            state.tagDrawerOpen = false;
-        } else {
-            state.tagDrawerOpen = !state.tagDrawerOpen;
-        }
-        renderSidebar();
-        if (window.lucide) lucide.createIcons();
-    });
     document.getElementById('sidebar-search').addEventListener('input', (e) => {
         state.searchQuery = e.target.value;
-        renderSidebar();
-        if (window.lucide) lucide.createIcons();
-    });
-
-    document.getElementById('sidebar-tag-filters').addEventListener('click', (e) => {
-        const scopeBtn = e.target.closest('#btn-toggle-lore-scope');
-        if (scopeBtn) {
-            state.loreScopeToChar = !state.loreScopeToChar;
-            const selChar = getSelectedCharacter();
-            const charLores = getCharacterLorebooks(selChar);
-            if (state.loreScopeToChar && charLores.length > 0 && !charLores.some(l => l._id === state.selectedLoreId)) {
-                state.selectedLoreId = charLores[0]._id;
-            }
-            saveState();
-            renderAll();
-            return;
-        }
-        const btn = e.target.closest('[data-tag-filter]');
-        if (!btn) return;
-        const tag = btn.getAttribute('data-tag-filter');
-        state.activeTagFilter = state.activeTagFilter === tag ? '' : tag;
         renderSidebar();
         if (window.lucide) lucide.createIcons();
     });
