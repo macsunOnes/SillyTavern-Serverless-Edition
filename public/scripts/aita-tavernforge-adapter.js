@@ -20,8 +20,8 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
 
     const rolePath = char => `${root}/${encodeURIComponent(char._id)}`;
 
-    function draftPayload(char) {
-        const linked = (char._linkedLoreIds ?? []).map(id => state().lorebooks.find(book => book._id === id)).filter(Boolean);
+    function draftPayload(char, selectedBooks) {
+        const linked = selectedBooks ?? (char._linkedLoreIds ?? []).map(id => state().lorebooks.find(book => book._id === id)).filter(Boolean);
         if (linked.length > 1) throw new Error('角色可关联一本 ST 世界书。其余内容可放进卡内世界书。');
         if (linked.some(book => !book._stFileId)) throw new Error('请先保存关联的世界书。');
         const data = { ...char.data, extensions: { ...char.data.extensions } };
@@ -191,8 +191,16 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 selectedLoreId: lorebooks[0]?._id ?? null });
             this.canPublish = catalog.can_publish === true;
         },
-        async saveCharacter(char) {
-            const payload = draftPayload(char);
+        async readLorebook(book) {
+            const raw = await request('/api/worldinfo/get', { name: book._stFileId, required: true });
+            const current = normalizeImportedLorebook(raw, book.name);
+            current._id = book._id;
+            current._stFileId = book._stFileId;
+            return current;
+        },
+        readCharacterDraft(char) { return request(rolePath(char) + '/draft'); },
+        async saveCharacter(char, selectedBooks) {
+            const payload = draftPayload(char, selectedBooks);
             if (char._originalFile && !payload.source) {
                 payload.source = await request(root + '/source', char._originalFile, 'POST',
                     { 'x-aita-source-name': encodeURIComponent(char._originalFile.name) });

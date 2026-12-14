@@ -260,6 +260,11 @@ export function registerStateRoutes(router: Router): void {
         const name = safeName(body.name);
         const stored = await getState<JsonObject>(env, 'world', name);
         if (stored) return json(stored.value);
+        if (body.required === true) {
+            const builtin = (DEFAULT_WORLDS as Record<string, JsonObject>)[name];
+            if (!Object.hasOwn(DEFAULT_WORLDS, name) || !builtin) throw new HttpError(404, '找不到所选世界书，请刷新后重选。');
+            return json(builtin);
+        }
 
         // Older imports used the filename as the D1 key while retaining the
         // canonical lorebook name inside the JSON document. Resolve that
