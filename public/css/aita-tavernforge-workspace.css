@@ -236,3 +236,15 @@
 .flow-node .pc-asset :is(img,video){width:100%;height:130px;grid-area:1/1/3/2;object-fit:contain;object-position:center;background:var(--pc-grid);border-radius:4px}
 .flow-node .pc-asset:has(img,video) .pc-label{align-self:end;display:grid;gap:6px}
 .flow-node .pc-asset:has(img,video) strong{align-self:start;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}
+
+.flow-library{padding:10px 14px;background:var(--pc-bg);border-bottom:1px solid var(--pc-edge)}
+.flow-library input{flex:1;min-width:min(210px,100%);padding:7px 10px;background:var(--pc-grid);border:1px solid var(--pc-edge);border-radius:8px}
+.flow-library [aria-expanded=true],.flow-library .flow-head button:last-child{color:white;background:#5545db}
+.flow-library .flow-head>span,.flow-result span,.flow-results p{font-size:12px;color:var(--pc-sub)}
+.flow-results{max-height:260px;overflow:auto;overscroll-behavior:contain;margin-top:10px;scrollbar-gutter:stable}
+.flow-result{display:grid;width:100%;grid-template-columns:23% 12% 35% 30%;padding:10px 6px;text-align:left;align-items:center;border-top:1px solid var(--pc-edge)}
+.flow-result>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:9px}
+.flow-result small{color:var(--pc-brand)}
+.flow-result:hover,.flow-result:focus-visible{background:var(--pc-grid)}
+.flow-excluded{visibility:hidden;pointer-events:none}
+@container(max-width:600px){.flow-result{grid-template-columns:65% 35%}.flow-library .flow-head input{order:-1;flex-basis:100%}}

@@ -203,7 +203,7 @@ test('canvas restores only the selected opening and keeps objective rewards when
         nodes: [{ id: 'wrong', opening_id: '0', name: '井边', trigger },
             { id: 'right', opening_id: '1', name: '星火', trigger, video: { asset: 'clip', autoplay: true } }] };
     const char = { _id: 'a', _aita: { active_release: 'r' }, data: {
-        name: '师姐', first_mes: '井边', alternate_greetings: ['营地'], extensions: { aita_media: media },
+        name: '师姐', first_mes: '<场景>井边|夏夜|月光</场景>', alternate_greetings: ['<场景>营地|秋夜|篝火</场景>'], extensions: { aita_media: media },
     } };
     const rewards = ['reward_voice', 'reward_video', 'reward_card'].map(kind => ({ kind, name: kind, asset: kind }));
     const plans = [{ character_id: 'a', opening_id: '1', release_id: 'r',
@@ -244,6 +244,26 @@ test('canvas restores only the selected opening and keeps objective rewards when
     assert.ok(requests.filter(key => key === 'opening_image/camp').length >= 2);
     assert.equal(get('.flow-panel').parentElement, get('.flow-view'));
     assert.equal(get('.flow-menu').hidden, true);
+    const query = get('.flow-library input');
+    query.value = '营地 私语';
+    query.oninput();
+    assert.ok(get('.flow-result').textContent.includes('营地'));
+    assert.equal(get('.flow-results').textContent.includes('井边'), false);
+    query.value = '不会存在的测试名称';
+    query.oninput();
+    assert.equal(get('.flow-result'), null);
+    query.value = '营地';
+    query.oninput();
+    const type = get('.flow-library select:last-of-type');
+    type.value = '素材空位';
+    type.onchange();
+    assert.equal(body.querySelectorAll('.flow-result').length, 1);
+    get('.flow-result').click();
+    assert.ok(get('.flow-selected .pc-empty'));
+    assert.ok(get('.flow-excluded'));
+    assert.equal(layout, undefined);
+    get('.flow-library button:last-child').click();
+    assert.equal(get('.flow-excluded'), null);
     get('.flow-asset .pc-tile').click();
     const input = get('.flow-panel textarea');
     input.value = '篝火旁的营地';
@@ -253,7 +273,7 @@ test('canvas restores only the selected opening and keeps objective rewards when
     get('[data-kind="scene_idle"]').click();
     assert.equal(get('.flow-panel textarea').value, '');
     get('[data-graph] [data-award]').click();
-    get('.flow-head button').click();
+    get('.flow-panel .flow-head button').click();
     assert.equal(get('[data-goals] [data-award]').value, '私语');
     get('[data-title]').value = '更名';
     await get('[data-add]').onclick();

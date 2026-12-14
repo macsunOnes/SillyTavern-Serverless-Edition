@@ -34,6 +34,55 @@
         return state;
     }
 
+    // Index the character's existing definitions without loading other canvases or media.
+    function catalog(char, draft, kinds) {
+        const media = char.data.extensions?.aita_media ?? {};
+        const assets = new Map((media.assets || []).map(a => [a.kind + '.' + a.id, a.name]));
+        const plans = new Map(draft.plans.filter(p => p.character_id === char._id).map(p => [p.opening_id, p]));
+        const openings = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])];
+        const items = [];
+        openings.forEach((text, index) => {
+            const scene = text?.match(/<场景>(.*?)<\/场景>/u)?.[1] || '';
+            const place = scene.split(/[|｜]/u)[0] || '未设置场景';
+            const label = (index ? '备选 ' + index : '主开场') + ' · ' + place;
+            const seen = new Set();
+            function add(key, type, name, hint = '', extra = '', empty = false) {
+                if (seen.has(key)) return;
+                seen.add(key);
+                const terms = [label, name, type, hint, extra].join(' ').toLowerCase();
+                items.push({ index, label, key, type, name, hint, terms, empty });
+            }
+            function asset(key, kind, id, parent, name) {
+                const title = kinds[kind]?.[0] || kind;
+                const file = assets.get(kind + '.' + id);
+                add(key, '素材', name || file || title, title + ' · ' + (id ? parent : '空位'), [parent, file, id].join(' '), !id);
+            }
+            add('opening', '开场', place, scene.split(/[|｜]/u).slice(1).join(' · '), text);
+            const slot = media.openings?.[index] || {};
+            asset('slot.opening_image', 'opening_image', slot.image_asset, place);
+            asset('slot.scene_idle', 'scene_idle', slot.idle_asset || media.scenes?.[place], place);
+            asset('slot.opening_video', 'opening_video', slot.asset, place);
+            function ruleRow(rule, goal, awards) {
+                const trigger = rule.trigger;
+                const hint = trigger.type === 'enter_scene' ? '到达 ' + trigger.scene : '好感 ≥ ' + trigger.threshold;
+                const award = awards?.find(a => a.id === rule.achievement_id);
+                add((goal ? 'step.' : 'event.') + rule.id, goal ? '里程碑' : '剧情节点', rule.name, hint,
+                    [rule.id, ...(rule.aliases || []), award?.name].join(' '));
+                if (!goal) asset('clip.' + rule.id, 'node_video', rule.video?.asset, rule.name);
+                if (!award) return;
+                const key = (goal ? 'objective.' : 'award.') + award.id;
+                add(key, '成就', award.name, award.rewards.length + ' 件奖励 · ' + rule.name, award.description);
+                if (award.badge) asset(key + '.achievement_badge.' + award.badge, 'achievement_badge', award.badge, award.name);
+                for (const r of award.rewards) asset(key + '.' + r.kind + '.' + r.asset, r.kind, r.asset, award.name, r.name);
+            }
+            const plan = plans.get(String(index));
+            plan?.steps.forEach(step => ruleRow(step, true, plan.achievements));
+            for (const n of media.nodes || []) if (n.opening_id == null || n.opening_id === String(index)) ruleRow(n, false, media.achievements);
+        });
+        return items;
+    }
+
+    const searches = new WeakMap();
     globalThis.aitaPlotBoard = function ({ graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button, newGoal, newNode, api, picker, kinds, selectAsset, toast }) {
         const store = session(api, char, index);
         const toolbar = make(graph, 'div', 'flow-tools');
@@ -144,9 +193,11 @@
             anchorPanel();
             percent.textContent = Math.round(zoom * 100) + '%';
         }
-        function draw() {
-            nodes.forEach(move);
+        function draw(changed) {
+            if (changed) move(changed);
+            else nodes.forEach(move);
             wires.forEach(({ from, to, p }) => {
+                if (changed && from !== changed && to !== changed) return;
                 const a = port(from, true), b = port(to, false);
                 // Route parallel bindings around intervening tiles.
                 if (b.x - a.x > 215 && Math.abs(a.y - b.y) < 100) {
@@ -202,8 +253,7 @@
                 shelf += n.box.offsetHeight + 40;
             }
         }
-        function fit() {
-            const all = [...nodes.values()];
+        function fit(all = [...nodes.values()]) {
             const left = Math.min(...all.map(n => n.x)), top = Math.min(...all.map(n => n.y)) - 28;
             const width = Math.max(...all.map(n => n.x + n.box.offsetWidth)) - left;
             const height = Math.max(...all.map(n => n.y + n.box.offsetHeight)) - top;
@@ -214,7 +264,7 @@
         }
         function save() {
             clearTimeout(timer);
-            if (ready) store.save({ ...camera, nodes: Array.from(nodes.values(), ({ key, x, y, prompt }) => ({ key, x, y, prompt })) });
+            if (ready) store.save({ ...(previousView || camera), nodes: Array.from(nodes.values(), ({ key, x, y, prompt }) => ({ key, x, y, prompt })) });
         }
         function zoomAt(value, x = view.clientWidth / 2, y = view.clientHeight / 2) {
             const zoom = clamp(value);
@@ -226,9 +276,9 @@
         button(toolbar, '−', () => { zoomAt(camera.zoom / 1.2); save(); });
         const percent = button(toolbar, '100%', () => { zoomAt(1); save(); });
         button(toolbar, '＋', () => { zoomAt(camera.zoom * 1.2); save(); });
-        button(toolbar, '适应', () => { fit(); save(); });
+        button(toolbar, '适应', () => { exitFocus(); fit(); save(); });
         button(toolbar, '自动排版', () => {
-            closePanel(); dismissMenu(); arrange();
+            exitFocus(); closePanel(); dismissMenu(); arrange();
             fit(); save();
         });
         const kindsList = make(toolbar, 'select', 'pc-tool');
@@ -251,6 +301,7 @@
         }
         button(toolbar, '＋ 素材', () => {
             const kind = kindsList.value;
+            exitFocus();
             picker(kind, kinds[kind][0], null, asset => {
                 if (!view.isConnected) return;
                 if (nodes.has('loose.' + asset.kind + '.' + asset.id)) throw new Error('此素材已在画布上等待连线。');
@@ -277,10 +328,132 @@
                 draw();
             } else fit();
             ready = true;
+            if (!draft.pending && search.target?.index === index) {
+                const { key } = search.target;
+                delete search.target;
+                locate(key);
+            }
             view.inert = toolbar.inert = false;
             status.textContent = store.status || (layout ? '已恢复布局' : '默认布局');
         }).catch(err => { status.textContent = err.message; fit(); view.inert = false; });
 
+        const search = searches.get(char) || { query: '', type: '', scope: '', expanded: false };
+        searches.set(char, search);
+        const library = make(graph, 'section', 'flow-library');
+        graph.insertBefore(library, toolbar);
+        const bar = make(library, 'div', 'flow-head');
+        const toggle = button(bar, '剧情目录', () => expand(!search.expanded));
+        const input = make(bar, 'input', '');
+        input.type = 'search';
+        input.placeholder = '搜索开场、地点、条件、成就或素材';
+        input.setAttribute('aria-label', '搜索当前角色剧情');
+        input.value = search.query;
+        const scope = make(bar, 'select', 'pc-tool');
+        scope.setAttribute('aria-label', '开场范围');
+        scope.add(new Option('全部开场', ''));
+        scope.add(new Option('当前开场', 'current'));
+        scope.value = search.scope;
+        const filter = make(bar, 'select', 'pc-tool');
+        filter.setAttribute('aria-label', '节点类型');
+        filter.add(new Option('全部类型', ''));
+        for (const t of ['开场', '里程碑', '剧情节点', '成就', '素材', '素材空位']) filter.add(new Option(t, t));
+        filter.value = search.type;
+        const count = make(bar, 'span', '');
+        const results = make(library, 'div', 'flow-results');
+        let entries, limit, previousView;
+        const reset = button(bar, '返回全图', exitFocus);
+        reset.hidden = true;
+        function exitFocus() {
+            if (!previousView) return;
+            nodes.forEach(n => n.box.classList.remove('flow-excluded'));
+            wires.forEach(w => w.p.classList.remove('flow-excluded'));
+            Object.assign(camera, previousView);
+            previousView = null;
+            reset.hidden = true;
+            dismissMenu(); closePanel(); draw();
+        }
+        function focusBranch(item) {
+            exitFocus();
+            dismissMenu(); closePanel();
+            previousView = { ...camera };
+            const keep = new Set([item]);
+            const parents = target => wires.filter(w => w.to === target).map(w => w.from);
+            const children = source => wires.filter(w => w.from === source).map(w => w.to);
+            const owners = item.type === 'asset' ? parents(item) : [item];
+            for (const owner of owners) {
+                keep.add(owner);
+                if (owner.type === 'award') parents(owner).forEach(n => keep.add(n));
+            }
+            for (const n of [...keep]) {
+                if (n === origin && item !== origin) continue;
+                for (const child of children(n)) {
+                    if (child.type === 'step' && n !== origin) continue;
+                    keep.add(child);
+                    if (child.type === 'award') children(child).forEach(c => keep.add(c));
+                }
+            }
+            if (item.type === 'step') parents(item).forEach(n => keep.add(n));
+            if (item.type === 'event') keep.add(origin);
+            nodes.forEach(n => n.box.classList.toggle('flow-excluded', !keep.has(n)));
+            wires.forEach(w => w.p.classList.toggle('flow-excluded', !keep.has(w.from) || !keep.has(w.to)));
+            reset.hidden = false;
+            fit([...keep]);
+            if (camera.zoom < 0.72) {
+                camera.zoom = 1;
+                camera.x = view.clientWidth / 2 - item.x - item.box.offsetWidth / 2;
+                camera.y = view.clientHeight / 2 - item.y - item.box.offsetHeight / 2;
+                paint();
+            }
+            inspect(item);
+            bar.scrollIntoView?.({ block: 'nearest' });
+        }
+        function locate(key) {
+            const item = nodes.get(key);
+            if (item) focusBranch(item);
+            else toast('该节点已变更，请重新检索。', 'error');
+        }
+        function jump(row) {
+            if (!ready) return;
+            expand(false);
+            if (row.index === index) return locate(row.key);
+            search.target = row;
+            graph.closest('.plot-design').querySelector('.studio-openings').children[row.index].click();
+        }
+        function list() {
+            entries ??= catalog(char, draft, kinds);
+            const words = search.query.toLowerCase().trim().split(/\s+/u);
+            const matches = entries.filter(r => (!search.scope || r.index === index)
+                && (!search.type || (search.type === '素材空位' ? r.empty : r.type === search.type))
+                && words.every(w => r.terms.includes(w)));
+            count.textContent = matches.length + ' 项';
+            results.replaceChildren();
+            if (!matches.length) make(results, 'p', '', '没有匹配的剧情，试试缩短关键词或切换到全部开场。');
+            for (const row of matches.slice(0, limit)) {
+                const b = button(results, '', () => jump(row), 'flow-result');
+                make(b, 'span', '', row.label);
+                make(b, 'small', '', row.type);
+                make(b, 'strong', '', row.name);
+                make(b, 'span', '', row.hint);
+                b.title = [row.label, row.name, row.hint].join(' · ');
+            }
+            if (matches.length > limit) button(results, '再显示 50 项', () => { limit += 50; list(); });
+        }
+        function expand(on) {
+            search.expanded = on;
+            toggle.setAttribute('aria-expanded', String(on));
+            results.hidden = !on;
+            if (on) { limit = 50; list(); results.scrollTop = 0; }
+        }
+        input.onfocus = () => expand(true);
+        input.oninput = filter.onchange = scope.onchange = () => {
+            Object.assign(search, { query: input.value, type: filter.value, scope: scope.value });
+            expand(true);
+        };
+        input.onkeydown = e => {
+            if (e.key === 'Enter' && !e.isComposing) results.querySelector('.flow-result')?.click();
+            if (e.key === 'Escape') { expand(false); input.blur(); }
+        };
+        expand(search.expanded);
         const panel = make(view, 'section', 'flow-panel');
         panel.hidden = true;
         const menu = make(view, 'div', 'flow-menu');
@@ -370,6 +543,7 @@
                 }
             }
             for (const other of nodes.values()) {
+                if (other.box.classList.contains('flow-excluded')) continue;
                 const [from, to] = pair(g, other);
                 if (!operation(from, to) || wires.some(w => w.from === from && w.to === to)) continue;
                 option(other.tile.querySelector('strong').textContent, '连接已有 · ' + other.tile.querySelector('.pc-label').textContent, () => void connect(g, other));
@@ -389,6 +563,7 @@
         view.tabIndex = 0;
         view.onkeydown = e => {
             if (e.key !== 'Escape') return;
+            if (menu.hidden && previousView) exitFocus();
             dismissMenu(); closePanel();
             view.focus({ preventScroll: true });
         };
@@ -414,6 +589,7 @@
                 else item.edit();
             });
             button(head, '关闭', closePanel);
+            if (!previousView && item !== origin) button(head, '只看关联', () => focusBranch(item));
             const info = [];
             if (type === 'asset') {
                 const kind = tile.dataset.kind;
@@ -515,7 +691,7 @@
         }
         function queueSave() {
             clearTimeout(timer);
-            store.layout = { ...camera, nodes: Array.from(nodes.values(), ({ key, x, y, prompt }) => ({ key, x, y, prompt })) };
+            store.layout = { ...(previousView || camera), nodes: Array.from(nodes.values(), ({ key, x, y, prompt }) => ({ key, x, y, prompt })) };
             const snapshot = store.layout;
             store.report('布局待保存…');
             timer = setTimeout(() => { if (store.layout === snapshot) save(); }, 400);
@@ -571,7 +747,7 @@
             }
             g.subject.x = g.x + dx / (g.item ? camera.zoom : 1);
             g.subject.y = g.y + dy / (g.item ? camera.zoom : 1);
-            if (g.item) draw();
+            if (g.item) draw(g.item);
             else paint();
         };
         view.onpointerup = view.onpointercancel = view.onlostpointercapture = e => {
