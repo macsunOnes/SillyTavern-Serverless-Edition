@@ -104,3 +104,25 @@ test('switching openings keeps history, drafts and timeline cursors separate', (
     assert.equal(camp.draftStoryId,'second');
     assert.equal(camp.nodes[1].content,'三道金纹');
 });
+
+test('work book selection keeps the work tree and header actions', () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js', import.meta.url), 'utf8');
+    const { document } = new Window();
+    document.body.innerHTML = readFileSync(new URL('../public/aita-tavernforge.html', import.meta.url), 'utf8');
+    assert.equal(document.querySelectorAll('header #btn-create-new,header #btn-import-file').length, 2);
+    assert.equal(document.querySelector('#sidebar-view-switch'),null);
+    const characters = ['a','b'].map(id=>({_id:id,data:{name:id,tags:[]}}));
+    const state = {mode:'characters',characters,lorebooks:[{_id:'a'},{_id:'b'}],searchQuery:''};
+    const context = vm.createContext({document,state,activeWork:null,activeWorkBook:null,escapeHtml:String,
+        getSelectedCharacter:()=>characters[0], estimateTokens:()=>0, getCharacterTotalBookEntries:()=>({total:0}),
+        getCharacterWorldGroup:c=>({key:c._id,name:c._id}), workKey:c=>c._id});
+    vm.runInContext(source.slice(source.indexOf('function renderSidebar()'),source.indexOf('function renderMainEditor()')) +
+        source.slice(source.indexOf('function workTree('),source.indexOf('async function renderWorkPage('))+';renderSidebar()',context);
+    const trees = () => [...document.querySelectorAll('details.work-tree')];
+    trees()[1].open=true;
+    context.activeWorkBook='b';
+    vm.runInContext('renderSidebar()',context);
+    assert.deepEqual(trees().map(t=>t.open),[true,true]);
+    assert.equal(document.querySelector('[data-work-book="b"][aria-pressed="true"]').textContent,'世界书');
+    assert.equal(document.querySelectorAll('[data-select-char]').length,2);
+});

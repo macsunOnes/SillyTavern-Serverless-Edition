@@ -93,3 +93,8 @@
 .work-page iframe{display:block;width:100%;height:min(76vh,830px);border:0;border-radius:16px;background:#131417}
 .work-page iframe+small{display:block;margin-top:10px}
 @media(max-width:980px){.work-layout{grid-template-columns:1fr;padding:10px}.work-layout>aside{position:static;max-height:none}}
+
+@media(max-width:800px){
+  #btn-import-file span,#btn-create-new span,#studio-account-email{display:none}
+  #studio-status{max-width:16vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
