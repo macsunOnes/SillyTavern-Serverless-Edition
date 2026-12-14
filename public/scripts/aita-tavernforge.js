@@ -1423,7 +1423,7 @@ function renderRightSidebar() {
         <div id="right-bottom-zone" class="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900">
           <div class="relative px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
             <div class="flex items-center gap-1.5">
-              <i data-lucide="git-branch" class="w-3.5 h-3.5 text-emerald-500"></i>
+              <i data-lucide="git-branch" class="w-3.5 h-3.5 text-indigo-500"></i>
               <span class="text-xs font-semibold">轮次历史时间线</span>
               ${appPreview ? `<details id="phone-story-menu" class="story-menu">
                   <summary>故事</summary>
@@ -1438,7 +1438,7 @@ function renderRightSidebar() {
             <div class="flex items-center gap-1 overflow-x-auto">
               ${Object.values(tree.branches).filter(b => Number(b.openingId) === gIdx).map(b => {
         const isAct = b.id === tree.activeBranchId;
-        return `<button type="button" data-switch-branch="${escapeHtml(b.id)}" class="px-2 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${isAct ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}">${escapeHtml(b.name)}</button>`;
+        return `<button type="button" data-switch-branch="${escapeHtml(b.id)}" class="px-2 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${isAct ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}">${escapeHtml(b.name)}</button>`;
     }).join('')}
             </div>
           </div>
@@ -1461,14 +1461,14 @@ function renderRightSidebar() {
                   <!-- Timeline vertical connector -->
                   ${i < branch.nodes.length - 1 ? '<div class="absolute left-[7px] top-4 bottom-[-10px] w-0.5 bg-slate-200 dark:bg-slate-700"></div>' : ''}
                   <!-- Node Dot -->
-                  <div class="absolute left-0 top-2 w-4 h-4 rounded-full border-2 flex items-center justify-center ${isSelected ? 'border-emerald-500 bg-emerald-500 text-white' : (isUser ? 'border-indigo-500 bg-white dark:bg-slate-900' : 'border-slate-400 bg-white dark:bg-slate-900')}">
+                  <div class="absolute left-0 top-2 w-4 h-4 rounded-full border-2 flex items-center justify-center ${isSelected ? 'border-indigo-500 bg-indigo-500 text-white' : (isUser ? 'border-indigo-500 bg-white dark:bg-slate-900' : 'border-slate-400 bg-white dark:bg-slate-900')}">
                     <span class="w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-white' : (isUser ? 'bg-indigo-500' : 'bg-slate-400')}"></span>
                   </div>
 
-                  <div data-jump-node="${escapeHtml(node.id)}" class="cursor-pointer rounded-xl p-2 border transition-all flex items-start justify-between gap-2 ${isSelected ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500/60' : (isPast ? 'opacity-50 border-slate-200/60 dark:border-slate-800/60 hover:opacity-90' : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60')}">
+                  <div data-jump-node="${escapeHtml(node.id)}" class="cursor-pointer rounded-xl p-2 border transition-all flex items-start justify-between gap-2 ${isSelected ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-500/60' : (isPast ? 'opacity-50 border-slate-200/60 dark:border-slate-800/60 hover:opacity-90' : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60')}">
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-1.5">
-                        <span class="text-[10px] font-mono font-semibold ${isUser ? 'text-indigo-500' : 'text-emerald-600 dark:text-emerald-400'}">#${i + 1} ${isUser ? (state.userName || '你') : (char.data.name || '角色')}</span>
+                        <span class="text-[10px] font-mono font-semibold ${isUser ? 'text-slate-600 dark:text-slate-300' : 'text-indigo-600 dark:text-indigo-400'}">#${i + 1} ${isUser ? (state.userName || '你') : (char.data.name || '角色')}</span>
                         ${replyId ? `<button type="button" data-copy-reply-id="${escapeHtml(replyId)}" aria-label="复制回复 ID" title="复制回复 ID" class="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"><i data-lucide="copy" class="h-3 w-3" aria-hidden="true"></i>ID</button>` : ''}
                         ${node.triggeredLore?.length ? `<span class="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-500 font-mono inline-flex items-center gap-0.5"><i data-lucide="book-open" class="w-2.5 h-2.5"></i>${node.triggeredLore.length}</span>` : ''}
                       </div>
