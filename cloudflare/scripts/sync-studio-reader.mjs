@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const cwd = resolve(process.argv[2] ?? '../aita/web/client');
-const revision = 'c33d78c3cbd315ae7a69015bbb07f451c4cd5f2a';
+const revision = 'fa0bb82a70b6145f6d3d6e34cebfe9849b08d566';
 const { build } = createRequire(resolve(cwd, 'package.json'))('esbuild');
 const source = file => execFileSync('git', ['show', revision + ':web/client/src/' + file], { cwd, encoding: 'utf8' });
 const banner = '/* H5 Reader ' + revision + ' · sync-studio-reader.mjs */';
