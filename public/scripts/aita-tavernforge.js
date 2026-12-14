@@ -1608,19 +1608,73 @@ function showPlaytestSceneIdle(aside, char, branch, location) {
     if (!aside.querySelector('dialog[open]')) void player.play().catch(() => {});
 }
 
+const previewHandle = `        <!-- Left-Edge Width Drag Handle -->
+        <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
+          <div class="w-0.5 h-10 rounded-full bg-slate-300 dark:bg-slate-700 group-hover:bg-indigo-500 transition-colors"></div>
+        </div>`;
+
+function previewWidth(width) {
+    return Math.max(340, Math.min(920, window.innerWidth - 280, width));
+}
+
+function sizePreview(aside) {
+    aside.style.width = window.innerWidth < 640 ? '100vw' : previewWidth(state.rightSidebarWidth) + 'px';
+}
+
+function bindPreviewWidth(aside) {
+    // Wire left-edge width drag resizer
+    const wResizer = document.getElementById('right-width-resizer');
+    if (wResizer) {
+        wResizer.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
+            wResizer.setPointerCapture(e.pointerId);
+            const startX = e.clientX;
+            const startW = aside.getBoundingClientRect().width;
+            document.body.style.userSelect = 'none';
+            const onMove = (ev) => {
+                const delta = startX - ev.clientX;
+                const newW = previewWidth(Math.round(startW + delta));
+                state.rightSidebarWidth = newW;
+                aside.style.width = newW + 'px';
+            };
+            const onUp = () => {
+                document.body.style.userSelect = '';
+                wResizer.removeEventListener('pointermove', onMove);
+                wResizer.removeEventListener('pointerup', onUp);
+                wResizer.removeEventListener('pointercancel', onUp);
+            };
+            wResizer.addEventListener('pointermove', onMove);
+            wResizer.addEventListener('pointerup', onUp);
+            wResizer.addEventListener('pointercancel', onUp);
+        });
+    }
+}
+
+function mountWorkPreview() {
+    const aside = document.getElementById('right-chat-sidebar');
+    aside.innerHTML = `${previewHandle}
+        <h3 class="text-sm font-semibold mb-2">作品详情预览 · H5</h3>
+        <iframe title="H5 作品详情预览"></iframe>
+        <small>选择开场可定位到对应文案，不会创建故事。</small>`;
+    bindPreviewWidth(aside);
+    return aside.querySelector('iframe');
+}
+
 function renderRightSidebar() {
     stopActiveRecording?.();
     stopActiveRecording = undefined;
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
 
-    if (activeWork || activeWorkBook || !state.rightSidebarOpen) {
-        aside.classList.add('hidden');
+    document.getElementById('btn-toggle-right-sidebar').setAttribute('aria-pressed', String(state.rightSidebarOpen));
+    aside.classList.toggle('hidden', !state.rightSidebarOpen);
+    sizePreview(aside);
+    // Keep the H5 app mounted while collapsed or when a pending chat request finishes.
+    if (activeWork) return;
+    if (!state.rightSidebarOpen) {
+        aside.replaceChildren();
         return;
     }
-    aside.classList.remove('hidden');
-    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 380)));
-    aside.style.width = (window.innerWidth < 640 ? '100vw' : targetW + 'px');
     const topPct = Math.max(30, Math.min(80, Number(state.rightSplitPercent || 62)));
 
     const char = getSelectedCharacter();
@@ -1656,11 +1710,7 @@ function renderRightSidebar() {
     aside.querySelectorAll('.story-voice-segment audio').forEach(audio => audio.pause());
     aside.querySelectorAll('video').forEach(video => video.pause());
     aside.innerHTML = `
-        <!-- Left-Edge Width Drag Handle -->
-        <div id="right-width-resizer" class="hidden sm:flex absolute left-0 top-0 bottom-0 w-2 -ml-1 cursor-col-resize z-40 items-center justify-center group hover:bg-indigo-500/20 transition-colors" title="左右拖动调整右侧栏宽度">
-          <div class="w-0.5 h-10 rounded-full bg-slate-300 dark:bg-slate-700 group-hover:bg-indigo-500 transition-colors"></div>
-        </div>
-
+        ${previewHandle}
         <!-- Top Zone: Full-Width Adaptive Chat Panel -->
         <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden ${appPreview ? 'story-preview-viewport' : ''}">
           <div class="w-full h-full flex flex-col overflow-hidden ${appPreview ? 'story-preview' : ''}">
@@ -1969,32 +2019,7 @@ function renderRightSidebar() {
         });
     }
 
-    // Wire left-edge width drag resizer
-    const wResizer = document.getElementById('right-width-resizer');
-    if (wResizer) {
-        wResizer.addEventListener('pointerdown', (e) => {
-            e.preventDefault();
-            wResizer.setPointerCapture(e.pointerId);
-            const startX = e.clientX;
-            const startW = aside.getBoundingClientRect().width;
-            document.body.style.userSelect = 'none';
-            const onMove = (ev) => {
-                const delta = startX - ev.clientX;
-                const newW = Math.max(340, Math.min(window.innerWidth - 280, Math.round(startW + delta)));
-                state.rightSidebarWidth = newW;
-                aside.style.width = newW + 'px';
-            };
-            const onUp = () => {
-                document.body.style.userSelect = '';
-                wResizer.removeEventListener('pointermove', onMove);
-                wResizer.removeEventListener('pointerup', onUp);
-                saveState();
-            };
-            wResizer.addEventListener('pointermove', onMove);
-            wResizer.addEventListener('pointerup', onUp);
-        });
-    }
-
+    bindPreviewWidth(aside);
     // Wire middle vertical split drag resizer
     const sResizer = document.getElementById('right-split-resizer');
     const topZone = document.getElementById('right-top-zone');
@@ -2014,10 +2039,11 @@ function renderRightSidebar() {
                 document.body.style.userSelect = '';
                 sResizer.removeEventListener('pointermove', onMove);
                 sResizer.removeEventListener('pointerup', onUp);
-                saveState();
+                sResizer.removeEventListener('pointercancel', onUp);
             };
             sResizer.addEventListener('pointermove', onMove);
             sResizer.addEventListener('pointerup', onUp);
+            sResizer.addEventListener('pointercancel', onUp);
         });
     }
 
@@ -4866,6 +4892,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     if (window.innerWidth < 1280) state.rightSidebarOpen = false;
+    window.addEventListener('resize', () => sizePreview(document.getElementById('right-chat-sidebar')));
     if (!ApiService.isOfficial) mountStudioSystemSettings(ApiService);
     if (!ApiService.isOfficial && location.pathname === '/') {
         void ApiService.readSession().then(session => {
@@ -4902,7 +4929,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('btn-mobile-sidebar').addEventListener('click', () => toggleMobileSidebar(true));
     document.getElementById('btn-toggle-right-sidebar').addEventListener('click', () => {
         state.rightSidebarOpen = !state.rightSidebarOpen;
-        saveState();
         renderRightSidebar();
     });
     document.getElementById('sidebar-backdrop').addEventListener('click', () => toggleMobileSidebar(false));
@@ -4951,6 +4977,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             activeWork = page?.dataset.workPage || null;
             activeWorkBook = book?.dataset.workBook || null;
             if (book) {
+                const members = state.characters.filter(c => workKey(c) === activeWorkBook);
+                if (!members.includes(getSelectedCharacter())) state.selectedCharId = members[0]?._id;
                 state.selectedLoreId = activeWorkBook;
                 state.loreTab = 'entries';
                 state.selectedLoreEntryUid = 0;
@@ -5121,6 +5149,7 @@ async function renderWorkPage(main) {
     if (!group.length) { activeWork = null; return renderAll(); }
     const page = document.createElement('section');
     page.className = 'work-page';
+    const frame = mountWorkPreview();
     main.replaceChildren(page);
     page.textContent = '正在读取作品信息…';
     let model = pageEdits.get(work);
@@ -5156,8 +5185,7 @@ async function renderWorkPage(main) {
         <label>标签<input data-field="tags" placeholder="以逗号分隔，最多 16 个"></label>
         <h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的开场下编辑。</p>
         <label>首位展示角色<select data-lead></select></label><div data-members></div></fieldset></section>
-        <aside><h3>作品详情预览 · H5</h3><iframe title="H5 作品详情预览"></iframe>
-        <small>选择开场可定位到对应文案，不会创建故事。</small></aside></div>`;
+</div>`;
     const fieldset=get('fieldset');
     const status=get('header small');
     // Keep edits in memory across Studio navigation, including a pending remove.
@@ -5177,7 +5205,6 @@ async function renderWorkPage(main) {
         return kind==='work_trailer' ? `<video controls playsinline src="${url}"></video>` : `<img alt="" src="${url}">`;
     }
     // Run the real H5 components in their own viewport, with Studio assets and read-only navigation.
-    const frame=get('iframe');
     const doc=frame.contentDocument;
     doc.documentElement.lang='zh-CN';
     doc.body.style.margin='0';

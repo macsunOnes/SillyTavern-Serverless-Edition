@@ -63,7 +63,7 @@
 .work-tree [data-select-char] .min-w-0>div+div{display:none}
 .work-page{overflow:auto;font-size:13px;line-height:1.65;flex:1;--line:#94a3b83b;--paper:white;overflow-wrap:anywhere}
 .dark .work-page{--paper:#111827}
-.work-page header,.work-layout>section,.work-layout>aside{background:var(--paper);padding:22px;border:1px solid var(--line)}
+.work-page header,.work-layout>section{background:var(--paper);padding:22px;border:1px solid var(--line)}
 .work-page header{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:2;flex-wrap:wrap;padding:16px 24px}
 .work-page header>div{margin-right:auto}
 .work-page h2{font-size:20px;font-weight:700}
@@ -71,8 +71,8 @@
 .work-page button{border:1px solid var(--line);border-radius:9px;padding:7px 12px;font-weight:600;cursor:pointer}
 .work-page [data-live]{background:#5745e7;color:white}
 .work-page button:disabled{opacity:.52;cursor:default}
-.work-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px, min(434px,40%));gap:20px;padding:20px;align-items:start}
-.work-layout>section,.work-layout>aside{border-radius:16px;min-width:0}
+.work-layout{padding:20px}
+.work-layout>section{border-radius:16px;min-width:0}
 .work-page h3{font-size:16px;font-weight:650;margin-bottom:10px}
 .work-page fieldset{min-width:0}
 .work-page label{display:block;margin:14px 0;font-weight:550}
@@ -89,10 +89,9 @@
 .work-art span{width:106px;font-size:26px;margin-bottom:6px}
 .work-art [data-kind=character_banner] span{aspect-ratio:16/9;width:192px}
 .work-art img,.work-art video{width:100%;height:100%;object-fit:cover}
-.work-layout>aside{position:sticky;top:104px;max-height:calc(100vh - 195px);overflow:auto}
-.work-page iframe{display:block;width:100%;height:min(76vh,830px);border:0;border-radius:16px;background:#131417}
-.work-page iframe+small{display:block;margin-top:10px}
-@media(max-width:980px){.work-layout{grid-template-columns:1fr;padding:10px}.work-layout>aside{position:static;max-height:none}}
+#right-chat-sidebar>iframe{display:block;width:100%;flex:1;min-height:0;border:0;border-radius:16px;background:#131417}
+#right-chat-sidebar>iframe+small{display:block;margin-top:10px;color:#64748b;font-size:12px}
+@media(max-width:980px){.work-layout{padding:10px}}
 
 @media(max-width:800px){
   #btn-import-file span,#btn-create-new span,#studio-account-email{display:none}

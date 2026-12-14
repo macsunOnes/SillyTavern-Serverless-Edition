@@ -128,3 +128,42 @@ test('work book selection keeps the work tree and header actions', () => {
     assert.equal(document.querySelector('[data-work-book="b"][aria-pressed="true"]').textContent,'世界书');
     assert.equal(document.querySelectorAll('[data-select-char]').length,2);
 });
+
+test('one global preview keeps H5 mounted on collapse and shares its width with the book view', () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js', import.meta.url), 'utf8');
+    const window = new Window({width:1600});
+    const {document} = window;
+    document.body.innerHTML = readFileSync(new URL('../public/aita-tavernforge.html', import.meta.url), 'utf8');
+    const aside = document.getElementById('right-chat-sidebar');
+    const toggle = document.getElementById('btn-toggle-right-sidebar');
+    const state = {rightSidebarOpen:true,rightSidebarWidth:380};
+    const ctx = vm.createContext({document,window,state,activeWork:'a',activeWorkBook:null,
+        stopActiveRecording:undefined,getSelectedCharacter:()=>null});
+    vm.runInContext(source.slice(source.indexOf('const previewHandle'),source.indexOf('function getSelectedCharacter()')),ctx);
+    const frame = ctx.mountWorkPreview();
+    ctx.renderRightSidebar();
+    assert.equal(frame.parentElement,aside);
+    assert.equal(toggle.getAttribute('aria-controls'),aside.id);
+    const handle = aside.querySelector('#right-width-resizer');
+    handle.setPointerCapture = () => {};
+    aside.getBoundingClientRect = () => ({width:380});
+    for (const [type,clientX] of [['pointerdown',900],['pointermove',800],['pointerup',800]]) {
+        handle.dispatchEvent(new window.PointerEvent(type,{clientX}));
+    }
+    assert.equal(aside.style.width,'480px');
+    state.rightSidebarOpen=false;
+    ctx.renderRightSidebar();
+    assert.equal(toggle.getAttribute('aria-pressed'),'false');
+    assert.ok(aside.classList.contains('hidden'));
+    state.rightSidebarOpen=true;
+    ctx.renderRightSidebar();
+    assert.equal(aside.querySelector('iframe'),frame);
+    ctx.activeWork=null;
+    ctx.activeWorkBook='a';
+    ctx.renderRightSidebar();
+    assert.equal(aside.style.width,'480px');
+    assert.ok(!aside.classList.contains('hidden'));
+    assert.equal(aside.querySelector('iframe'),null);
+    assert.equal(toggle.getAttribute('aria-pressed'),'true');
+    window.close();
+});
