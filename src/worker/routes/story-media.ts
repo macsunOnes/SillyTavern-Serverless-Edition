@@ -4,7 +4,7 @@ import { checkCharacterVideo } from './character-video-format';
 import { achievementRewardKinds, parseStoryAchievements, type StoryAchievement } from './story-achievement-definition';
 import { parseStoryNodes, type StoryNode } from './story-nodes';
 
-export const storyMediaKinds = ['vlog', 'avatar', 'card', 'opening_image', 'scene_idle', 'opening_video', 'node_video', 'achievement_badge', ...achievementRewardKinds] as const;
+export const storyMediaKinds = ['work_poster', 'work_trailer', 'character_banner', 'vlog', 'avatar', 'card', 'opening_image', 'scene_idle', 'opening_video', 'node_video', 'achievement_badge', ...achievementRewardKinds] as const;
 export type StoryMediaKind = typeof storyMediaKinds[number];
 
 export interface StoryMediaAsset {
@@ -30,7 +30,7 @@ export interface StoryMedia {
 
 const digestPattern = /^[a-f\d]{64}$/u;
 const mediaPrefix = 'aita-character-media/';
-const imageKinds = new Set<StoryMediaKind>(['avatar', 'card', 'opening_image', 'achievement_badge', 'reward_card']);
+const imageKinds = new Set<StoryMediaKind>(['work_poster', 'character_banner', 'avatar', 'card', 'opening_image', 'achievement_badge', 'reward_card']);
 
 function mediaKind(value: unknown): StoryMediaKind {
     if (typeof value !== 'string' || !storyMediaKinds.includes(value as StoryMediaKind)) {

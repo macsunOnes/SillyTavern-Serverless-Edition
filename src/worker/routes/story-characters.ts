@@ -1,3 +1,4 @@
+import { publicPages, pageFields } from './work-info';
 import { HttpError } from '../http';
 import { parseTurn, type StoryCard } from './story-format';
 import type { StoryWorld, StoryEntry } from './story-lore';
@@ -101,7 +102,9 @@ export function publicCharacter(card: StoryCard, character: StoryCharacter) {
         ...(sceneVideos && { scene_videos: sceneVideos }),
         openings: openingCatalog(card, character).map(({ id, title, detail }) => {
             const video = publishedOpeningVideo(character, id);
-            return { id, title, detail, ...(video && { video }) };
+            const image = character.card.data.extensions?.aita_media?.openings?.[id]?.image_asset;
+            const path = [character.id,character.release,id].map(encodeURIComponent).join('/');
+            return { id, title, detail, ...(image && {image_path:'/story/opening-image/'+path}), ...(video && { video }) };
         }) };
 }
 
@@ -114,9 +117,22 @@ export function publishedOpeningVideo(character: StoryCharacter, opening: string
 
 export async function storyCatalog(env: Env) {
     const { results } = await (env.STORY_CATALOG ?? env.DB).prepare(directorySql + ' ORDER BY r.character_id').all<StoryReleaseRow>();
+    const pages = await publicPages(env.STORY_CATALOG ?? env.DB).catch(error=>{
+        if (String(error).includes('no such table: aita_work_pages')) return [];
+        throw error;
+    });
     return results.map(row => {
         const character = publishedCharacter(row);
-        return publicCharacter(character.card.data, character);
+        const entry = publicCharacter(character.card.data, character);
+        for (const {id,page} of pages) {
+            const member = page.members.find(m=>m.id===entry.id);
+            if (!member) continue;
+            return {...entry,...pageFields(id,page,member),openings:entry.openings.map(o=>{
+                const preview = member.release_id===entry.release_id && member.previews[o.id];
+                return preview ? {...o,preview} : o;
+            })};
+        }
+        return entry;
     });
 }
 

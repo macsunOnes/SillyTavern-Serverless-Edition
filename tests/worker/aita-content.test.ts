@@ -1,3 +1,4 @@
+import pageSchema from '../../migrations/0016_aita_work_pages.sql?raw';
 import objectiveSchema from '../../migrations/0015_aita_objectives.sql?raw';
 import { applyD1Migrations, createExecutionContext, env } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
@@ -55,7 +56,7 @@ beforeAll(async () => {
     await applyD1Migrations(env.DB, [['0001_single_instance.sql', schema], ['0002_liveavatar_story.sql', storySchema],
         ['0003_liveavatar_story_history.sql', historySchema], ['0004_liveavatar_story_characters.sql', characterSchema],
         ['0006_aita_character_publication.sql', publication], ['0009_aita_story_branches.sql', branchSchema],
-        ['0010_aita_studio_draft_stories.sql', draftStories], ['0012_aita_story_achievements.sql', achievementSchema], ['0015_aita_objectives.sql',objectiveSchema]]
+        ['0010_aita_studio_draft_stories.sql', draftStories], ['0012_aita_story_achievements.sql', achievementSchema], ['0015_aita_objectives.sql',objectiveSchema],['0016_aita_work_pages.sql',pageSchema]]
         .map(([name, text]) => ({ name: name!, queries: text!.split(';').map(sql => sql.trim()).filter(Boolean) })));
     await createStoryTestAccounts();
 });
@@ -647,4 +648,57 @@ it('persists scoped objective drafts, publishes atomically and preserves old rel
     expect((await save(2,[])).status).toBe(200);
     expect((await publish(3)).status).toBe(200);
     expect((await rows()).results.map(r=>r.active)).toEqual([0,0]);
+});
+
+it('publishes only curated work fields and separates duplicate opening titles by release and index', async () => {
+    const id='work-test';
+    const raw='<场景>剑峰练剑台|午时|风</场景>\n不公开的开场原文\n<状态>30|期待|你好</状态>';
+    const data={ name:'同行', first_mes:raw, alternate_greetings:[raw], description:'private',
+        extensions:{aita_media:{openings:{1:{image_asset:'a'.repeat(64)}}}} };
+    const body=JSON.stringify({card:{data},subtitle:'简介',scenePolicy:'required'});
+    await env.DB.prepare("INSERT INTO aita_character_releases VALUES (?,?,1,?,'test',0)").bind(id,'r1',body).run();
+    await env.DB.prepare('INSERT INTO aita_character_directory(character_id,release_id) VALUES (?,?)').bind(id,'r1').run();
+    const route='/work-info?work=test';
+    const publish='/work-info/publish?work=test';
+    const member={id,release_id:'r1',previews:{0:'一',1:'二'},public_bio:'长文',banner:'',secret:'private'};
+    const info={title:'作品',work_summary:'简介',description:'详情',tags:['剧情'],poster:'',trailer:'',members:[member]};
+    const token = await storyTestAccount();
+    const app = (path:string) => worker.fetch(new Request(root+'/v1'+path,{headers:{
+        Host:new URL(root).host, Authorization:'Bearer '+token,
+    }}) as Parameters<typeof worker.fetch>[0],{...actor,AITA_ACCOUNTS:env.DB,AITA_STORY_ORIGIN:root},createExecutionContext());
+    for(const kind of ['work_poster','character_banner','work_trailer']) {
+        const video=kind==='work_trailer';
+        const reply=await worker.fetch(new Request(root+'/api/aita-content/media/'+kind,{
+            method:'POST',body:video?fixtureVideo(8):new Uint8Array([137,80,78,71,13,10,26,10,13,0,0,0]),
+            headers:{'x-aita-media-name':video?'preview.webm':'poster.png'},
+        }) as Parameters<typeof worker.fetch>[0],actor,createExecutionContext());
+        expect(reply.status).toBe(201);
+        const uploaded=await reply.json<{id:string}>();
+        if(video) info.trailer=uploaded.id;
+        else if(kind==='work_poster') info.poster=uploaded.id;
+        else member.banner=uploaded.id;
+    }
+    const save={revision:0,draft:info};
+    expect((await send(route,save,'PUT',editor)).status).toBe(200);
+    expect((await send(route,save,'PUT')).status).toBe(409);
+    expect((await send(publish,{revision:1},'POST',editor)).status).toBe(403);
+    const read=async()=> (await storyCatalog(env)).find(c=>c.id===id);
+    expect(await read()).not.toHaveProperty('public_bio');
+    expect((await send(publish,{revision:1})).status).toBe(200);
+    const entry=await read();
+    expect(entry).toMatchObject({work_lead:true,public_bio:'长文',work_summary:'简介',openings:[
+        {id:'0',preview:'一'},{id:'1',preview:'二',image_path:'/story/opening-image/work-test/r1/1'}]});
+    const fields=entry as unknown as Record<string,string>;
+    for(const key of ['banner_path','work_poster_path','work_trailer_path']){
+        expect((await app(fields[key]!)).status).toBe(200);
+    }
+    expect((await app(fields.work_poster_path!.replace('work_poster','opening_image'))).status).toBe(404);
+    expect(entry?.openings[0]).not.toHaveProperty('image_path');
+    expect(JSON.stringify(entry)).not.toMatch(/private|不公开的开场原文/u);
+    await env.DB.prepare("INSERT INTO aita_character_releases VALUES (?,?,2,?,'test',0)").bind(id,'r2',body).run();
+    await env.DB.prepare("UPDATE aita_character_directory SET release_id='r2' WHERE character_id=?").bind(id).run();
+    expect((await read())?.openings[1]).not.toHaveProperty('preview');
+    expect((await send(publish,{revision:1})).status).toBe(409);
+    await env.DB.prepare('DELETE FROM aita_character_directory WHERE character_id=?').bind(id).run();
+    expect((await app(fields.banner_path!)).status).toBe(404);
 });

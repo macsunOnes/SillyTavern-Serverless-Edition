@@ -7,6 +7,8 @@ function savedTheme() {
     try { return localStorage.getItem('aita-studio-theme') || 'light'; } catch { return 'light'; }
 }
 
+let activeWork = null;
+const pageEdits = new Map();
 const initialState = {
     mode: 'characters', theme: savedTheme(),
     selectedCharId: null, selectedLoreId: null, selectedLoreEntryUid: 0,
@@ -1708,7 +1710,7 @@ function renderRightSidebar() {
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
 
-    if (!state.rightSidebarOpen) {
+    if (activeWork || !state.rightSidebarOpen) {
         aside.classList.add('hidden');
         return;
     }
@@ -2326,7 +2328,7 @@ function renderSidebar() {
         if (countLabelEl) countLabelEl.textContent = `${filtered.length} 张`;
         const sel = getSelectedCharacter();
         const renderCharCardItem = (c) => {
-            const isSel = sel && sel._id === c._id;
+            const isSel = !activeWork && sel && sel._id === c._id;
             const d = c.data;
             const tokens = estimateTokens(d.description) + estimateTokens(d.personality) + estimateTokens(d.scenario) + estimateTokens(d.first_mes) + estimateTokens(d.mes_example);
             const bookStats = getCharacterTotalBookEntries(c);
@@ -2354,19 +2356,19 @@ function renderSidebar() {
             const groups = new Map();
             for (const char of filtered) {
                 const collection = getCharacterCollection(char);
-                const { key, name } = state.sidebarView === 'worldbooks' ? getCharacterWorldGroup(char)
+                const { key, name } = state.sidebarView === 'worldbooks' ? {key: workKey(char),name: getCharacterWorldGroup(char).key === 'no-worldbook' ? char.data.name : getCharacterWorldGroup(char).name}
                     : { key: collection, name: collection };
                 if (!groups.has(key)) groups.set(key, { name, characters: [] });
                 groups.get(key).characters.push(char);
             }
             listEl.innerHTML = [...groups.values()].map(({ name, characters }) => `
-            <div class="space-y-1 pb-2">
+            ${state.sidebarView === 'worldbooks' && ApiService.workInfo ? workTree(name,characters,renderCharCardItem) : `<div class="space-y-1 pb-2">
               <div class="px-2 pt-1.5 pb-0.5 flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
                 <span>${escapeHtml(name)}</span>
                 <span class="font-mono">${characters.length}</span>
               </div>
               ${characters.map(renderCharCardItem).join('')}
-            </div>
+            </div>`}
           `).join('');
         } else {
             listEl.innerHTML = filtered.map(renderCharCardItem).join('');
@@ -2422,6 +2424,8 @@ function renderSidebar() {
 
 function renderMainEditor() {
     const main = document.getElementById('main-editor');
+    if (activeWork && state.mode === 'characters') return renderWorkPage(main);
+    activeWork = null;
     if (state.mode === 'characters') {
         const char = getSelectedCharacter();
         if (!char) {
@@ -5396,6 +5400,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }).catch(error => showToast(error.message, 'error'));
     }
     document.getElementById('nav-chars').addEventListener('click', () => {
+        activeWork = null;
         state.mode = 'characters';
         state.searchQuery = '';
         saveState();
@@ -5438,9 +5443,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('lore-drawer-backdrop').addEventListener('click', closeLoreDrawer);
     document.querySelectorAll('[data-sidebar-view]').forEach(btn => {
         btn.addEventListener('click', () => {
+            activeWork = null;
             state.sidebarView = btn.getAttribute('data-sidebar-view');
             saveState();
-            renderSidebar();
+            renderAll();
             if (window.lucide) lucide.createIcons();
         });
     });
@@ -5473,8 +5479,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     document.getElementById('sidebar-list').addEventListener('click', (e) => {
+        const page = e.target.closest('[data-work-page]');
+        const book = e.target.closest('[data-work-book]');
+        if (page || book) {
+            activeWork = page?.dataset.workPage || null;
+            if (book) {
+                state.mode = 'lorebooks';
+                state.selectedLoreId = book.dataset.workBook;
+                state.loreScopeToChar = false;
+            }
+            toggleMobileSidebar(false);
+            renderAll();
+            return;
+        }
         const charEl = e.target.closest('[data-select-char]');
         if (charEl) {
+            activeWork = null;
             state.selectedCharId = charEl.getAttribute('data-select-char');
             const newChar = getSelectedCharacter();
             const charLores = getCharacterLorebooks(newChar);
@@ -5612,3 +5632,203 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     renderAll();
 });
+
+// Work pages are edited outside the ST card and lorebook autosave paths.
+function workTree(name, characters, card) {
+    const key = workKey(characters[0]);
+    const book = state.lorebooks.find(b => b._id === key);
+    const attr = escapeHtml(key);
+    return `<details class="work-tree" ${state.searchQuery || activeWork === key || (!activeWork && characters.includes(getSelectedCharacter())) ? 'open' : ''}>
+      <summary><i data-lucide="folder"></i>${escapeHtml(name.replace(/\s*·\s*系列世界书$/u,""))}<i data-lucide="chevron-down"></i></summary>
+      <div><button type="button" data-work-page="${attr}" aria-pressed="${activeWork===key}"><i data-lucide="panels-top-left"></i>作品信息</button>
+      ${book ? `<button type="button" data-work-book="${attr}"><i data-lucide="book-open"></i>共享世界书</button>` : ''}
+      <small>角色入口　${characters.length}</small>${characters.map(card).join('')}</div></details>`;
+}
+
+async function renderWorkPage(main) {
+    const work = activeWork;
+    const group = state.characters.filter(c => workKey(c) === work);
+    if (!group.length) { activeWork = null; return renderAll(); }
+    const page = document.createElement('section');
+    page.className = 'work-page';
+    main.replaceChildren(page);
+    page.textContent = '正在读取作品信息…';
+    let model = pageEdits.get(work);
+    try {
+        if (!model || (!model.dirty && !model.pending)) {
+            const [saved, catalog] = await Promise.all([ApiService.workInfo(work), ApiService.publicDirectory()]);
+            if (!page.isConnected) return;
+            const source = getCharacterWorldGroup(group[0]);
+            const entries = catalog.characters.filter(c => group.some(g => g._id === c.id));
+            const draft = saved.draft || {
+                title:source.key === 'no-worldbook' ? group[0].data.name : source.name.replace(/\s*·\s*系列世界书$/u,''),
+                work_summary:'', description:'', tags:[], poster:'', trailer:'', members:entries.map(c=>({id:c.id,release_id:c.release_id,public_bio:'',banner:'',previews:{}}))
+            };
+            model = {...saved, draft, entries, dirty:false, pending:0};
+            pageEdits.set(work,model);
+        }
+    } catch (error) { page.textContent = error.message; return; }
+    const {draft,entries} = model;
+    const esc = escapeHtml;
+    const get = s => page.querySelector(s);
+    const members = entries.map(c=>draft.members.find(m=>m.id===c.id) ||
+        {id:c.id, release_id:c.release_id, public_bio:'', banner:'', previews:{}});
+    const slot = (kind, name, index = -1) => `<div class="work-asset" data-kind="${kind}" data-index="${index}">
+        <label><span></span>${name}<input type="file" accept="${kind==='work_trailer'?'video/webm':'image/jpeg,image/png'}"></label>
+        <button type="button">移除</button></div>`;
+    page.innerHTML = `<header><div><h2>作品信息</h2><small></small></div>
+        <button data-save>保存草稿</button><button data-live>发布作品信息</button></header>
+        <div class="work-layout"><section><fieldset>
+        <h3>作品展示</h3><div class="work-art">${slot('work_poster','作品海报 · 3:4')}${slot('work_trailer','预告片 · WebM')}</div>
+        <label>作品名<input data-field="title" maxlength="100"></label>
+        <label>一句话简介<input data-field="work_summary" maxlength="240" placeholder="用一句话告诉玩家故事从哪里开始"></label>
+        <label>作品介绍<textarea data-field="description" rows="5" maxlength="6000" placeholder="支持分段。仅填写可公开的剧情背景。"></textarea></label>
+        <label>标签<input data-field="tags" placeholder="以逗号分隔，最多 16 个"></label>
+        <h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的开场下编辑。</p>
+        <label>首位展示角色<select data-lead></select></label><div data-members></div></fieldset></section>
+        <aside><h3>作品详情预览</h3><div data-preview></div></aside></div>`;
+    const fieldset=get('fieldset');
+    const status=get('header small');
+    // Keep edits in memory across Studio navigation, including a pending remove.
+    if (!model.revision && !model.dirty) model.dirty=true;
+    function refresh(message) {
+        if (!page.isConnected && work===activeWork && !model.pending) { renderAll(); return; }
+        const stale = draft.members.some(m=>!entries.some(c=>c.id===m.id && c.release_id===m.release_id));
+        status.textContent = message || (model.pending ? '正在处理…' : stale ? '角色版本有变化，请核对后再发布' :
+            (model.dirty ? '未保存 · ' : '')+'草稿 v'+model.revision+' · '+(model.published_revision?'已发布 v'+model.published_revision:'未发布'));
+        get('[data-save]').disabled = !!model.pending || !model.dirty;
+        get('[data-live]').disabled = !!model.pending || stale || !ApiService.canPublish || model.dirty || !model.revision || model.revision===model.published_revision;
+        fieldset.disabled = !!model.pending;
+    }
+    function media(kind,id) {
+        if (!id) return '';
+        const url = esc(ApiService.characterMediaPath(kind,id));
+        return kind==='work_trailer' ? `<video controls playsinline src="${url}"></video>` : `<img alt="" src="${url}">`;
+    }
+    function preview() {
+        const lead=get('[data-lead]');
+        lead.replaceChildren(...draft.members.map(m=>new Option(entries.find(c=>c.id===m.id)?.name||'已下架',m.id)));
+        lead.disabled=!draft.members.length;
+        lead.onchange=()=>{
+            const index=draft.members.findIndex(m=>m.id===lead.value);
+            if(index>0) draft.members.unshift(...draft.members.splice(index,1));
+            dirty();
+        };
+        const root=get('[data-preview]');
+        const expanded = new Set([...root.querySelectorAll('details[open]')].map(d=>d.dataset.id));
+        root.innerHTML = `<div class="work-cover">${media('work_poster',draft.poster)||'待添加作品海报'}</div>
+            <h2>${esc(draft.title)}</h2><small>自由对话 · ${draft.members.length} 位同行角色</small>
+            <p>${draft.tags.map(t=>'#'+esc(t)).join('　')}</p>${media('work_trailer',draft.trailer)}
+            <h3>${esc(draft.work_summary)}</h3><p>${esc(draft.description)}</p>
+            ${draft.members.map(m=>{
+                const c=entries.find(v=>v.id===m.id);
+                if (!c) return '';
+                return `<details data-id="${esc(c.id)}" ${expanded.has(c.id)?'open':''}><summary>
+                    ${c.portrait_path?`<img src="/v1${esc(c.portrait_path)}" alt="">`:''}
+                    <span><b>${esc(c.name)}</b><br>${esc(c.subtitle||'')}</span></summary>
+                    ${media('character_banner',m.banner)}<p>${esc(m.public_bio)}</p>
+                    ${c.openings.map(o=>`<div class="work-opening">${o.image_path?`<img src="/v1${esc(o.image_path)}" alt="">`:''}
+                        <span>${esc(o.title)} · ${esc(o.detail)}<br>${esc(m.release_id===c.release_id && m.previews[o.id] || '')}</span></div>`).join('')}</details>`;
+            }).join('')}`;
+    }
+    function dirty(){ model.dirty=true; refresh(); preview(); }
+    for (const input of page.querySelectorAll('[data-field]')) {
+        const key=input.dataset.field;
+        input.value=key==='tags'?draft.tags.join('，'):draft[key];
+        input.oninput=()=>{
+            draft[key]=key==='tags'?input.value.split(/[,，]/u).map(s=>s.trim()).filter(Boolean):input.value;
+            dirty();
+        };
+    }
+    entries.forEach((c,i)=>{
+        const m=members[i];
+        const item=document.createElement('details');
+        item.open = entries.length === 1;
+        item.innerHTML=`<summary>${esc(c.name)} · ${c.openings.length} 个开场</summary>
+            <label><input type="checkbox">在作品页展示</label>
+            <p>${esc(c.subtitle||'暂无一句简介')}</p>
+            <div class="work-art">${slot('character_banner','角色横图 · 16:9',i)}</div>
+            <label>公开长介绍<textarea rows="4" maxlength="4000"></textarea></label>
+            <div data-openings></div>`;
+        const check=item.querySelector('input');
+        check.checked=draft.members.includes(m);
+        check.onchange=()=>{
+            draft.members=draft.members.filter(other=>other.id!==m.id);
+            if(check.checked) draft.members.push(m);
+            dirty();
+        };
+        const bio=item.querySelector('textarea');
+        bio.value=m.public_bio;
+        function include(){ if(!check.checked) {check.checked=true; check.onchange();} dirty(); }
+        bio.oninput=()=>{m.public_bio=bio.value;include();};
+        const openings=item.querySelector('[data-openings]');
+        function draw(){
+            if (m.release_id!==c.release_id) {
+                openings.innerHTML='<button type="button">核对新版本并重填开场预览</button>';
+                openings.firstChild.onclick=()=>{
+                    if(!confirm('清空此角色旧版预览并绑定新版本？保存发布后生效。')) return;
+                    m.previews={};m.release_id=c.release_id;draw();dirty();
+                };
+                return;
+            }
+            openings.innerHTML='';
+            for (const o of c.openings) {
+                const label=document.createElement('label');
+                label.textContent='开场 '+o.id+' · '+o.title+' · '+o.detail;
+                const input=document.createElement('textarea');
+                input.maxLength=300;input.placeholder='公开开场预览，留空则省略';
+                input.value=m.previews[o.id]||'';
+                input.oninput=()=>{m.previews[o.id]=input.value;include();};
+                label.append(input);openings.append(label);
+            }
+        }
+        draw();get('[data-members]').append(item);
+    });
+    if (!entries.length) get('[data-members]').textContent='暂无已发布角色';
+    if(draft.members.some(m=>!entries.some(c=>c.id===m.id))){
+        const btn=document.createElement('button');
+        btn.textContent='移除已下架或移出作品的角色';
+        btn.onclick=()=>{draft.members=draft.members.filter(m=>entries.some(c=>c.id===m.id));btn.remove();dirty();};
+        get('[data-members]').append(btn);
+    }
+    for (const box of page.querySelectorAll('[data-kind]')) {
+        const {kind,index}=box.dataset;
+        const obj=members[index]||draft;
+        const key=kind==='work_poster'?'poster':kind==='work_trailer'?'trailer':'banner';
+        const draw=()=>{
+            box.querySelector('span').innerHTML=media(kind,obj[key])||'+';
+            box.querySelector('button').hidden=!obj[key];
+        };
+        draw();
+        box.querySelector('button').onclick=()=>{obj[key]='';draw();dirty();};
+        box.querySelector('input').onchange=async e=>{
+            const file=e.target.files[0]; if (!file) return;
+            model.pending++;refresh();
+            let error;
+            try {
+                obj[key]=(await ApiService.uploadCharacterMedia(kind,file)).id;
+                if(index!=='-1' && !draft.members.includes(obj)) itemCheck();
+                draw();dirty();
+            } catch(err){error=err.message;}
+            finally {model.pending--;refresh(error);e.target.value='';}
+            function itemCheck(){
+                const check=box.closest('details').querySelector('input');
+                check.checked=true;check.onchange();
+            }
+        };
+    }
+    async function sync(publish){
+        if(model.pending) return;
+        if(publish&&!confirm('公开发布「'+draft.title+'」的作品信息和 '+draft.members.length+' 位同行角色？角色卡和世界书保持原样。')) return;
+        model.pending++;refresh(publish?'发布中…':'保存中…');
+        let error;
+        try {
+            const result=await ApiService.workInfo(work,{revision:model.revision,...(!publish&&{draft})},publish);
+            Object.assign(model,result);model.dirty=false;
+        } catch(err){error=err.message;}
+        finally {model.pending--;refresh(error);}
+    }
+    get('[data-save]').onclick=()=>sync(false);
+    get('[data-live]').onclick=()=>sync(true);
+    refresh();preview();
+}

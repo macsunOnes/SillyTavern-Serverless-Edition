@@ -1,3 +1,4 @@
+import { registerWorkInfo } from './work-info';
 import { registerObjectives } from './objective-catalog';
 import { getCapabilityProfile, qwenSamplingFields, qwenSamplingLimits } from './ai';
 import { HttpError, json, readJson, requireString, safeName } from '../http';
@@ -484,6 +485,7 @@ async function readSystemSettings(env: Env) {
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
     registerDraftStoryRoutes(router, root);
+    registerWorkInfo(router,root+'/work-info',allowed);
     registerObjectives(router,root+'/objectives',allowed);
     for (const path of ['/aita/characters', '/aita/characters/', '/aita-tavernforge.html', '/aita-characters.html']) {
         router.on('GET', path, async context => {
