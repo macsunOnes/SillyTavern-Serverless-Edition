@@ -1195,18 +1195,15 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
 let readerResize;
 function fitReaderViewport(frame) {
     const zone = frame.closest('#right-top-zone');
-    const bar = zone.querySelector('.reader-bar');
     const resize = () => {
         const {width, height} = zone.getBoundingClientRect();
-        const available = height - bar.offsetHeight;
-        const scale = Math.max(0, Math.min(1, width / frame.offsetWidth, available / frame.offsetHeight));
+        const scale = Math.max(0, Math.min(1, width / frame.offsetWidth, height / frame.offsetHeight));
         frame.style.transform = 'translateX(-50%) scale(' + scale + ')';
-        zone.style.maxHeight = (bar.offsetHeight + Math.ceil(frame.offsetHeight * Math.min(1, width / frame.offsetWidth))) + 'px';
+        zone.style.maxHeight = Math.ceil(frame.offsetHeight * Math.min(1, width / frame.offsetWidth)) + 'px';
     };
     resize();
     readerResize = new ResizeObserver(resize);
     readerResize.observe(zone);
-    readerResize.observe(bar);
 }
 
 function renderRightSidebar() {
@@ -1251,22 +1248,7 @@ function renderRightSidebar() {
 
         <!-- Top Zone: Full-Width Adaptive Chat Panel -->
         <div id="right-top-zone" style="height: ${topPct}%;" class="min-h-0 w-full flex flex-col bg-white dark:bg-slate-900 shrink-0 overflow-hidden ${appPreview ? 'story-preview-viewport' : ''}">
-          ${appPreview ? `<div class="reader-bar">
-            <span>${branch.publishedSession ? '发布版' : '草稿'} · H5</span>
-            ${!branch.publishedSession && greetings.length > 1 ? `
-                <button id="btn-phone-swipe-prev" aria-label="上一开场">‹</button>${gIdx+1} / ${greetings.length}
-                <button id="btn-phone-swipe-next" aria-label="下一开场">›</button>` : ''}
-            <details id="phone-story-menu" class="story-menu">
-                  <summary>故事</summary>
-                  <div class="story-menu-panel">
-                    <button id="phone-new-story" type="button">新建故事</button>
-                    ${char._aita?.active_release ? '<button id="phone-new-draft-story" type="button">新建草稿故事</button>' : ''}
-                    <div id="phone-story-list" aria-label="故事列表"></div>
-                    <div id="phone-story-feedback" aria-live="polite"></div>
-                  </div>
-                </details>
-          </div>
-          <iframe id="studio-reader" width="440" height="954" title="H5 剧情试玩" data-branch="${escapeHtml(branch.id)}"></iframe>` : `
+          ${appPreview ? `<iframe id="studio-reader" width="440" height="954" title="H5 剧情试玩" data-branch="${escapeHtml(branch.id)}"></iframe>` : `
           <div class="w-full h-full flex flex-col overflow-hidden">
             <!-- Chat Header -->
             <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
@@ -1373,7 +1355,6 @@ function renderRightSidebar() {
     if (prevSwipe) prevSwipe.addEventListener('click', () => applySwipe(-1));
     if (nextSwipe) nextSwipe.addEventListener('click', () => applySwipe(1));
 
-    bindPlaytestStories(aside, char, tree, branch, gIdx);
     document.getElementById('btn-phone-reset-chat')?.addEventListener('click', () => {
         for (const branch of Object.values(tree.branches)) {
             if (Number(branch.openingId) !== gIdx) continue;
@@ -1396,10 +1377,19 @@ function renderRightSidebar() {
         aside.querySelector('#studio-history').innerHTML = `
         <!-- Bottom Green Zone: Node-based Turn History & Branching Timeline -->
         <div id="right-bottom-zone" class="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900">
-          <div class="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+          <div class="relative px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
             <div class="flex items-center gap-1.5">
               <i data-lucide="git-branch" class="w-3.5 h-3.5 text-emerald-500"></i>
               <span class="text-xs font-semibold">轮次历史时间线</span>
+              ${appPreview ? `<details id="phone-story-menu" class="story-menu">
+                  <summary>故事</summary>
+                  <div class="story-menu-panel">
+                    <button id="phone-new-story" type="button">新建故事</button>
+                    ${char._aita?.active_release ? '<button id="phone-new-draft-story" type="button">新建草稿故事</button>' : ''}
+                    <div id="phone-story-list" aria-label="故事列表"></div>
+                    <div id="phone-story-feedback" aria-live="polite"></div>
+                  </div>
+                </details>` : ''}
             </div>
             <div class="flex items-center gap-1 overflow-x-auto">
               ${Object.values(tree.branches).filter(b => Number(b.openingId) === gIdx).map(b => {
@@ -1486,6 +1476,7 @@ function renderRightSidebar() {
             });
         });
 
+        bindPlaytestStories(aside, char, tree, branch, gIdx);
         window.lucide?.createIcons();
     }
     refreshTimeline();
