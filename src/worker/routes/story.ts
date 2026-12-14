@@ -6,7 +6,7 @@ import { openCamp, campReply, campHistory, campGuestId, type Camp } from './stor
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
-import { actionSet, blocksFor, clientTurn, expandStoryNames, normalizeStoryReplyTags, openingTurn, parseTurn,
+import { actionSet, blocksFor, historyBlocks, clientTurn, expandStoryNames, normalizeStoryReplyTags, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryBlock, type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
@@ -331,7 +331,7 @@ async function personalHistory({ env, identity, request }: RouteContext) {
         }
         history.push({ session: row.session, session_updated_at: row.updated_at, release_id: row.release_id,
             sequence: row.sequence, choice: row.choice, scene: turn.scene,
-            blocks: turn.blocks.map(({ speaker, text }) => ({ speaker, text })) });
+            blocks: historyBlocks(turn.blocks).map(({ speaker, text }) => ({ speaker, text })) });
     }
     const last = results[limit - 1];
     return json({ character_id: character, history,

@@ -89,16 +89,37 @@ export function withoutStoryPlayerDialogue(raw: string, character: string, input
 // Models sometimes put direct speech inside an action. Split only speech attributed
 // to this character, before speaker detection, so previews, playback and archives agree.
 function separateSpeech(body: string, name: string): string {
-    if (!/[（(]/u.test(body)) return body;
-    return body.replace(/([（(])([^()（）「」“”\n]{1,300})[：:]\s*(「[^」\n]*」|“[^”\n]*”)\s*[）)]/gu,
+    if (!/[「“]/u.test(body)) return body;
+    function attribute(raw: string) {
+        const lead = raw.trim();
+        if (lead === name) return true;
+        // A prior sentence may describe listening. Attribute the final clause independently.
+        const cue = lead.split(/[。！？；，]\s*(?=[她他](?!们))/u).at(-1) ?? lead;
+        if (/(?:听见|听到|听着|看见|看到|想说|想问|写着|写道|屏幕|短信|消息|纸条|想起|心想|心里|默念|回忆|转述|上写|读到|[你您]的?声音|[你您](?:说|问|答))/u.test(cue)) return false;
+        if (!cue.startsWith(name) && !/^[她他](?!们)/u.test(cue) && !/[她他]的?声音/u.test(cue)) return false;
+        return /(?:声音|嗓音|语气|开口|说道?|问道?|答道?|低语|呢喃|耳语|轻声|嘀咕|喊道?|喃喃|低声道$)/u.test(cue);
+    }
+    return body.replace(/([（(])([^()（）「」\n]{1,300}?)[：:]\s*(「[^」\n]*」|“[^”\n]*”)\s*[）)]/gu,
         (whole, bracket: string, raw: string, quote: string) => {
-            const lead = raw.trim();
-            const subject = lead.startsWith(name) ? name : /^[她他](?!们)/u.exec(lead)?.[0];
-            if (!subject || /(?:听见|听到|听着|看见|看到|想说|想问|写着|写道|屏幕|短信|消息|纸条|想起|心想|心里|默念|回忆|转述|上写|读到)/u.test(lead)) return whole;
-            if (lead !== name && !/(?:声音|嗓音|语气|开口|说道?|问道?|答道?|低语|呢喃|耳语|轻声|嘀咕|喊道?|喃喃|低声道$)/u.test(lead)) return whole;
-            const aside = lead === name ? '' : bracket + lead + (bracket === '（' ? '）' : ')');
+            if (!attribute(raw)) return whole;
+            const aside = raw.trim() === name ? '' : bracket + raw.trim() + (bracket === '（' ? '）' : ')');
             return '\n' + aside + '\n' + quote + '\n';
+        }).replace(/^([^()（）「」\n]{1,300}?)([：:。])\s*(「[^」\n]*」|“[^”\n]*”)/gmu,
+        (whole, raw: string, punctuation: string, quote: string) => {
+            if (raw.trim() === name || !attribute(raw)) return whole;
+            return raw.trim() + (punctuation === '。' ? '。' : '') + '\n' + quote;
         });
+}
+
+// Preserve the stored turn and its original audio indexes. Only normalize the
+// text-only history projection when the turn has a single known speaker.
+export function historyBlocks(blocks: StoryBlock[]): StoryBlock[] {
+    const names = new Set(blocks.map(b => b.speaker).filter(Boolean));
+    const name = names.size === 1 ? [...names][0] : undefined;
+    return blocks.flatMap(block => {
+        if (!name || block.speaker || separateSpeech(block.text, name) === block.text) return [block];
+        return blocksFor(block.text, name, true);
+    });
 }
 
 export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock[] {

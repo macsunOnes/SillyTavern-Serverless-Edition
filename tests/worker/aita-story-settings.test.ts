@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { blocksFor, storyDisplayBlocks, storyMessages, storyLore, type StoryCard, type StoryMessage } from '../../src/worker/routes/story-format';
+import { blocksFor, historyBlocks, storyDisplayBlocks, storyMessages, storyLore, type StoryCard, type StoryMessage } from '../../src/worker/routes/story-format';
 import { parseStoryPreset, storySampling } from '../../src/worker/routes/story-preset';
 
 const card: StoryCard = { name: '测试角色', first_mes: '', description: '角色设定', mes_example: '示例对话' };
@@ -68,4 +68,14 @@ it('extracts speech embedded in stage directions without voicing the directions'
     for (const text of ['（她心想：「等等。」）', '（她收到短信：「到了。」）', '（你问：「谁？」）', '（她听见你说：「好。」）', '（纸上写着：「你好。」）']) {
         expect(blocksFor(text, '白洁', true)).toEqual([{ text }]);
     }
+});
+
+it('repairs unwrapped quotes only for unambiguous history and leaves the source intact', () => {
+    const lines = [{ speaker: '林川', text: '等一下。' }, { text: '他放下“旧物”，声音很轻：「再见。」' }];
+    expect(historyBlocks(lines)).toEqual([lines[0], { text: '他放下“旧物”，声音很轻' }, { speaker: '林川', text: '再见。' }]);
+    expect(lines).toHaveLength(2);
+    expect(blocksFor('听到雨声，她回头，声音很轻：「走吧。」', '白洁', true)[1]?.speaker).toBe('白洁');
+    const mixed = [...lines, { speaker: '陈然', text: '好。' }];
+    expect(historyBlocks(mixed)).toEqual(mixed);
+    expect(blocksFor('她的声音很轻。「再见。」', '她', true)[1]?.text).toBe('再见。');
 });
