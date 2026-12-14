@@ -725,7 +725,7 @@ it('isolates opening layouts and rejects stale writes without changing the role 
 it('expands ST names in draft context and streamed actions without rewriting player input', async () => {
     await env.DB.prepare(`INSERT OR REPLACE INTO ai_capability_profiles
         (capability, model_id, enabled, declarations_json, updated_at) VALUES ('chat', 'test-model', 1, '{}', 0)`).run();
-    const content = '<场景>听涛阁|夜|海风</场景>\n{{char}}：「陛下，听我说。」\n（她反手扣住{{user}}的手指。）\n<状态>10|警惕|{{user}}在想什么？</状态>';
+    const content = '<场景>听涛阁|夜|海风</场景>\n{{char}}：「{user}，听我说。」\n（她反手扣住{{user}}的手指。）\n<状态>10|警惕|{{user}}在想什么？</状态>';
     const run = vi.fn(async (_model: string, _payload: { messages: { content: string }[] }) => new Response(
         `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } },
@@ -736,7 +736,7 @@ it('expands ST names in draft context and streamed actions without rewriting pla
     }, 'POST', { ...editor, AI: { run } as unknown as Ai });
     const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
     const final = events.find(e => e.type === 'final');
-    expect(final?.turn?.blocks).toMatchObject([{ speaker:'澹台霜' }, { text:'（她反手扣住小林的手指。）' }]);
+    expect(final?.turn?.blocks).toMatchObject([{ speaker:'澹台霜', text:'小林，听我说。' }, { text:'（她反手扣住小林的手指。）' }]);
     expect(final.turn.status.thought).toBe('小林在想什么？');
     expect(events.find(e => e.type === 'preview')?.blocks).toEqual(final.turn.blocks);
     expect(final.raw_reply).toBe(content);
