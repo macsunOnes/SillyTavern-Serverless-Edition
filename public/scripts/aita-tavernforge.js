@@ -20,7 +20,7 @@ const initialState = {
     charTab: 'dialogue', loreTab: 'entries', searchQuery: '', activeTagFilter: '',
     loreFilter: 'all',
     mergeLinkedOnExport: true, loreScopeToChar: false,
-    tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 380,
+    tagDrawerOpen: false, rightSidebarOpen: true, rightSidebarWidth: 465,
     rightSplitPercent: 78, userName: '你', chatTrees: {}, simulatorInput: '',
     characters: [], lorebooks: [],
 };
@@ -1194,7 +1194,26 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
     });
 }
 
+// 440 × 954 preserves the iPhone 1179 × 2556 ratio to the nearest CSS pixel.
+let readerResize;
+function fitReaderViewport(frame) {
+    const zone = frame.closest('#right-top-zone');
+    const bar = zone.querySelector('.reader-bar');
+    const resize = () => {
+        const {width, height} = zone.getBoundingClientRect();
+        const available = height - bar.offsetHeight;
+        const scale = Math.max(0, Math.min(1, width / frame.offsetWidth, available / frame.offsetHeight));
+        frame.style.transform = 'translateX(-50%) scale(' + scale + ')';
+        zone.style.maxHeight = (bar.offsetHeight + Math.ceil(frame.offsetHeight * Math.min(1, width / frame.offsetWidth))) + 'px';
+    };
+    resize();
+    readerResize = new ResizeObserver(resize);
+    readerResize.observe(zone);
+    readerResize.observe(bar);
+}
+
 function renderRightSidebar() {
+    readerResize?.disconnect();
     const aside = document.getElementById('right-chat-sidebar');
     if (!aside) return;
 
@@ -1204,7 +1223,7 @@ function renderRightSidebar() {
         return;
     }
     aside.classList.remove('hidden');
-    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 380)));
+    const targetW = Math.max(340, Math.min(920, Number(state.rightSidebarWidth || 465)));
     aside.style.width = (window.innerWidth < 640 ? '100vw' : targetW + 'px');
     const topPct = Math.max(30, Math.min(80, Number(state.rightSplitPercent || 62)));
 
@@ -1250,7 +1269,7 @@ function renderRightSidebar() {
                   </div>
                 </details>
           </div>
-          <iframe id="studio-reader" title="H5 剧情试玩" data-branch="${escapeHtml(branch.id)}"></iframe>` : `
+          <iframe id="studio-reader" width="440" height="954" title="H5 剧情试玩" data-branch="${escapeHtml(branch.id)}"></iframe>` : `
           <div class="w-full h-full flex flex-col overflow-hidden">
             <!-- Chat Header -->
             <div class="px-4 py-2.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between gap-2 shrink-0 border-b border-slate-200 dark:border-slate-800">
@@ -1475,6 +1494,7 @@ function renderRightSidebar() {
     refreshTimeline();
     if (appPreview) {
         const frame = aside.querySelector('#studio-reader');
+        fitReaderViewport(frame);
         mountStudioReader(frame, char, tree, branch, gIdx, visibleNodes, refreshTimeline).catch(error => {
             if (frame.isConnected) frame.contentDocument.body.textContent = error.message;
         });
