@@ -33,6 +33,8 @@ it.each([
     ['师姐，我好像突破了。 [噪音]', '师姐，我好像突破了。'],
     ['<|speaker:0|>［回声］慢一点。【背景有其他人的说话声】', '慢一点。'],
     ['先等等。[吸气声]我有事想问。', '先等等。我有事想问。'],
+    ['[关心]好[期待]吗[担忧][疑惑][疑问]？', '好吗？'],
+    ['那张，[轻声]是我签的。', '那张，是我签的。'],
     ['[轻声耳语][ background music ]。', ''],
     ['[beep]', ''],
     ['【其他声学注记】。', ''],
@@ -647,6 +649,21 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     expect(await env.DB.prepare('SELECT owner FROM liveavatar_story_turns WHERE id = ?').bind(session).first()).toBeNull();
     expect((await send('/v1/story/resume', owner.token, { session })).status).toBe(200);
     expect((await send('/v1/story/resume', other.token, { session }, { 'X-Aita-Account-ID': owner.id })).status).toBe(404);
+    const path = '/v1/story/history';
+    const query = { character_id: 'suqingyi', session };
+    expect((await send(path, undefined, query)).status).toBe(401);
+    expect((await send(path, owner.token, { ...query, owner: other.id })).status).toBe(400);
+    expect((await send(path, owner.token, { ...query, limit: 51 })).status).toBe(400);
+    expect(await (await send(path, other.token, query, { 'X-Aita-Account-ID': owner.id })).json()).toMatchObject({ history: [] });
+    expect(await (await send(path, owner.token, { ...query, character_id: 'other' })).json()).toMatchObject({ history: [] });
+    await stores.TEST_AITA_STORY_DATA.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, choice, raw, turn_json)
+        VALUES (?, 1, '你好', 'private', ?)`).bind(session, JSON.stringify({ blocks: [{ speaker: '她', text: '早', voice_cue: 'private' }, { text: '风起' }], status: 'private' })).run();
+    const page = await send(path, owner.token, { character_id: query.character_id, limit: 1 });
+    expect(page.headers.get('cache-control')).toContain('no-store');
+    const data = await page.json<{next_cursor: unknown}>();
+    expect(JSON.stringify(data)).not.toContain('private');
+    expect(data).toMatchObject({ history: [{ session, sequence: 1, choice: '你好', blocks: [{ speaker: '她', text: '早' }, { text: '风起' }] }] });
+    expect(await (await send(path, owner.token, { ...query, cursor: data.next_cursor })).json()).toMatchObject({ history: [{ sequence: 0 }], next_cursor: null });
     const ownerHistory = await send('/v1/story/list', owner.token, { scope: 'account' });
     expect(ownerHistory.headers.get('Cache-Control')).toBe('no-store');
     expect(await ownerHistory.json()).toMatchObject({ sessions: [{ session, character_name: '苏清漪' }] });

@@ -296,6 +296,49 @@ async function listStories({ env, identity, request }: RouteContext) {
     return json({ sessions: rows.results });
 }
 
+async function personalHistory({ env, identity, request }: RouteContext) {
+    const body = await readJson(request, 4096);
+    const character = requireString(body.character_id, 'character_id', 48);
+    const session = body.session === undefined ? null : requireString(body.session, 'session', 36);
+    const limit = body.limit === undefined ? 20 : body.limit;
+    const cursor = body.cursor === undefined ? null : body.cursor;
+    if (!/^[a-z0-9][a-z0-9-]{0,47}$/u.test(character)
+        || Object.keys(body).some(k => !['character_id', 'session', 'limit', 'cursor'].includes(k))
+        || typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50
+        || (cursor !== null && (!Array.isArray(cursor) || cursor.length !== 3
+            || !Number.isSafeInteger(cursor[0]) || typeof cursor[1] !== 'string' || cursor[1].length > 36
+            || !Number.isSafeInteger(cursor[2]) || cursor[2] < 0))) {
+        throw new HttpError(400, '历史记录查询参数无效。');
+    }
+    const { results } = await env.DB.prepare(`SELECT s.id AS session, s.updated_at, s.release_id,
+        t.sequence, t.choice, t.turn_json, CASE WHEN t.turn_json IS NULL THEN t.raw END AS legacy
+        FROM liveavatar_story_turns s JOIN liveavatar_story_transcript t ON t.session_id = s.id
+        WHERE s.owner = ?1 AND s.character_id = ?2 AND (?3 IS NULL OR s.id = ?3)
+        AND (?4 IS NULL OR (s.updated_at, s.id, t.sequence) < (?4, ?5, ?6))
+        ORDER BY s.updated_at DESC, s.id DESC, t.sequence DESC LIMIT ?7`)
+        .bind(identity.diagnosticId, character, session, ...(cursor ?? [null, null, null]), limit + 1)
+        .all<{ session: string; updated_at: number; release_id: string; sequence: number;
+            choice: string | null; turn_json: string | null; legacy: string | null }>();
+    const history = [];
+    const releases = new Map<string, Awaited<ReturnType<typeof resolveCharacter>>>();
+    for (const row of results.slice(0, limit)) {
+        let turn: StoryTurn;
+        if (row.turn_json) turn = JSON.parse(row.turn_json);
+        else {
+            const release = releases.get(row.release_id) ?? await resolveCharacter(env, character, row.release_id);
+            releases.set(row.release_id, release);
+            turn = parseTurn(row.legacy ?? '', release.card.data.name, false, release);
+        }
+        history.push({ session: row.session, session_updated_at: row.updated_at, release_id: row.release_id,
+            sequence: row.sequence, choice: row.choice, scene: turn.scene,
+            blocks: turn.blocks.map(({ speaker, text }) => ({ speaker, text })) });
+    }
+    const last = results[limit - 1];
+    return json({ character_id: character, history,
+        next_cursor: last && results.length > limit ? [last.updated_at, last.session, last.sequence] : null },
+    { headers: { 'Cache-Control': 'private, no-store' } });
+}
+
 async function resumeStory(context: RouteContext) {
     const body = await readJson(context.request, 4096);
     const session = requireString(body.session, 'session', 36);
@@ -1057,6 +1100,7 @@ export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/st
     router.on('POST', prefix + '/characters', async ({ env }) => json({ characters: await storyCatalog(env) }));
     router.on('POST', prefix + '/start', startStory);
     router.on('POST', prefix + '/list', listStories);
+    if (prefix === '/v1/story') router.on('POST', prefix + '/history', personalHistory);
     router.on('POST', prefix + '/fork', forkStory);
     router.on('POST', prefix + '/resume', resumeStory);
     router.on('POST', prefix + '/suggestions', suggestReplies);

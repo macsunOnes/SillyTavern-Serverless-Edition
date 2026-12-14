@@ -86,14 +86,29 @@ export function withoutStoryPlayerDialogue(raw: string, character: string, input
     }).join('\n');
 }
 
+// Models sometimes put direct speech inside an action. Split only speech attributed
+// to this character, before speaker detection, so previews, playback and archives agree.
+function separateSpeech(body: string, name: string): string {
+    if (!/[（(]/u.test(body)) return body;
+    return body.replace(/([（(])([^()（）「」“”\n]{1,300})[：:]\s*(「[^」\n]*」|“[^”\n]*”)\s*[）)]/gu,
+        (whole, bracket: string, raw: string, quote: string) => {
+            const lead = raw.trim();
+            const subject = lead.startsWith(name) ? name : /^[她他](?!们)/u.exec(lead)?.[0];
+            if (!subject || /(?:听见|听到|听着|看见|看到|想说|想问|写着|写道|屏幕|短信|消息|纸条|想起|心想|心里|默念|回忆|转述|上写|读到)/u.test(lead)) return whole;
+            if (lead !== name && !/(?:声音|嗓音|语气|开口|说道?|问道?|答道?|低语|呢喃|耳语|轻声|嘀咕|喊道?|喃喃|低声道$)/u.test(lead)) return whole;
+            const aside = lead === name ? '' : bracket + lead + (bracket === '（' ? '）' : ')');
+            return '\n' + aside + '\n' + quote + '\n';
+        });
+}
+
 export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock[] {
     const body = storyNarrative(raw)
         .split(/<\/?(?:场景|状态|选项)(?:>|$)|<[场状选]?$/u)[0] ?? '';
     const blocks: StoryBlock[] = [];
-    for (const value of body.split('\n')) {
+    for (const value of separateSpeech(body, name).split('\n')) {
         let line = value.trim();
         if (!line) continue;
-        const prefix = dialogueLead.exec(line);
+        const prefix = /^[（(]/u.test(line) ? null : dialogueLead.exec(line);
         const speaker = prefix?.[1]?.trim() || (/^[「“]/u.test(line) ? name : '');
         if (!speaker) {
             blocks.push({ text: line });

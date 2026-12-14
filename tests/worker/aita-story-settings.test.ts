@@ -53,3 +53,19 @@ it('keeps a reply on its own line if a model sends a malformed leading location 
     expect(blocksFor('<场景>缺少闭合\n「请先坐。」\n<状态>10|平静|来访</状态>', card.name, false))
         .toEqual([{ text: '请先坐。', speaker: card.name }]);
 });
+
+it('extracts speech embedded in stage directions without voicing the directions', () => {
+    const line = '白洁：「先等等。」\n（她攥着文件夹，声音低了下来：「[轻声]请听我说完。」）（她放下文件夹。）';
+    const parsed = blocksFor(line, '白洁', true);
+    expect(parsed).toEqual([
+        { speaker: '白洁', text: '先等等。' },
+        { text: '（她攥着文件夹，声音低了下来）' },
+        { speaker: '白洁', text: '请听我说完。', voice_cue: '轻声' },
+        { text: '（她放下文件夹。）' },
+    ]);
+    expect(blocksFor('(他轻声问:“听见了吗？”)', '林川', false)[1]).toEqual({ speaker: '林川', text: '听见了吗？' });
+    expect(blocksFor('（苏清漪：「好。」）', '苏清漪', false)).toEqual([{ speaker: '苏清漪', text: '好。' }]);
+    for (const text of ['（她心想：「等等。」）', '（她收到短信：「到了。」）', '（你问：「谁？」）', '（她听见你说：「好。」）', '（纸上写着：「你好。」）']) {
+        expect(blocksFor(text, '白洁', true)).toEqual([{ text }]);
+    }
+});
