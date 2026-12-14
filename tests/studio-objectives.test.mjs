@@ -192,3 +192,48 @@ test('plot design filters by opening, links an inline award and keeps objective 
     assert.equal(get('[data-edit-story-node="0"]').textContent,'井边');
     window.close();
 });
+
+test('canvas restores only the selected opening and keeps objective rewards when editing a milestone', async () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js', import.meta.url), 'utf8');
+    const window = new Window();
+    const { document } = window;
+    const body = document.body;
+    const trigger = { type: 'affinity_crosses', threshold: 40 };
+    const media = { assets: [], openings: { 0: { idle_asset: 'other' }, 1: { image_asset: 'camp', idle_asset: 'idle' } },
+        nodes: [{ id: 'wrong', opening_id: '0', name: '井边', trigger },
+            { id: 'right', opening_id: '1', name: '星火', trigger, video: { asset: 'clip', autoplay: true } }] };
+    const char = { _id: 'a', _aita: { active_release: 'r' }, data: {
+        name: '师姐', first_mes: '井边', alternate_greetings: ['营地'], extensions: { aita_media: media },
+    } };
+    const rewards = ['reward_voice', 'reward_video', 'reward_card'].map(kind => ({ kind, name: kind, asset: kind }));
+    const plans = [{ character_id: 'a', opening_id: '1', release_id: 'r',
+        steps: [{ id: 'goal', trigger, name: '守夜', achievement_id: 'obj-a', observers: ['a'] }],
+        achievements: [{ id: 'obj-a', name: '私语', rewards }] }];
+    const before = JSON.stringify(char);
+    let saved;
+    const render = vm.runInNewContext(source.slice(source.indexOf('const characterMediaKinds'), source.indexOf('function renderOpeningMedia(')) +
+        '\nrenderPlotDesign', { window, document, crypto, state: { characters: [char] }, escapeHtml: String, openingSceneName: String,
+        getCharacterWorldGroup: () => ({ key: 'work' }), ApiService: { characterMediaPath: (kind, id) => '/' + kind + '/' + id,
+            workObjectives: async (_, payload) => {
+                if (payload) saved = structuredClone(payload.plans);
+                return { revision: 1, plans: structuredClone(plans) };
+            } },
+        Option: function (name, value) { const o = document.createElement('option'); o.textContent = name; o.value = value; return o; } });
+    render(body, char, 1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const get = s => body.querySelector(s);
+    assert.equal(get('[data-rule="wrong"]'), null);
+    assert.equal(get('[data-graph] [data-kind="scene_idle"]').dataset.asset, 'idle');
+    assert.equal(get('[data-graph] [data-kind="node_video"]').dataset.asset, 'clip');
+    assert.equal(body.querySelectorAll('[data-graph] [data-asset]').length, 6);
+    assert.ok(get('[data-kind="opening_video"].pc-empty'));
+    get('[data-graph] [data-award]').click();
+    assert.equal(get('[data-goals] [data-award]').value, '私语');
+    get('[data-title]').value = '更名';
+    await get('[data-add]').onclick();
+    await get('[data-save]').onclick();
+    assert.equal(saved[0].steps[0].name, '更名');
+    assert.deepEqual(saved[0].achievements, plans[0].achievements);
+    assert.equal(JSON.stringify(char), before);
+    window.close();
+});

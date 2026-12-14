@@ -2061,7 +2061,7 @@ function scheduleCharacterSave(char) {
     setCharacterSaveStatus(char, '待保存');
 }
 
-async function flushCharacterSave(char) {
+async function flushCharacterSave(char, plotOnly = false) {
     clearTimeout(characterSaveTimers.get(char._id));
     characterSaveTimers.delete(char._id);
     await characterSaves.get(char._id);
@@ -2070,7 +2070,15 @@ async function flushCharacterSave(char) {
     if (savedRecords.get(char._id) === fingerprint) return;
     const operation = (async () => {
         setCharacterSaveStatus(char, '保存中…');
-        await ApiService.saveCharacter(char);
+        // Only replace the media extension when the rest of this draft is unchanged.
+        const saved = savedRecords.get(char._id);
+        const withoutMedia = raw => {
+            const snapshot = JSON.parse(raw);
+            if (snapshot[0]?.extensions) delete snapshot[0].extensions.aita_media;
+            return JSON.stringify(snapshot);
+        };
+        const mediaOnly = !!(plotOnly && saved && char._aita?.draft?.card && withoutMedia(saved) === withoutMedia(fingerprint));
+        await ApiService.saveCharacter(char, mediaOnly);
         savedRecords.set(char._id, fingerprint);
         setCharacterSaveStatus(char, '草稿已保存');
     })();
@@ -3172,10 +3180,299 @@ function workKey(char) {
     return group.key === 'no-worldbook' ? char._id : group.key;
 }
 
+// Derived view only. Edges are the existing sequence, achievement and asset references.
+function drawPlotCanvas(root, char, index, draft, refresh) {
+    const graph = root.querySelector('[data-graph]');
+    if (!graph) return;
+    const original = char.data.extensions?.aita_media;
+    const media = original ?? { assets: [], openings: {} };
+    const opening = media.openings?.[index] ?? {};
+    const text = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][index];
+    const place = openingSceneName(text);
+    const plan = draft.plans.find(p => p.character_id === char._id && p.opening_id === String(index));
+    const nodes = (media.nodes ?? []).filter(n => n.opening_id == null || n.opening_id === String(index));
+    const el = name => root.querySelector('[data-goals] [data-' + name + ']') ?? root.querySelector('[data-' + name + ']');
+    const detail = el('inspector');
+    const icons = { reward_voice: 'audio-lines', reward_video: 'film', reward_card: 'gallery-vertical', scene_idle: 'repeat', node_video: 'video', opening_video: 'clapperboard' };
+    graph.replaceChildren();
+    const make = (parent, tag, cls, label) => {
+        const item = document.createElement(tag);
+        item.className = cls;
+        if (label) item.textContent = label;
+        parent.append(item);
+        return item;
+    };
+    const button = (parent, label, click, cls = 'pc-tool') => {
+        const b = make(parent, 'button', cls, label);
+        b.type = 'button';
+        b.onclick = click;
+        return b;
+    };
+    const controls = make(graph, 'div', 'pc-actions');
+    make(controls, 'strong', '', '剧情画布');
+    const open = (area, control) => {
+        root.querySelector('[data-' + area + ']').hidden = false;
+        control?.click();
+        control?.closest('section')?.scrollIntoView?.({ block: 'nearest' });
+    };
+    const newGoal = (after) => {
+        if (draft.pending || draft.readError) return;
+        if (el('add').dataset.edit) el('new-step').click();
+        open('goals', el('step-fields').hidden ? el('new-step') : null);
+        if (typeof after === 'string')el('add').dataset.after = after;
+        else delete el('add').dataset.after;
+        el('title').focus();
+    };
+    const newNode = type => {
+        open('events', el('new-story-node'));
+        const trigger = el('events').querySelector('[name=trigger]');
+        trigger.value = type;
+        trigger.onchange();
+    };
+    button(controls, '＋ 攻略目标', newGoal);
+    button(controls, '＋ 好感节点', () => newNode('affinity_crosses'));
+    button(controls, '＋ 到达地点', () => newNode('enter_scene'));
+    const notify = make(graph, 'div', 'pc-warning');
+    const warn = s => make(notify, 'p', '', s);
+    const stale = draft.plans.filter(p => p.character_id === char._id && p.release_id !== char._aita?.active_release);
+    if (stale.length) {
+        warn('角色版本已变化，请逐一核对开场与目标。');
+        if (plan && stale.includes(plan) && char._aita?.active_release) button(notify, '将本开场目标绑定到当前发布版', () => {
+            if (!draft.pending && window.confirm('已核对「' + place + '」与当前发布版本的开场顺序一致？')) {
+                plan.release_id = char._aita.active_release;
+                draft.dirty = true; refresh();
+            }
+        });
+    }
+    const tile = (parent, icon, label, title, click, style = '') => {
+        const b = button(parent, '', click, 'pc-tile ' + style);
+        const h = make(b, 'span', 'pc-label');
+        make(h, 'i', '').dataset.lucide = icon;
+        make(h, 'span', '', label);
+        make(b, 'strong', '', title);
+        return b;
+    };
+    const lane = (label, note) => {
+        const block = make(graph, 'section', 'pc-lane');
+        const heading = make(block, 'div', 'pc-heading');
+        make(heading, 'b', '', label);
+        make(heading, 'span', '', note);
+        return block;
+    };
+    const row = block => make(block, 'div', 'pc-row');
+    const group = target => make(target, 'div', 'pc-group');
+    const selectAsset = (parent, kind, id, label, apply, clear, caption) => {
+        const asset = id && (media.assets.find(a => a.kind === kind && a.id === id) ?? { id, kind, name: caption || label });
+        const b = tile(parent, icons[kind] || 'image', label, asset ? caption || asset.name : '＋ 添加',
+            () => showMediaPicker(kind, label, asset, apply, clear), 'pc-asset' + (asset ? '' : ' pc-empty'));
+        b.dataset.kind = kind;
+        if (asset) {
+            b.dataset.asset = id;
+            b.title = asset.name;
+            if (characterMediaKinds[kind][1].startsWith('image/')) {
+                const img = make(b, 'img', '');
+                img.alt = ''; img.loading = 'lazy';img.src = ApiService.characterMediaPath(kind, id);
+            } else if (kind !== 'reward_voice') {
+                const video = make(b, 'video', '');
+                video.muted = true;
+                video.playsInline = true;
+                video.preload = 'metadata';
+                video.src = ApiService.characterMediaPath(kind, id) + '#t=0.1';
+            }
+        }
+        b.ondragover = e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); };
+        b.ondrop = async e => {
+            e.preventDefault();
+            const file = e.dataTransfer.files[0];
+            if (!file || (id && !window.confirm('替换「' + label + '」？'))) return;
+            b.disabled = true;
+            try { await apply(await ApiService.uploadCharacterMedia(kind, file)); } catch (err) { showToast(err.message, 'error'); } finally { b.disabled = false; }
+        };
+    };
+    const modify = async (asset, change) => {
+        if (!graph.isConnected || char.data.extensions?.aita_media !== original)
+            throw new Error('配置已变化，请重新选择。');
+        await editCharacterMedia(char, m => {
+            if (asset) registerMediaAsset(m, asset);
+            change(m);
+        }, true);
+        if (root.isConnected) renderPlotDesign(root.parentElement, char, index);
+    };
+    const source = row(lane('开场素材', '点击预览或更换 · 可拖入文件'));
+    const start = tile(source, 'map-pin', index ? '备选 ' + index : '主开场', place || '未设置地点', () => root.querySelector('.studio-openings').children[index].focus());
+    make(start, 'small', '', text.match(/<状态>\s*(\d+)/u)?.[1] ? '初始好感 ' + text.match(/<状态>\s*(\d+)/u)[1] : '初始状态待填写');
+    const slots = group(source);
+    for (const [kind, key, title] of [['opening_image', 'image_asset', '场景图'], ['scene_idle', 'idle_asset', '循环待机'], ['opening_video', 'asset', '开场视频']]) {
+        const own = opening[key], inherited = kind === 'scene_idle' && !own && media.scenes?.[place];
+        const update = asset => modify(asset, m => {
+            const binding = m.openings[index] ??= {};
+            if (asset) binding[key] = asset.id;
+            else delete binding[key];
+            if (key === 'asset') {
+                if (asset) binding.autoplay ??= true;
+                else delete binding.autoplay;
+            }
+            if (!Object.keys(binding).length) delete m.openings[index];
+            if (own && !mediaAssetIsUsed(m, { kind, id: own })) m.assets = m.assets.filter(a => a.kind !== kind || a.id !== own);
+        });
+        selectAsset(slots, kind, own || inherited, title + (inherited ? ' · 继承' : ''), update, own ? () => update() : undefined);
+    }
+    const editNode = n => open('events', root.querySelector('[data-edit-story-node="' + media.nodes.indexOf(n) + '"]'));
+    const condition = t => t.type === 'enter_scene' ? '进入 ' + t.scene : '好感跨过 ' + t.threshold;
+    const links = [];
+    function connect(block, rule, i, goal) {
+        const line = row(block);
+        if (goal)line.classList.add('pc-goal');
+        line.dataset.rule = rule.id;
+        const defs = goal ? plan.achievements : media.achievements;
+        const award = defs?.find(a => a.id === rule.achievement_id);
+        const edit = () => goal ? editGoal(rule, i) : editNode(rule);
+        const first = tile(line, goal ? 'flag' : 'zap', goal ? '里程碑 ' + (i + 1) : rule.opening_id == null ? '全部开场' : '当前开场', rule.name, edit);
+        make(first, 'small', '', condition(rule.trigger));
+        if (!goal) {
+            first.draggable = true;
+            first.title = '拖至当前画布的角色成就，修改关联';
+            first.ondragstart = e => e.dataTransfer.setData('application/x-aita-event', rule.id);
+        }
+        if (goal) {
+            make(first, 'small', '', rule.observers.map(id => state.characters.find(c => c._id === id)?.data.name || id).join('、') + ' 知情');
+            first.draggable = true;
+            first.ondragstart = e => e.dataTransfer.setData('application/x-aita-step', rule.id);
+            first.ondragover = e => e.preventDefault();
+            first.ondrop = e => {
+                e.preventDefault();
+                const from = plan.steps.findIndex(s => s.id === e.dataTransfer.getData('application/x-aita-step'));
+                if (from < 0 || from === i || draft.pending) return;
+                plan.steps.splice(i, 0, ...plan.steps.splice(from, 1));draft.dirty = true;refresh();
+            };
+        }
+        if (goal) {
+            const insert = button(line, '＋', () => newGoal(rule.id), 'pc-insert');
+            insert.setAttribute('aria-label', '在「' + rule.name + '」之后插入里程碑');
+            insert.title = insert.getAttribute('aria-label');
+        }
+        const results = group(line);
+        if (!goal) {
+            const update = asset => modify(asset, m => {
+                const node = m.nodes.find(n => n.id === rule.id);
+                if (asset)node.video = { asset: asset.id, autoplay: node.video?.autoplay ?? false };
+                else delete node.video;
+            });
+            selectAsset(results, 'node_video', rule.video?.asset, rule.video ? '节点视频 · ' + (rule.video.autoplay ? '自动' : '手动') : '节点视频', update, rule.video ? () => update() : undefined);
+        }
+        if (award) {
+            const a = tile(results, 'award', '解锁成就', award.name, () => {
+                if (goal) return editGoal(rule, i);
+                el('events').hidden = false;
+                el('events').querySelector('details').open = true;
+                root.querySelector('[data-edit-achievement="' + defs.indexOf(award) + '"]').click();
+            }, 'pc-award');
+            a.dataset.award = award.id;
+            if (!goal) {
+                a.ondragover = e => e.preventDefault();
+                a.ondrop = async e => {
+                    e.preventDefault();
+                    const source = nodes.find(n => n.id === e.dataTransfer.getData('application/x-aita-event'));
+                    if (!source || source.achievement_id === award.id) return;
+                    if (!window.confirm('将「' + source.name + '」关联至「' + award.name + '」并保存角色草稿？' + (source.opening_id == null ? '该节点适用于全部开场。' : ''))) return;
+                    try { await modify(null, m => { m.nodes.find(n => n.id === source.id).achievement_id = award.id; }); } catch (err) { showToast(err.message, 'error'); }
+                };
+            }
+            const rewards = group(results);
+            rewards.classList.add('pc-rewards');
+            if (award.badge)selectAsset(rewards, 'achievement_badge', award.badge, '成就展示图', asset => modify(asset, m => { m.achievements.find(v => v.id === award.id).badge = asset.id; }));
+            for (const reward of award.rewards) {
+                const update = asset => {
+                    if (award.rewards.some(r => r !== reward && r.kind === asset.kind && r.asset === asset.id)) throw new Error('该成就已关联此奖励。');
+                    if (goal) {
+                        if (draft.pending || !plan.achievements.includes(award)) throw new Error('目标正在同步，请重试。');
+                        reward.asset = asset.id;draft.dirty = true;refresh();return;
+                    }
+                    return modify(asset, m => {
+                        const items = m.achievements.find(v => v.id === award.id).rewards;
+                        items[award.rewards.indexOf(reward)].asset = asset.id;
+                    });
+                };
+                selectAsset(rewards, reward.kind, reward.asset, characterMediaKinds[reward.kind][0], update, undefined, reward.name);
+            }
+            if (!award.rewards.length)button(rewards, '＋ 奖励', () => a.click());
+        } else button(results, '＋ 关联成就', edit);
+        links.push({ rule, goal, line, award });
+    }
+    function editGoal(step, i) {
+        if (draft.pending) return;
+        el('goals').hidden = false;
+        el('step-fields').hidden = false;
+        el('new-step').textContent = '收起表单';
+        el('new-step').setAttribute('aria-expanded', 'true');
+        el('title').value = step.name;
+        el('condition').value = step.trigger.type; el('condition').onchange();
+        el('place').value = step.trigger.scene || '';
+        el('alias').value = (step.aliases ?? []).join('，');
+        el('threshold').value = step.trigger.threshold ?? '';
+        el('award').value = plan.achievements.find(a => a.id === step.achievement_id)?.name ?? '';
+        for (const box of el('cast').querySelectorAll('input'))box.checked = step.observers.includes(box.value);
+        el('asset').value = '';
+        const linked = !!step.achievement_id;
+        el('asset').parentElement.hidden = el('kind').parentElement.hidden = linked;
+        delete el('add').dataset.after;
+        el('add').dataset.edit = step.id;
+        el('add').textContent = '更新里程碑 ' + (i + 1);
+        el('title').focus();
+    }
+    const goals = lane('攻略目标', '按顺序推进 · 拖动里程碑调整顺序');
+    if (draft.readError) {
+        warn('目标同步失败，请重新打开剧情设计。');
+        controls.querySelector('button').disabled = true;
+    } else if (plan)plan.steps.forEach((s, i) => connect(goals, s, i, true));
+    else make(goals, 'small', '', draft.pending ? '读取中…' : '本开场尚无里程碑');
+    const events = lane('独立剧情节点', '每个故事各触发一次 · 拖至角色成就可重新关联');
+    nodes.forEach((n, i) => connect(events, n, i, false));
+    if (!nodes.length)make(events, 'small', '', '本开场尚无独立节点');
+    button(controls, '模拟触发', () => {
+        detail.hidden = false;
+        detail.innerHTML = '<label>上一轮好感 <input type="number" min="0" max="100" value="0"></label> <label>本轮好感 <input type="number" min="0" max="100" value="40"></label> <label>从 <input placeholder="原地点"></label> <label>到 <input placeholder="目标地点"></label> <label><input type="checkbox"> 玩家确认抵达</label> <output></output>';
+        const [from, to, old, now, confirm] = detail.querySelectorAll('input');
+        const audience = make(detail, 'label', '', '知情角色 ');
+        const cast = make(audience, 'select', '');
+        const members = state.characters.filter(c => workKey(c) === workKey(char));
+        cast.append(new Option(char.data.name, 'solo'));
+        if (members.length > 1)cast.append(new Option('作品全员', 'all'));
+        old.value = place;from.value = text.match(/<状态>\s*(\d+)/u)?.[1] || '0';
+        function check() {
+            const hits = [];
+            for (const { rule, goal, line, award } of links) {
+                const t = rule.trigger, places = [t.scene, ...(rule.aliases ?? [])];
+                const ids = cast.value === 'all' ? members.map(c => c._id) : [char._id];
+                const observed = goal && rule.observers.length === ids.length && rule.observers.every(id => ids.includes(id));
+                const match = (!goal || (plan.steps[0] === rule && observed)) && (t.type === 'enter_scene'
+                    ? places.includes(now.value.trim()) && (goal && award ? confirm.checked : old.value.trim() && !places.includes(old.value.trim()))
+                    : from.valueAsNumber < t.threshold && to.valueAsNumber >= t.threshold);
+                line.classList.toggle('pc-hit', !!match);
+                if (match)hits.push(rule.name);
+            }
+            detail.querySelector('output').textContent = '普通回合 · 仅模拟首个目标与独立节点 · ' + (hits.join('、') || '未触发');
+        }
+        detail.oninput = check;
+        button(detail, '关闭', () => { detail.hidden = true;links.forEach(x => x.line.classList.remove('pc-hit')); });
+        check();
+    });
+    button(controls, '详细配置', () => {
+        const closing = !el('events').hidden && !el('goals').hidden;
+        el('goals').hidden = el('events').hidden = closing;
+        if (!closing)el('goals').scrollIntoView?.({ block: 'nearest' });
+    });
+    detail.hidden = true;
+    detail.replaceChildren();
+    detail.oninput = null;
+    if (window.lucide) window.lucide.createIcons();
+}
+
 function renderPlotDesign(body, char, index = 0) {
     body.innerHTML = `<div class="plot-design">
-        <div data-goals></div>
-        <div data-events></div>
+        <div data-graph></div><div data-inspector hidden></div>
+        <div data-goals hidden></div>
+        <div data-events hidden></div><div data-actions></div>
     </div>`;
     renderWorkObjectives(body.querySelector('[data-goals]'), char, index);
     renderCharacterUnlocksTab(body.querySelector('[data-events]'), char, index);
@@ -3218,7 +3515,7 @@ function renderWorkObjectives(body, char, index = 0) {
       <button data-export type="button" class="text-indigo-600 font-semibold">导出本作品全部攻略目标 JSON</button>
       <p data-note role="status" class="text-xs text-slate-500"></p>`;
     body.append(panel);
-    const el = name => panel.querySelector('[data-' + name + ']');
+    const el = name => panel.querySelector('[data-' + name + ']') ?? body.closest('.plot-design')?.querySelector('[data-actions] [data-' + name + ']');
     el('condition').onchange = () => {
         const affinity = el('condition').value === 'affinity_crosses';
         el('threshold').parentElement.hidden = !affinity;
@@ -3226,19 +3523,41 @@ function renderWorkObjectives(body, char, index = 0) {
     };
     el('new-step').onclick = () => {
         const fields = el('step-fields');
+        delete el('add').dataset.after;
+        if (el('add').dataset.edit) {
+            delete el('add').dataset.edit;
+            el('add').textContent = '添加到草稿';
+            el('asset').parentElement.hidden = el('kind').parentElement.hidden = false;
+            for (const key of ['title', 'alias', 'place', 'award', 'asset', 'threshold']) el(key).value = '';
+            update();
+        }
         fields.hidden = !fields.hidden;
         el('new-step').setAttribute('aria-expanded', String(!fields.hidden));
         el('new-step').textContent = fields.hidden ? '＋ 添加里程碑' : '收起表单';
         if (!fields.hidden) el('title').focus();
     };
-    const draft = objectiveDrafts.get(key) ?? { plans:[], revision:0, published:0, dirty:false };
+    const draft = objectiveDrafts.get(key) ?? { plans: [], revision: 0, published: 0, dirty: false };
     objectiveDrafts.set(key, draft);
     const plans = draft.plans;
+    const root = body.closest('.plot-design');
     const badges = openingCards(body, char, index);
+    if (root) {
+        root.prepend(body.querySelector('.studio-openings'));
+        const actions = root.querySelector('[data-actions]');
+        const scope = document.createElement('p');
+        scope.textContent = '下方操作覆盖本作品全部攻略目标。开场素材与独立节点保存到角色草稿，使用顶部「发布角色」生效。';
+        actions.replaceChildren(scope, el('save').parentElement, el('note'));
+        if (!draft.pending) root.redrawPlot = () => drawPlotCanvas(root, char, index, draft, render);
+        else {
+            root.querySelector('[data-graph]').textContent='正在同步剧情画布…';
+            actions.replaceChildren();
+        }
+    }
     if (draft.pending) {
         panel.textContent = '正在同步攻略目标…';
         void draft.pending.then(() => {
             if (!panel.isConnected) return;
+            root?.querySelector('.studio-openings')?.remove();
             body.replaceChildren();
             renderWorkObjectives(body, char, index);
         });
@@ -3259,17 +3578,18 @@ function renderWorkObjectives(body, char, index = 0) {
     el('publish').hidden = !ApiService.canPublish;
     const controls = () => {
         for (const control of panel.querySelectorAll('input,select:not([data-opening],[data-entry])')) control.disabled = busy;
-        el('save').disabled = busy || !draft.dirty;
-        el('publish').disabled = busy || draft.dirty || draft.revision === draft.published;
-        el('add').disabled = el('new-step').disabled = busy;
+        el('save').disabled = busy || !!draft.readError || !draft.dirty;
+        el('publish').disabled = busy || !!draft.readError || draft.dirty || draft.revision === draft.published;
+        el('add').disabled = el('new-step').disabled = busy || !!draft.readError;
         el('version').textContent = '草稿 v' + draft.revision + ' · ' + (draft.published ? '已发布 v' + draft.published : '未发布') + (draft.dirty ? ' · 有未保存修改' : '');
         for (const b of el('list').querySelectorAll('button')) b.disabled = busy;
+        if (root)root.querySelector('[data-graph]').inert = busy;
     };
     const selected = () => char;
     const update = () => {
         const c = selected();
-        el('opening').replaceChildren(...[c.data.first_mes, ...(c.data.alternate_greetings ?? [])].map((text,i) =>
-            new Option((i ? '备选 ' + i : '主开场') + ' · ' + text.slice(0,30), String(i))));
+        el('opening').replaceChildren(...[c.data.first_mes, ...(c.data.alternate_greetings ?? [])].map((text, i) =>
+            new Option((i ? '备选 ' + i : '主开场') + ' · ' + text.slice(0, 30), String(i))));
         el('opening').value = String(index);
         el('cast').replaceChildren();
         for (const member of members) {
@@ -3291,26 +3611,27 @@ function renderWorkObjectives(body, char, index = 0) {
                 draft.dirty = true;
                 plan.steps = plan.steps.filter(item => item !== step);
                 plan.achievements = plan.achievements.filter(a => a.id !== step.achievement_id);
-                if (!plan.steps.length) plans.splice(plans.indexOf(plan),1);
+                if (!plan.steps.length) plans.splice(plans.indexOf(plan), 1);
                 render();
             };
             const award = plan.achievements.find(a => a.id === step.achievement_id);
-            const kinds = { reward_voice:'专属语音', reward_video:'专属视频', reward_card:'专属卡牌' };
+            const kinds = { reward_voice: '专属语音', reward_video: '专属视频', reward_card: '专属卡牌' };
             const condition = step.trigger.type === 'enter_scene' ? '进入 ' + step.trigger.scene : '好感达到 ' + step.trigger.threshold;
             const summary = document.createElement('span');
             summary.textContent = [condition, award?.name, ...(award?.rewards ?? []).map(r => kinds[r.kind]),
                 plan.release_id !== char._aita?.active_release && '版本待核对'].filter(Boolean).join(' · ');
             const title = document.createElement('strong');
             title.textContent = step.name;
-            row.append(title,summary,remove);
+            row.append(title, summary, remove);
             el('list').append(row);
         }
         badges(plans);
+        root?.redrawPlot();
         if (!el('list').children.length) el('list').textContent = '当前开场未配置攻略目标';
         el('export').disabled = !plans.length;
         controls();
     };
-    for (const member of members) el('entry').add(new Option(member.data.name,member._id));
+    for (const member of members) el('entry').add(new Option(member.data.name, member._id));
     el('entry').value = char._id;
     el('entry').onchange = update;
     update(); render();
@@ -3321,14 +3642,17 @@ function renderWorkObjectives(body, char, index = 0) {
         try {
             note.textContent = '正在同步攻略目标…';
             const result = await ApiService.workObjectives(key, mode === 'read' ? undefined :
-                {revision:draft.revision,...(mode === 'save' && {plans})},mode === 'publish');
-            if (mode === 'read') plans.splice(0,plans.length,...result.plans);
+                { revision: draft.revision, ...(mode === 'save' && { plans }) }, mode === 'publish');
+            if (mode === 'read') plans.splice(0, plans.length, ...result.plans);
+            draft.readError = false;
             draft.revision = result.revision ?? draft.revision;
             draft.published = result.published_revision ?? draft.published;
             draft.dirty = false;
             note.textContent = mode === 'read' ? '' : mode === 'save' ? '目标草稿已保存。' : '发布成功，新故事将使用当前方案。';
-        } catch (error) { note.textContent = error.message; }
-        finally { unlock(); render(); }
+        } catch (error) {
+            if (mode === 'read')draft.readError = true;
+            note.textContent = error.message;
+        } finally { unlock(); render(); }
     };
     el('save').onclick = () => sync('save');
     el('publish').onclick = () => {
@@ -3357,45 +3681,60 @@ function renderWorkObjectives(body, char, index = 0) {
         const aliases = affinity ? [] : el('alias').value.split(/[,，]/u).map(v => v.trim()).filter(Boolean);
         const award = el('award').value.trim();
         const file = el('asset').files[0];
-        const observers = Array.from(el('cast').querySelectorAll(':checked'),box => box.value);
+        const editing = el('add').dataset.edit;
+        const current = plans.find(p => p.character_id === c._id && p.opening_id === opening);
+        const prior = current?.steps.find(s => s.id === editing);
+        const existing = current?.achievements.find(a => a.id === prior?.achievement_id);
+        if (editing && !prior) { el('note').textContent = '里程碑已移除，请重新选择。'; return; }
+        if (existing && (!award || file)) { el('note').textContent = '保留成就名称，替换奖励请直接点击画布素材。'; return; }
+        const observers = Array.from(el('cast').querySelectorAll(':checked'), box => box.value);
         const note = el('note');
         if (affinity && (!Number.isInteger(threshold) || threshold < 1 || threshold > 100)) {
             note.textContent = '好感阈值应为 1 到 100 的整数。'; return;
         }
         if (!release || !name || (!affinity && (!scene || /[<>|｜]/u.test(scene))) || !observers.includes(c._id)
-            || aliases.length > 16 || aliases.some(v => v.length > 80) || Boolean(award) !== Boolean(file)) {
+            || aliases.length > 16 || aliases.some(v => v.length > 80) || (!existing && Boolean(award) !== Boolean(file))) {
             note.textContent = '请选已发布入口，填写里程碑和完成条件，勾选入口角色。成就和奖励文件需同时填写。'; return;
         }
         const unlock = lock();
         try {
-            const id = crypto.randomUUID();
-            let plan = plans.find(p => p.character_id === c._id && p.opening_id === opening);
-            if (plan && (plan.steps.length >= 32 || plan.release_id !== release)) throw new Error('请检查发布版本和里程碑数量。');
+            const id = prior?.id ?? crypto.randomUUID();
+            let plan = current;
+            if (plan && ((!prior && plan.steps.length >= 32) || plan.release_id !== release)) throw new Error('请检查发布版本和里程碑数量。');
             const asset = file && await ApiService.uploadCharacterMedia(el('kind').value, file);
             if (!plan) {
-                plan = {id:crypto.randomUUID(),active:true,dynamic:true,character_id:c._id,release_id:release,
-                    opening_id:opening,steps:[],achievements:[]};
+                plan = { id: crypto.randomUUID(), active: true, dynamic: true, character_id: c._id, release_id: release,
+                    opening_id: opening, steps: [], achievements: [] };
                 plans.push(plan);
             }
-            const trigger = affinity ? {type:'affinity_crosses',threshold} : {type:'enter_scene',scene};
-            const step = {id,name,observers,aliases,trigger};
+            const trigger = affinity ? { type: 'affinity_crosses', threshold } : { type: 'enter_scene', scene };
+            const step = { id, name, observers, aliases, trigger };
             if (asset) {
                 step.achievement_id = 'obj-' + id;
-                plan.achievements.push({id:step.achievement_id,name:award,description:name,
-                    rewards:[{kind:asset.kind,asset:asset.id,name:award}]});
+                plan.achievements.push({ id: step.achievement_id, name: award, description: name,
+                    rewards: [{ kind: asset.kind, asset: asset.id, name: award }] });
             }
-            plan.steps.push(step);
+            if (existing) existing.name = award;
+            if (prior) Object.assign(prior, step);
+            else {
+                const after = el('add').dataset.after;
+                const at = plan.steps.findIndex(s => s.id === after);
+                plan.steps.splice(at < 0 ? plan.steps.length : at + 1, 0, step);
+            }
+            delete el('add').dataset.after;
+            delete el('add').dataset.edit;
+            el('add').textContent = '添加到草稿';
+            el('asset').parentElement.hidden = el('kind').parentElement.hidden = false;
             draft.dirty = true;
-            for (const fieldName of ['title','place','alias','threshold','award','asset']) el(fieldName).value = '';
+            for (const fieldName of ['title', 'place', 'alias', 'threshold', 'award', 'asset']) el(fieldName).value = '';
             el('step-fields').hidden = true;
-            el('new-step').setAttribute('aria-expanded','false');
+            el('new-step').setAttribute('aria-expanded', 'false');
             el('new-step').textContent = '＋ 添加里程碑';
-            note.textContent = '已添加，请保存目标草稿。';
+            note.textContent = prior ? '已更新，请保存目标草稿。' : '已添加，请保存目标草稿。';
             render();
-        } catch (error) { note.textContent = error.message; }
-        finally { unlock(); controls(); }
+        } catch (error) { note.textContent = error.message; } finally { unlock(); controls(); }
     };
-    el('export').onclick = () => downloadBlob(new Blob([JSON.stringify(plans,null,2)],{type:'application/json'}),'objectives.json');
+    el('export').onclick = () => downloadBlob(new Blob([JSON.stringify(plans, null, 2)], { type: 'application/json' }), 'objectives.json');
 }
 
 function renderStoryNodeEditor(body, char, opening, openAward) {
@@ -3511,7 +3850,7 @@ function renderStoryNodeEditor(body, char, opening, openAward) {
         buttons.forEach(button => { button.disabled = true; });
         target.nodes = next;
         try {
-            await flushCharacterSave(char);
+            await flushCharacterSave(char, true);
             saveState();
             if (panel.isConnected) renderCharacterUnlocksTab(body, char, opening);
         } catch (error) {
@@ -3657,7 +3996,7 @@ function renderAchievementEditor(body, char, onSaved) {
         buttons.forEach(button => { button.disabled = true; });
         target.achievements = next;
         try {
-            await flushCharacterSave(char);
+            await flushCharacterSave(char, true);
             saveState();
             if (panel.isConnected) onSaved(next, savedId, sourceNode);
         } catch (error) {
@@ -3826,7 +4165,7 @@ function mediaAssetIsUsed(media, { kind, id }) {
         || item.rewards.some(reward => reward.kind === kind && reward.asset === id));
 }
 
-async function editCharacterMedia(char, edit) {
+async function editCharacterMedia(char, edit, plotOnly = false) {
     const extensions = char.data.extensions ??= {};
     const previous = extensions.aita_media;
     const next = structuredClone(previous ?? { assets: [], openings: {} });
@@ -3834,7 +4173,7 @@ async function editCharacterMedia(char, edit) {
     if (next.assets.length > 64) throw new Error('每个角色最多登记 64 份素材。');
     extensions.aita_media = next;
     try {
-        await flushCharacterSave(char);
+        await flushCharacterSave(char, plotOnly);
         saveState();
     } catch (error) {
         if (previous) extensions.aita_media = previous;
@@ -3913,9 +4252,11 @@ function renderCharacterUnlocksTab(body, char, opening) {
     function saved(awards, savedId, source) {
         library.open = false;
         refresh(awards, savedId, source);
+        body.closest('.plot-design')?.redrawPlot?.();
         editAward = renderAchievementEditor(host, char, saved);
     }
     let editAward = renderAchievementEditor(host, char, saved);
+    body.closest('.plot-design')?.redrawPlot?.();
 }
 
 function renderOpeningMedia(row, char) {

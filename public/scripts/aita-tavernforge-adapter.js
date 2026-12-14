@@ -191,8 +191,12 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 selectedLoreId: lorebooks[0]?._id ?? null });
             this.canPublish = catalog.can_publish === true;
         },
-        async saveCharacter(char) {
-            const payload = draftPayload(char);
+        async saveCharacter(char, mediaOnly = false) {
+            const payload = mediaOnly ? structuredClone(char._aita.draft) : draftPayload(char);
+            if (mediaOnly) {
+                payload.card.data.extensions ??= {};
+                payload.card.data.extensions.aita_media = structuredClone(char.data.extensions.aita_media);
+            }
             if (char._originalFile && !payload.source) {
                 payload.source = await request(root + '/source', char._originalFile, 'POST',
                     { 'x-aita-source-name': encodeURIComponent(char._originalFile.name) });
