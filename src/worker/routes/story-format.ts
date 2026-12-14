@@ -231,15 +231,22 @@ function namedBlocks(blocks: StoryBlock[], expand: (value: string) => string): S
     }));
 }
 
+// Some model replies lose a brace. Keep authored ST templates and player input unchanged.
+function displayNames(text: string, character: string, player = '你') {
+    return text.replace(/(?<!\{)(\{\{?)[ \t]*(char|user)[ \t]*(\}\}?)(?!\})/giu,
+        (raw, left, key, right) => left.length !== right.length ? raw :
+            key.toLowerCase() === 'user' ? player : character);
+}
+
 export function previewStoryBlocks(raw: string, card: StoryCard, input: string, voice: boolean, player?: string) {
     // Streaming deltas may stop partway through a macro. Wait for the closing braces.
-    const complete = raw.replace(/\{(?:\{[ \t]*(?:u(?:s(?:e(?:r)?)?)?|c(?:h(?:a(?:r)?)?)?)?[ \t]*\}?)?$/iu, '');
+    const complete = raw.replace(/\{(?:\{?[ \t]*(?:u(?:s(?:e(?:r)?)?)?|c(?:h(?:a(?:r)?)?)?)?[ \t]*\}?)?$/iu, '');
     const blocks = blocksFor(withoutStoryPlayerDialogue(complete, card.name, input), card.name, voice);
-    return namedBlocks(blocks, text => expandStoryNames(text, card.nickname?.trim() || card.name, player));
+    return namedBlocks(blocks, text => displayNames(text, card.nickname?.trim() || card.name, player));
 }
 
 export function expandStoryTurn(turn: StoryTurn, character: string, player?: string): StoryTurn {
-    const expand = (text: string) => expandStoryNames(text, character, player);
+    const expand = (text: string) => displayNames(text, character, player);
     return {
         ...turn,
         scene: turn.scene.map(expand),

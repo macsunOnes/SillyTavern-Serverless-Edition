@@ -1072,6 +1072,13 @@ function nodeVideoPath(char, branch, id) {
     return video ? ApiService.characterMediaPath('node_video', video.asset) : '';
 }
 
+// Normalize old assistant replies for display without rewriting stored turns or player text.
+function studioReplyText(text, char) {
+    return text.replace(/(?<!\{)(\{\{?)[ \t]*(char|user)[ \t]*(\}\}?)(?!\})/gi,
+        (raw, left, key, right) => left.length !== right.length ? raw :
+            key.toLowerCase() === 'user' ? (state.userName || '你') : (char.data.nickname || char.data.name));
+}
+
 function openingSceneName(greeting) {
     return /^\s*<场景>\s*([^|｜<>\n]+)[|｜]/u.exec(greeting ?? '')?.[1]?.trim() ?? '';
 }
@@ -1103,7 +1110,10 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
         if (node.role === 'user') { choice = node.content; continue; }
         const turn = node === opening ? first : node.storyTurn;
         history.push({ sequence: node.storySequence ?? history.length, choice,
-            turn: turn || { blocks: [{ text: node.content }] } });
+            turn: { ...turn, blocks: (turn?.blocks ?? [{ text: node.content }]).map(block => ({
+                ...block, text: studioReplyText(block.text, char),
+                ...(block.speaker && { speaker: studioReplyText(block.speaker, char) }),
+            })) } });
         choice = undefined;
     }
     let sequence = history.at(-1).sequence;
@@ -1462,7 +1472,7 @@ function renderRightSidebar() {
                         ${replyId ? `<button type="button" data-copy-reply-id="${escapeHtml(replyId)}" aria-label="复制回复 ID" title="复制回复 ID" class="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"><i data-lucide="copy" class="h-3 w-3" aria-hidden="true"></i>ID</button>` : ''}
                         ${node.triggeredLore?.length ? `<span class="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-500 font-mono inline-flex items-center gap-0.5"><i data-lucide="book-open" class="w-2.5 h-2.5"></i>${node.triggeredLore.length}</span>` : ''}
                       </div>
-                      <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">${escapeHtml(formatMacros(node.content, char.data.name).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())}</p>
+                      <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">${escapeHtml((isUser ? node.content : studioReplyText(node.content, char)).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())}</p>
                     </div>
                     ${!branch.publishedSession || Number.isSafeInteger(node.storySequence) ? `<button type="button" data-fork-node="${escapeHtml(node.id)}" class="opacity-70 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-600 dark:text-indigo-300 shrink-0 transition-colors" title="从此轮次开启新分支">
                       分支

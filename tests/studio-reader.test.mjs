@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const script = readFileSync(new URL('../public/scripts/aita-tavernforge.js', import.meta.url), 'utf8');
-const source = script.slice(script.indexOf('function openingSceneName('), script.indexOf('function renderRightSidebar('));
+const source = script.slice(script.indexOf('function studioReplyText('), script.indexOf('function renderRightSidebar('));
 
 async function mount(published = false) {
     const tree = { activeBranchId: 'here' };
@@ -27,7 +27,7 @@ async function mount(published = false) {
         },
     });
     await load(frame, char, tree, branch, 1,
-        [{role:'char', storyTurn:{scene:['营地'],blocks:[{text:'夜深了。'}]}}], ()=>{});
+        [{role:'char', storyTurn:{scene:['营地'],blocks:[{text:'{user}，夜深了。{{user}}请坐。',speaker:'{{char}}'}]}}], ()=>{});
     return {props, tree, bridge:win.readerBridge};
 }
 
@@ -53,4 +53,11 @@ test('H5 published previews never use draft media or switch draft openings', asy
     assert.equal(props.story.story_media.opening_image.path,'/story/opening-image/x/y/0');
     assert.equal(props.story.character.openings.length,0);
     assert.equal(bridge.assets.size,0);
+});
+
+test('Studio resolves earlier model replies before handing history to H5', async () => {
+    const {props} = await mount(true);
+    const line = props.story.history[0].turn.blocks[0];
+    assert.equal(line.text, '你，夜深了。你请坐。');
+    assert.equal(line.speaker, '师姐');
 });
