@@ -21,11 +21,9 @@
       <button id="btn-mobile-sidebar" type="button" class="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800" title="打开列表">
         <i data-lucide="panel-left" class="w-5 h-5"></i>
       </button>
-      <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white shadow-sm shrink-0">
-        <img src="/img/aita-wordmark.svg" alt="" width="624" height="268" class="w-6 h-auto brightness-0 invert">
-      </div>
+      <img src="/img/aita-wordmark.svg" alt="aita" width="64" height="27" class="studio-wordmark shrink-0">
       <div class="min-w-0">
-        <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">aita 角色工作台</h1>
+        <h1 class="text-sm sm:text-base font-bold tracking-tight truncate">角色工作台</h1>
         <p class="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block truncate">Studio · 作品与角色</p>
       </div>
     </div>
@@ -92,23 +90,6 @@
             <input id="sidebar-search" type="text" placeholder="搜索作品、角色、标签..." class="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-transparent focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-900 focus:outline-none transition-colors" />
           </div>
         </div>
-
-        <!-- Tag filter and count -->
-        <div class="flex items-center justify-between gap-2 text-[11px]">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button id="btn-toggle-tag-drawer" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium transition-colors" title="展开/收起标签筛选">
-              <i data-lucide="hash" class="w-3 h-3"></i>
-              <span id="tag-drawer-label">筛选</span>
-            </button>
-          </div>
-          <div class="flex items-center gap-1.5 text-slate-400">
-            <span id="sidebar-title" class="sr-only">角色库</span>
-            <span id="sidebar-count-label" class="font-mono"></span>
-          </div>
-        </div>
-
-        <!-- Collapsible Tag Filter Drawer -->
-        <div id="sidebar-tag-filters" class="flex flex-wrap gap-1 pt-0.5 empty:hidden"></div>
       </div>
 
       <!-- Library List -->

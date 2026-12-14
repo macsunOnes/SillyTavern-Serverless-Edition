@@ -53,7 +53,7 @@ export function storyPlayerName(value: unknown): string | undefined {
 }
 
 export function expandStoryNames(text: string, character: string, player = '你'): string {
-    return text.replace(/\{\{(char|user)\}\}/giu, (_, macro: string) =>
+    return text.replace(/\{\{[ \t]*(char|user)[ \t]*\}\}/giu, (_, macro: string) =>
         macro.toLowerCase() === 'user' ? player : character);
 }
 
@@ -86,14 +86,50 @@ export function withoutStoryPlayerDialogue(raw: string, character: string, input
     }).join('\n');
 }
 
+// Models sometimes put direct speech inside an action. Split only speech attributed
+// to this character, before speaker detection, so previews, playback and archives agree.
+function separateSpeech(body: string, name: string): string {
+    if (!/[「“]/u.test(body)) return body;
+    function attribute(raw: string) {
+        const lead = raw.trim();
+        if (lead === name) return true;
+        // A prior sentence may describe listening. Attribute the final clause independently.
+        const cue = lead.split(/[。！？；，]\s*(?=[她他](?!们))/u).at(-1) ?? lead;
+        if (/(?:听见|听到|听着|看见|看到|想说|想问|写着|写道|屏幕|短信|消息|纸条|想起|心想|心里|默念|回忆|转述|上写|读到|[你您]的?声音|[你您](?:说|问|答))/u.test(cue)) return false;
+        if (!cue.startsWith(name) && !/^[她他](?!们)/u.test(cue) && !/[她他]的?声音/u.test(cue)) return false;
+        return /(?:声音|嗓音|语气|开口|说道?|问道?|答道?|低语|呢喃|耳语|轻声|嘀咕|喊道?|喃喃|低声道$)/u.test(cue);
+    }
+    return body.replace(/([（(])([^()（）「」\n]{1,300}?)[：:]\s*(「[^」\n]*」|“[^”\n]*”)\s*[）)]/gu,
+        (whole, bracket: string, raw: string, quote: string) => {
+            if (!attribute(raw)) return whole;
+            const aside = raw.trim() === name ? '' : bracket + raw.trim() + (bracket === '（' ? '）' : ')');
+            return '\n' + aside + '\n' + quote + '\n';
+        }).replace(/^([^()（）「」\n]{1,300}?)([：:。])\s*(「[^」\n]*」|“[^”\n]*”)/gmu,
+        (whole, raw: string, punctuation: string, quote: string) => {
+            if (raw.trim() === name || !attribute(raw)) return whole;
+            return raw.trim() + (punctuation === '。' ? '。' : '') + '\n' + quote;
+        });
+}
+
+// Preserve the stored turn and its original audio indexes. Only normalize the
+// text-only history projection when the turn has a single known speaker.
+export function historyBlocks(blocks: StoryBlock[]): StoryBlock[] {
+    const names = new Set(blocks.map(b => b.speaker).filter(Boolean));
+    const name = names.size === 1 ? [...names][0] : undefined;
+    return blocks.flatMap(block => {
+        if (!name || block.speaker || separateSpeech(block.text, name) === block.text) return [block];
+        return blocksFor(block.text, name, true);
+    });
+}
+
 export function blocksFor(raw: string, name: string, voice: boolean): StoryBlock[] {
     const body = storyNarrative(raw)
         .split(/<\/?(?:场景|状态|选项)(?:>|$)|<[场状选]?$/u)[0] ?? '';
     const blocks: StoryBlock[] = [];
-    for (const value of body.split('\n')) {
+    for (const value of separateSpeech(body, name).split('\n')) {
         let line = value.trim();
         if (!line) continue;
-        const prefix = dialogueLead.exec(line);
+        const prefix = /^[（(]/u.test(line) ? null : dialogueLead.exec(line);
         const speaker = prefix?.[1]?.trim() || (/^[「“]/u.test(line) ? name : '');
         if (!speaker) {
             blocks.push({ text: line });
@@ -184,16 +220,38 @@ export function parseTurn(raw: string, name: string, voice: boolean, format: Sto
 export type StoryTurn = ReturnType<typeof parseTurn>;
 
 export function openingTurn(raw: string, character: string, format: StoryFormat, player?: string, nickname?: string): StoryTurn {
-    const turn = parseTurn(raw, character, false, format);
-    const expand = (text: string) => expandStoryNames(text, nickname?.trim() || character, player);
+    return expandStoryTurn(parseTurn(raw, character, false, format), nickname?.trim() || character, player);
+}
+
+// Parse structure before inserting names: a name can contain quotes or a field delimiter.
+function namedBlocks(blocks: StoryBlock[], expand: (value: string) => string): StoryBlock[] {
+    return blocks.map(block => ({
+        ...block, text: expand(block.text),
+        ...(block.speaker === undefined ? {} : { speaker: expand(block.speaker) }),
+    }));
+}
+
+// Some model replies lose a brace. Keep authored ST templates and player input unchanged.
+function displayNames(text: string, character: string, player = '你') {
+    return text.replace(/(?<!\{)(\{\{?)[ \t]*(char|user)[ \t]*(\}\}?)(?!\})/giu,
+        (raw, left, key, right) => left.length !== right.length ? raw :
+            key.toLowerCase() === 'user' ? player : character);
+}
+
+export function previewStoryBlocks(raw: string, card: StoryCard, input: string, voice: boolean, player?: string) {
+    // Streaming deltas may stop partway through a macro. Wait for the closing braces.
+    const complete = raw.replace(/\{(?:\{?[ \t]*(?:u(?:s(?:e(?:r)?)?)?|c(?:h(?:a(?:r)?)?)?)?[ \t]*\}?)?$/iu, '');
+    const blocks = blocksFor(withoutStoryPlayerDialogue(complete, card.name, input), card.name, voice);
+    return namedBlocks(blocks, text => displayNames(text, card.nickname?.trim() || card.name, player));
+}
+
+export function expandStoryTurn(turn: StoryTurn, character: string, player?: string): StoryTurn {
+    const expand = (text: string) => displayNames(text, character, player);
     return {
         ...turn,
         scene: turn.scene.map(expand),
         status: { ...turn.status, mood: expand(turn.status.mood ?? ''), thought: expand(turn.status.thought ?? '') },
-        blocks: turn.blocks.map(block => ({
-            ...block, text: expand(block.text),
-            ...(block.speaker === undefined ? {} : { speaker: expand(block.speaker) }),
-        })),
+        blocks: namedBlocks(turn.blocks, expand),
     };
 }
 

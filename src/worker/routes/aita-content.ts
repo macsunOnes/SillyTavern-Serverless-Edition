@@ -9,7 +9,7 @@ import { parseStoryPreset } from './story-preset';
 import { StorySpeech, storyVoiceSample } from './story-fish';
 import { listStoryMedia, parseStoryMedia, readStoryMedia, uploadStoryMedia, verifyStoryMedia } from './story-media';
 import { storyNodeId, storyNodeUnlocks } from './story-nodes';
-import { blocksFor, fields, normalizeStoryReplyTags, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
+import { expandStoryNames, expandStoryTurn, previewStoryBlocks, storyPlayerName, fields, normalizeStoryReplyTags, openingTurn, parseTurn, storyLore, storyMessages, storyNarrative, storyDisplayBlocks, withoutStoryPlayerDialogue,
     type StoryCard, type StoryEntry, type StoryMessage } from './story-format';
 
 declare global {
@@ -230,7 +230,7 @@ function message(error: unknown): string {
     throw error;
 }
 
-function inspectDraft(draft: DraftContent) {
+function inspectDraft(draft: DraftContent, playerName?: string) {
     const card = draft.card.data;
     const openings = [card.first_mes, ...(card.alternate_greetings ?? [])].map((raw, index) => {
         const errors: string[] = [];
@@ -239,7 +239,7 @@ function inspectDraft(draft: DraftContent) {
         }
         if (errors.length) return { id: String(index), errors, raw };
         try {
-            const turn = openingTurn(raw, card.name, draft, undefined, card.nickname);
+            const turn = openingTurn(raw, card.name, draft, playerName, card.nickname);
             const preview = { ...turn, blocks: storyDisplayBlocks(turn.blocks, card) };
             return { id: String(index), errors, raw, preview };
         } catch (error) { return { id: String(index), errors: [message(error)], raw }; }
@@ -376,11 +376,13 @@ async function previewDraft(context: RouteContext) {
     const { data: card } = draft.card;
     const input = typeof body.input === 'string' ? body.input.trim().slice(0, 1600) : '';
     const openingId = Number(body.opening_id ?? 0);
-    const preview = inspectDraft(draft);
+    const playerName = storyPlayerName(body.player_name);
+    const character = card.nickname?.trim() || card.name;
+    const preview = inspectDraft(draft, playerName);
     const opening = preview.openings[openingId];
     if (!opening) throw new HttpError(400, '请选择有效开场。');
-    const promptOpening = body.prompt_opening === undefined
-        ? opening.raw : requireString(body.prompt_opening, '试玩开场', 12_000);
+    const promptOpening = expandStoryNames(body.prompt_opening === undefined
+        ? opening.raw : requireString(body.prompt_opening, '试玩开场', 12_000), character, playerName);
     const history: StoryMessage[] = [{ role: 'assistant', content: storyNarrative(promptOpening) || promptOpening }];
     if (body.history !== undefined) {
         if (!Array.isArray(body.history) || body.history.length > 24) throw new HttpError(422, '试玩历史最多 24 条。');
@@ -432,12 +434,12 @@ async function previewDraft(context: RouteContext) {
         for (const budget of [768, 1024]) {
             const retry = budget === 1024;
             if (retry) emit({ type: 'voice.reset' });
-            const instruction = storyReplyInstruction(card, draft, scene, status, undefined, voice, retry);
-            const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, undefined, draft.preset), budget,
-                signal, text => emit({ type: 'preview', blocks: storyDisplayBlocks(blocksFor(withoutStoryPlayerDialogue(text, card.name, input), card.name, voice), card) }), draft.preset);
+            const instruction = storyReplyInstruction(card, draft, scene, status, playerName, voice, retry);
+            const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, playerName, draft.preset), budget,
+                signal, text => emit({ type: 'preview', blocks: storyDisplayBlocks(previewStoryBlocks(text, card, input, voice, playerName), card) }), draft.preset);
             try {
-                const reply = parseTurn(normalizeStoryReplyTags(withoutStoryPlayerDialogue(raw, card.name, input)), card.name, voice, draft,
-                    scene, status);
+                const reply = expandStoryTurn(parseTurn(normalizeStoryReplyTags(withoutStoryPlayerDialogue(raw, card.name, input)),
+                    card.name, voice, draft, scene, status), character, playerName);
                 const unlocks = storyNodeUnlocks(rules, opening.id, { ...(scene && { scene }), ...(status && { status }) }, reply, seen);
                 return { ...result, raw_reply: raw, reply: { ...reply, blocks: storyDisplayBlocks(reply.blocks, card),
                     ...(unlocks.length && { node_unlocks: unlocks }) } };

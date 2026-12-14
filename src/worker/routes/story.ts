@@ -6,7 +6,7 @@ import { openCamp, campReply, campHistory, campGuestId, type Camp } from './stor
 import { HttpError, json, readJson, requireString } from '../http';
 import type { RouteContext, Router } from '../router';
 import { invokeCapability, qwenSamplingFields, type QwenSettings } from './ai';
-import { actionSet, blocksFor, clientTurn, expandStoryNames, normalizeStoryReplyTags, openingTurn, parseTurn,
+import { actionSet, blocksFor, historyBlocks, clientTurn, expandStoryNames, expandStoryTurn, previewStoryBlocks, normalizeStoryReplyTags, openingTurn, parseTurn,
     storyDialogueSignature, storyLore, storyMessages, storyNarrative, storyPlayerName, storyDisplayBlocks,
     withoutStoryOptions, withoutStoryPlayerDialogue,
     type StoryBlock, type StoryCard, type StoryEntry, type StoryMessage, type StoryStatus, type StoryTurn } from './story-format';
@@ -33,7 +33,7 @@ interface ActiveStory {
 }
 
 const recordingBytes = 2 * 1024 * 1024;
-const voiceInstruction = '每段台词先在引号内用 [简短可听语气] 标记语气，动作和环境另写在下方圆括号旁白中。';
+const voiceInstruction = '每段台词仅在开引号后用 [简短可听语气] 标记语气。动作和旁白不标语气。';
 
 type StoryOpening = { opening_id?: string; scene?: string[]; opening_video?: unknown };
 
@@ -296,6 +296,49 @@ async function listStories({ env, identity, request }: RouteContext) {
     return json({ sessions: rows.results });
 }
 
+async function personalHistory({ env, identity, request }: RouteContext) {
+    const body = await readJson(request, 4096);
+    const character = requireString(body.character_id, 'character_id', 48);
+    const session = body.session === undefined ? null : requireString(body.session, 'session', 36);
+    const limit = body.limit === undefined ? 20 : body.limit;
+    const cursor = body.cursor === undefined ? null : body.cursor;
+    if (!/^[a-z0-9][a-z0-9-]{0,47}$/u.test(character)
+        || Object.keys(body).some(k => !['character_id', 'session', 'limit', 'cursor'].includes(k))
+        || typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50
+        || (cursor !== null && (!Array.isArray(cursor) || cursor.length !== 3
+            || !Number.isSafeInteger(cursor[0]) || typeof cursor[1] !== 'string' || cursor[1].length > 36
+            || !Number.isSafeInteger(cursor[2]) || cursor[2] < 0))) {
+        throw new HttpError(400, '历史记录查询参数无效。');
+    }
+    const { results } = await env.DB.prepare(`SELECT s.id AS session, s.updated_at, s.release_id,
+        t.sequence, t.choice, t.turn_json, CASE WHEN t.turn_json IS NULL THEN t.raw END AS legacy
+        FROM liveavatar_story_turns s JOIN liveavatar_story_transcript t ON t.session_id = s.id
+        WHERE s.owner = ?1 AND s.character_id = ?2 AND (?3 IS NULL OR s.id = ?3)
+        AND (?4 IS NULL OR (s.updated_at, s.id, t.sequence) < (?4, ?5, ?6))
+        ORDER BY s.updated_at DESC, s.id DESC, t.sequence DESC LIMIT ?7`)
+        .bind(identity.diagnosticId, character, session, ...(cursor ?? [null, null, null]), limit + 1)
+        .all<{ session: string; updated_at: number; release_id: string; sequence: number;
+            choice: string | null; turn_json: string | null; legacy: string | null }>();
+    const history = [];
+    const releases = new Map<string, Awaited<ReturnType<typeof resolveCharacter>>>();
+    for (const row of results.slice(0, limit)) {
+        let turn: StoryTurn;
+        if (row.turn_json) turn = JSON.parse(row.turn_json);
+        else {
+            const release = releases.get(row.release_id) ?? await resolveCharacter(env, character, row.release_id);
+            releases.set(row.release_id, release);
+            turn = parseTurn(row.legacy ?? '', release.card.data.name, false, release);
+        }
+        history.push({ session: row.session, session_updated_at: row.updated_at, release_id: row.release_id,
+            sequence: row.sequence, choice: row.choice, scene: turn.scene,
+            blocks: historyBlocks(turn.blocks).map(({ speaker, text }) => ({ speaker, text })) });
+    }
+    const last = results[limit - 1];
+    return json({ character_id: character, history,
+        next_cursor: last && results.length > limit ? [last.updated_at, last.session, last.sequence] : null },
+    { headers: { 'Cache-Control': 'private, no-store' } });
+}
+
 async function resumeStory(context: RouteContext) {
     const body = await readJson(context.request, 4096);
     const session = requireString(body.session, 'session', 36);
@@ -459,7 +502,8 @@ export function storyReplyInstruction(card: StoryCard, character: Pick<StoryChar
         '从玩家最新输入之后开始续写。单独写出角色的回应和新的剧情旁白。不要重述最新输入，也不要替玩家写新的台词或决定。',
         previousStatus ? `上一轮状态（好感｜心情｜心声）：${[previousStatus.affinity, previousStatus.mood, previousStatus.thought].join('｜')}。根据本轮发展决定是否更新。` : '',
         playerName ? '可在合适时用玩家名字称呼对方，也可沿用剧情中的称谓。' : '',
-        '先写短台词或简短旁白。最后一行用 <状态>好感数值｜心情｜心声</状态>，恰好三个字段。正文里不附加回复选项或行动菜单。',
+        '旁白独立成段，环境描写不用圆括号。台词独立成行，写成「台词」或说话者：「台词」。若有说话者的动作，紧接该句下一行写（动作），每句分别对应。动作不放进引号，台词不放进动作或旁白。',
+        '最后一行用 <状态>好感数值｜心情｜心声</状态>，恰好三个字段。正文里不附加回复选项或行动菜单。',
         character.scenePolicy === 'inherit'
             ? `当前地点：${scene?.join('｜') ?? ''}。切换地点时首行写 <场景>地点｜时间｜氛围</场景>，原地续聊时省略地点标签。`
             : '首行写 <场景>地点｜时间｜氛围</场景>，恰好三个字段。',
@@ -588,7 +632,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     stage = 'model';
                     const raw = await streamCompletion(context, messages, budget, signal, text => {
                         if (Date.now() < nextUpdate || signal.aborted) return;
-                        const blocks = blocksFor(withoutStoryPlayerDialogue(text, card.name, playerInput), card.name, voice);
+                        const blocks = previewStoryBlocks(text, card, playerInput, voice, playerName);
                         const partialDialogue = storyDialogueSignature(blocks);
                         if (partialDialogue && lastDialogue.startsWith(partialDialogue)) return;
                         const encoded = JSON.stringify(blocks);
@@ -603,7 +647,8 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     let parsed: StoryTurn;
                     stage = 'format';
                     try {
-                        parsed = parseTurn(continuation, card.name, voice, format, story.scene, previousStatus);
+                        parsed = expandStoryTurn(parseTurn(continuation, card.name, voice, format, story.scene, previousStatus),
+                            card.nickname?.trim() || card.name, playerName);
                         if (lastDialogue && storyDialogueSignature(parsed.blocks) === lastDialogue) {
                             throw new HttpError(422, '角色重复了上一轮台词，请重试这一步。');
                         }
@@ -614,7 +659,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     if (signal.aborted) return;
                     const withoutVoiceCues = (text: string) => voice
                         ? text.replace(/([「“])\s*\[[^\[\]\r\n]{1,48}\]\s*/gu, '$1') : text;
-                    const content = withoutStoryOptions(withoutVoiceCues(continuation));
+                    const content = expandStoryNames(withoutStoryOptions(withoutVoiceCues(continuation)), card.nickname?.trim() || card.name, playerName);
                     const actionSetId = crypto.randomUUID();
                     const turn = clientTurn({ ...parsed, blocks: storyDisplayBlocks(parsed.blocks, card) }, actionSetId);
                     const nodeRules = card.extensions?.aita_media?.nodes;
@@ -1057,6 +1102,7 @@ export function registerStoryRoutes(router: Router, prefix = '/api/liveavatar/st
     router.on('POST', prefix + '/characters', async ({ env }) => json({ characters: await storyCatalog(env) }));
     router.on('POST', prefix + '/start', startStory);
     router.on('POST', prefix + '/list', listStories);
+    if (prefix === '/v1/story') router.on('POST', prefix + '/history', personalHistory);
     router.on('POST', prefix + '/fork', forkStory);
     router.on('POST', prefix + '/resume', resumeStory);
     router.on('POST', prefix + '/suggestions', suggestReplies);

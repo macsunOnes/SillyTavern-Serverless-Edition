@@ -15,7 +15,7 @@ import { Router } from '../../src/worker/router';
 import { resolveCharacter, storyCatalog } from '../../src/worker/routes/story-characters';
 import { putState } from '../../src/worker/storage/state';
 import { cleanStoryTranscript } from '../../src/worker/routes/story-fish';
-import { normalizeStoryReplyTags, parseTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
+import { normalizeStoryReplyTags, parseTurn, previewStoryBlocks, expandStoryTurn, withoutStoryPlayerDialogue } from '../../src/worker/routes/story-format';
 import releaseSchema from '../../migrations/0006_aita_character_publication.sql?raw';
 import { boundStoryPersona, registerStoryRoutes, renderPersonaPrompt } from '../../src/worker/routes/story';
 import linkSchema from '../../migrations/0008_aita_story_st_chat.sql?raw';
@@ -33,6 +33,9 @@ it.each([
     ['师姐，我好像突破了。 [噪音]', '师姐，我好像突破了。'],
     ['<|speaker:0|>［回声］慢一点。【背景有其他人的说话声】', '慢一点。'],
     ['先等等。[吸气声]我有事想问。', '先等等。我有事想问。'],
+    ['[困惑][苦恼]我该怎么跟财务解释？', '我该怎么跟财务解释？'],
+    ['[关心]好[期待]吗[担忧][疑惑][疑问]？', '好吗？'],
+    ['那张，[轻声]是我签的。', '那张，是我签的。'],
     ['[轻声耳语][ background music ]。', ''],
     ['[beep]', ''],
     ['【其他声学注记】。', ''],
@@ -647,6 +650,21 @@ it('uses aita sessions on the shared Worker and keeps account stories isolated f
     expect(await env.DB.prepare('SELECT owner FROM liveavatar_story_turns WHERE id = ?').bind(session).first()).toBeNull();
     expect((await send('/v1/story/resume', owner.token, { session })).status).toBe(200);
     expect((await send('/v1/story/resume', other.token, { session }, { 'X-Aita-Account-ID': owner.id })).status).toBe(404);
+    const path = '/v1/story/history';
+    const query = { character_id: 'suqingyi', session };
+    expect((await send(path, undefined, query)).status).toBe(401);
+    expect((await send(path, owner.token, { ...query, owner: other.id })).status).toBe(400);
+    expect((await send(path, owner.token, { ...query, limit: 51 })).status).toBe(400);
+    expect(await (await send(path, other.token, query, { 'X-Aita-Account-ID': owner.id })).json()).toMatchObject({ history: [] });
+    expect(await (await send(path, owner.token, { ...query, character_id: 'other' })).json()).toMatchObject({ history: [] });
+    await stores.TEST_AITA_STORY_DATA.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, choice, raw, turn_json)
+        VALUES (?, 1, '你好', 'private', ?)`).bind(session, JSON.stringify({ blocks: [{ speaker: '她', text: '早', voice_cue: 'private' }, { text: '风起' }], status: 'private' })).run();
+    const page = await send(path, owner.token, { character_id: query.character_id, limit: 1 });
+    expect(page.headers.get('cache-control')).toContain('no-store');
+    const data = await page.json<{next_cursor: unknown}>();
+    expect(JSON.stringify(data)).not.toContain('private');
+    expect(data).toMatchObject({ history: [{ session, sequence: 1, choice: '你好', blocks: [{ speaker: '她', text: '早' }, { text: '风起' }] }] });
+    expect(await (await send(path, owner.token, { ...query, cursor: data.next_cursor })).json()).toMatchObject({ history: [{ sequence: 0 }], next_cursor: null });
     const ownerHistory = await send('/v1/story/list', owner.token, { scope: 'account' });
     expect(ownerHistory.headers.get('Cache-Control')).toBe('no-store');
     expect(await ownerHistory.json()).toMatchObject({ sessions: [{ session, character_name: '苏清漪' }] });
@@ -1229,4 +1247,23 @@ it('ignores invalid, ambiguous or unrelated objective plans and never attaches a
     const {session} = await memoryRoutes(enabled)('start',{character_id:entry.id});
     const call = memoryRoutes({...enabled,AITA_STORY_OBJECTIVES:JSON.stringify([plan])});
     expect((await call('say',{session,text:'你好',objective:plan})).turn.objective).toBeUndefined();
+});
+
+it('keeps incomplete name macros out of voice previews and preserves role boundaries', () => {
+    const card = { name: '澹台霜', first_mes: '' };
+    const prefix = '{{char}}：「[轻声]等我，';
+    const macro = '{{ User }}';
+    for (let i = 1; i < macro.length; i++) {
+        expect(previewStoryBlocks(prefix + macro.slice(0, i), card, '', true)).toEqual([
+            { speaker: card.name, voice_cue: '轻声', text: '等我，' },
+        ]);
+    }
+    const raw = prefix + macro + '。」\n（她扣住{{user}}的手指。）\n<状态>10|平静|等{{user}}回来。</状态>';
+    const parsed = parseTurn(raw, card.name, true, { scenePolicy:'inherit' }, ['阁楼','夜','海风']);
+    const name = '林|「风」';
+    const named = expandStoryTurn(parsed, card.name, name);
+    expect(named.blocks).toEqual(previewStoryBlocks(raw, card, '', true, name));
+    expect(named.blocks[0]).toEqual({ speaker: card.name, voice_cue: '轻声', text: '等我，林|「风」。' });
+    expect(named.status.thought).toBe('等林|「风」回来。');
+    expect(expandStoryTurn(parsed, card.name).blocks[1]?.text).toBe('（她扣住你的手指。）');
 });

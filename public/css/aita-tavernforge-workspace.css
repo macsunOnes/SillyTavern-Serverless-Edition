@@ -248,3 +248,12 @@
 .flow-result:hover,.flow-result:focus-visible{background:var(--pc-grid)}
 .flow-excluded{visibility:hidden;pointer-events:none}
 @container(max-width:600px){.flow-result{grid-template-columns:65% 35%}.flow-library .flow-head input{order:-1;flex-basis:100%}}
+
+/* Studio controls surround the same mobile viewport used by the H5 reader. */
+#right-top-zone.story-preview-viewport{position:relative;justify-content:flex-start}
+#studio-reader{position:absolute;top:0;left:50%;max-width:none;max-height:none;transform-origin:top center;border:0;background:#121721}
+#right-bottom-zone .story-menu-panel{color:#e5eaf3}
+
+.studio-wordmark{width:64px;height:auto}
+.dark .studio-wordmark{filter:brightness(0) invert(1)}
+@media(max-width:639px){.studio-wordmark{width:44px}}
