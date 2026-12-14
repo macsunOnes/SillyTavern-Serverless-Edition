@@ -280,6 +280,9 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             }
             if (book._stFileId) await request('/api/worldinfo/delete', { name: book._stFileId });
         },
+        plotLayout(char, index, body) {
+            return request(rolePath(char) + '/plot-layout/' + index, body, body ? 'PUT' : 'GET');
+        },
         listDraftStories(char) { return request(rolePath(char) + '/draft-stories'); },
         readDraftStory(char, id) {
             return request(rolePath(char) + '/draft-stories/' + encodeURIComponent(id));

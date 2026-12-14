@@ -176,3 +176,41 @@
 .plot-design [data-inspector] select{background:var(--pc-bg);color:var(--pc-brand)}
 .pc-tile .pc-label{flex-wrap:wrap}
 @container(max-width:720px){.pc-insert,.pc-goal+.pc-goal:before{left:50%}}
+
+/* Plot editor only. The global chat preview keeps its own viewport. */
+.flow-tools,.flow-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.flow-tools,.flow-hint,.flow-panel{background:var(--pc-bg);padding:10px 14px;border-bottom:1px solid var(--pc-edge)}
+.flow-tools output,.flow-head strong{margin-right:auto;overflow-wrap:anywhere}
+.flow-tools output,.flow-hint,.flow-panel p,.flow-panel small{color:var(--pc-sub);font-size:12px}
+.flow-tools .pc-tool{padding:5px 9px;min-width:32px}
+.flow-panel p{margin:6px 0}
+.flow-panel textarea{display:block;width:100%;background:var(--pc-grid);border:1px solid var(--pc-edge);border-radius:8px;min-height:64px;padding:7px;margin-top:4px}
+.flow-view{height:clamp(480px,65vh,820px);position:relative;overflow:hidden;touch-action:none;user-select:none;cursor:grab;background:radial-gradient(var(--pc-edge) 1px,transparent 1.2px) var(--pc-grid)}
+.flow-view:active,.flow-node .pc-tile:active{cursor:grabbing}
+.flow-stage,.flow-stage>svg,.flow-node{position:absolute;top:0;left:0;transform-origin:0 0}
+.flow-stage>svg{width:1px;height:1px;overflow:visible;pointer-events:none}
+.flow-stage path{stroke:var(--pc-brand);stroke-width:2.2;fill:none;opacity:.72}
+.flow-stage .flow-preview{stroke-width:3;stroke-dasharray:6 4;opacity:1}
+.flow-node{--flow-color:var(--pc-brand);width:176px;border-radius:12px;background:var(--pc-bg);box-shadow:0 4px 12px #1328590b}
+.flow-node .pc-tile{width:100%;cursor:grab;min-height:104px;border-top:3px solid var(--flow-color)}
+.flow-node .pc-asset{height:146px}
+.flow-node .pc-label{color:var(--flow-color)}
+.flow-node .pc-label svg{width:16px;height:16px}
+.flow-node .pc-insert{left:50%}
+.flow-node .pc-tool{width:100%}
+.flow-asset{--flow-color:var(--pc-mint)}
+.flow-event,.flow-award{--flow-color:#c07823}
+.flow-reward_voice{--flow-color:#ac55ac}
+.flow-scene_idle,.flow-opening_video,.flow-node_video,.flow-reward_video{--flow-color:#2882cc}
+.flow-port{position:absolute;width:22px;height:26px;top:50%;transform:translateY(-50%);display:grid;place-items:center;cursor:crosshair}
+.flow-port:before{content:'';width:14px;height:14px;border-radius:50%;background:var(--flow-color);border:3px solid var(--pc-bg);box-shadow:0 0 0 1px var(--flow-color)}
+.flow-port:hover:before{transform:scale(1.4)}
+.flow-in{left:-11px}
+.flow-out{right:-11px}
+.flow-selected,.flow-compatible{outline:3px solid var(--flow-color);outline-offset:3px}
+.flow-compatible{outline-style:dashed}
+.flow-node .pc-asset{padding:9px;gap:4px}
+.flow-node .pc-asset img,.flow-node .pc-asset video{flex:none;height:74px}
+.flow-node .pc-asset strong{flex:none;width:100%;line-height:18px}
+.flow-node .pc-asset .pc-label{font-size:12px;line-height:18px}
+.flow-node.flow-reward_voice .pc-asset{height:104px}

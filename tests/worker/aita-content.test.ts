@@ -702,3 +702,22 @@ it('publishes only curated work fields and separates duplicate opening titles by
     await env.DB.prepare('DELETE FROM aita_character_directory WHERE character_id=?').bind(id).run();
     expect((await app(fields.banner_path!)).status).toBe(404);
 });
+
+it('isolates opening layouts and rejects stale writes without changing the role draft', async () => {
+    expect((await send('/canvas/draft', draft, 'PUT')).status).toBe(200);
+    const read = async (path: string) => worker.fetch(new Request(root + '/api/aita-content/canvas/' + path) as Parameters<typeof worker.fetch>[0], actor, createExecutionContext());
+    const path = '/canvas/plot-layout/0';
+    const layout = { x: -2, y: 10, zoom: 0.55, nodes: [{ key: 'slot.opening_image', x: 1, y: 5, prompt: '月夜井边' }] };
+    const before = await (await read('draft')).json();
+    const saved = await send(path, { layout, version: null }, 'PUT');
+    expect(saved.status).toBe(200);
+    const { version } = await saved.json<{ version: string }>();
+    expect(await (await read('plot-layout/0')).json()).toEqual({ layout, version });
+    expect(await (await read('plot-layout/1')).json()).toEqual({ layout: null, version: null });
+    expect((await read('plot-layout/2')).status).toBe(404);
+    expect((await send(path, { layout, version: null }, 'PUT')).status).toBe(409);
+    expect((await send(path, { layout: { ...layout, zoom: 0 }, version }, 'PUT')).status).toBe(422);
+    expect((await send(path, { layout: { ...layout, x: 6 }, version }, 'PUT')).status).toBe(200);
+    expect((await send(path, { layout, version }, 'PUT')).status).toBe(409);
+    expect(await (await read('draft')).json()).toEqual(before);
+});

@@ -3265,6 +3265,8 @@ function drawPlotCanvas(root, char, index, draft, refresh) {
         const asset = id && (media.assets.find(a => a.kind === kind && a.id === id) ?? { id, kind, name: caption || label });
         const b = tile(parent, icons[kind] || 'image', label, asset ? caption || asset.name : '＋ 添加',
             () => showMediaPicker(kind, label, asset, apply, clear), 'pc-asset' + (asset ? '' : ' pc-empty'));
+        b.applyAsset = apply;
+        b.assetInfo = asset;
         b.dataset.kind = kind;
         if (asset) {
             b.dataset.asset = id;
@@ -3462,6 +3464,10 @@ function drawPlotCanvas(root, char, index, draft, refresh) {
         el('goals').hidden = el('events').hidden = closing;
         if (!closing)el('goals').scrollIntoView?.({ block: 'nearest' });
     });
+    if (window.aitaPlotBoard && ApiService.plotLayout) {
+        window.aitaPlotBoard({ graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button,
+            api: ApiService, picker: showMediaPicker, kinds: characterMediaKinds, selectAsset, toast: showToast });
+    }
     detail.hidden = true;
     detail.replaceChildren();
     detail.oninput = null;

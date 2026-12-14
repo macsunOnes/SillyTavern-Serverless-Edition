@@ -210,10 +210,21 @@ test('canvas restores only the selected opening and keeps objective rewards when
         steps: [{ id: 'goal', trigger, name: '守夜', achievement_id: 'obj-a', observers: ['a'] }],
         achievements: [{ id: 'obj-a', name: '私语', rewards }] }];
     const before = JSON.stringify(char);
-    let saved;
+    let saved, layout;
+    const canvas = readFileSync(new URL('../public/scripts/aita-tavernforge-canvas.js', import.meta.url), 'utf8');
+    const option = function (name, value) { const o = document.createElement('option'); o.textContent = name; o.value = value; return o; };
+    window.aitaPlotBoard = vm.runInNewContext(canvas + '\nglobalThis.aitaPlotBoard', {
+        document, Option: option, getComputedStyle: el => window.getComputedStyle(el), clearTimeout, setTimeout,
+    });
     const render = vm.runInNewContext(source.slice(source.indexOf('const characterMediaKinds'), source.indexOf('function renderOpeningMedia(')) +
-        '\nrenderPlotDesign', { window, document, crypto, state: { characters: [char] }, escapeHtml: String, openingSceneName: String,
+        '\nrenderPlotDesign', { window, document, crypto, showToast: assert.fail, state: { characters: [char] }, escapeHtml: String, openingSceneName: String,
         getCharacterWorldGroup: () => ({ key: 'work' }), ApiService: { characterMediaPath: (kind, id) => '/' + kind + '/' + id,
+            plotLayout: async (role, index, body) => {
+                assert.equal(role, char);
+                assert.equal(index, 1);
+                if (body) layout = body.layout;
+                return { layout, version: null };
+            },
             workObjectives: async (_, payload) => {
                 if (payload) saved = structuredClone(payload.plans);
                 return { revision: 1, plans: structuredClone(plans) };
@@ -227,7 +238,17 @@ test('canvas restores only the selected opening and keeps objective rewards when
     assert.equal(get('[data-graph] [data-kind="node_video"]').dataset.asset, 'clip');
     assert.equal(body.querySelectorAll('[data-graph] [data-asset]').length, 6);
     assert.ok(get('[data-kind="opening_video"].pc-empty'));
+    assert.equal(body.querySelectorAll('.flow-asset').length, 7);
+    get('.flow-asset .pc-tile').click();
+    const input = get('.flow-panel textarea');
+    input.value = '篝火旁的营地';
+    input.oninput();
+    [...body.querySelectorAll('.flow-tools button')].find(b => b.textContent === '保存布局').click();
+    assert.equal(layout.nodes.find(n => n.key === 'slot.opening_image').prompt, input.value);
+    get('[data-kind="scene_idle"]').click();
+    assert.equal(get('.flow-panel textarea').value, '');
     get('[data-graph] [data-award]').click();
+    get('.flow-head button').click();
     assert.equal(get('[data-goals] [data-award]').value, '私语');
     get('[data-title]').value = '更名';
     await get('[data-add]').onclick();

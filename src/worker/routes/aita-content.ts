@@ -484,6 +484,47 @@ async function readSystemSettings(env: Env) {
 
 export function registerAitaContentRoutes(router: Router) {
     const root = '/api/aita-content';
+    for (const method of ['GET', 'PUT'] as const) {
+        router.on(method, root + '/:id/plot-layout/:opening', async context => {
+            allowed(context);
+            const id = characterId(context);
+            const opening = context.params.opening ?? '';
+            const row = await draftRow(context.env, id);
+            const data = JSON.parse(row.content_json).card.data;
+            if (!/^(0|[1-9]\d*)$/u.test(opening) || Number(opening) > (data.alternate_greetings?.length ?? 0))
+                throw new HttpError(404, '开场不存在。');
+            const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(context.identity.subject));
+            const actor = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+            const key = ['aita-studio-layout', actor, id, opening + '.json'].join('/');
+            const headers = { 'Cache-Control': 'private, no-store' };
+            if (method === 'GET') {
+                const file = await context.env.BUCKET.get(key);
+                return json({ layout: file ? await file.json() : null, version: file?.etag ?? null }, { headers });
+            }
+            const { version, layout } = await readJson(context.request, 192 * 1024);
+            const { x, y, zoom, nodes } = object(layout, '画布布局');
+            const valid = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e7;
+            if (!valid(x) || !valid(y) || typeof zoom !== 'number' || !(zoom >= 0.05 && zoom <= 3)
+                || !Array.isArray(nodes) || nodes.length > 1200
+                || (version !== null && (typeof version !== 'string' || !/^[a-f0-9]{32}$/u.test(version))))
+                throw new HttpError(422, '布局参数无效。');
+            const keys = new Set<string>();
+            const points = nodes.map(item => {
+                const { key, x, y, prompt } = object(item, '节点位置');
+                if (prompt !== undefined && (typeof prompt !== 'string' || prompt.length > 4000))
+                    throw new HttpError(422, '节点提示词过长。');
+                if (typeof key !== 'string' || !/^[a-zA-Z0-9_.:-]{1,320}$/u.test(key) || keys.has(key) || !valid(x) || !valid(y))
+                    throw new HttpError(422, '节点位置无效。');
+                keys.add(key);
+                return { key, x, y, ...(prompt && { prompt }) };
+            });
+            const saved = await context.env.BUCKET.put(key, JSON.stringify({ x, y, zoom, nodes: points }), {
+                onlyIf: version ? { etagMatches: version } : new Headers({ 'If-None-Match': '*' }),
+            });
+            if (!saved) throw new HttpError(409, '布局已在其他窗口更新，请刷新后重试。');
+            return json({ version: saved.etag }, { headers });
+        });
+    }
     registerDraftStoryRoutes(router, root);
     registerWorkInfo(router,root+'/work-info',allowed);
     registerObjectives(router,root+'/objectives',allowed);
