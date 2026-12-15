@@ -72,7 +72,7 @@ describe('aita workbench browser access', () => {
         expect(await sent.json()).toEqual({ code, code_verifier: verifier });
     });
 
-    it('requires a verified administrator identity even for a registered aita session', async () => {
+    it('requires an explicit creator grant even for a registered aita session', async () => {
         const prepare = vi.fn()
             .mockReturnValueOnce({ bind: () => ({ first: async () => ({ id: 'registered', issuer: 'https://accounts.google.com' }) }) })
             .mockReturnValueOnce({ bind: () => ({ first: async () => null }) });

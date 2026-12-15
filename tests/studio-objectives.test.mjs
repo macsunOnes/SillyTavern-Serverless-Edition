@@ -111,8 +111,8 @@ test('work book selection keeps the work tree and header actions', () => {
     document.body.innerHTML = readFileSync(new URL('../public/aita-tavernforge.html', import.meta.url), 'utf8');
     assert.equal(document.querySelectorAll('header #btn-create-new,header #btn-import-file').length, 2);
     assert.equal(document.querySelector('#sidebar-view-switch'),null);
-    assert.equal(document.querySelector('#left-sidebar > div:first-child > :first-child').id,'studio-system-link');
-    assert.equal(document.querySelector('#studio-system-link').getAttribute('href'),'#system-prompts');
+    assert.equal(document.querySelector('#studio-system-link, #system-prompts'),null);
+    assert.equal(document.querySelector('#studio-account-role').textContent,'创作者');
     const characters = ['a','b'].map(id=>({_id:id,data:{name:id,tags:[]}}));
     const state = {mode:'characters',characters,lorebooks:[{_id:'a'},{_id:'b'}],searchQuery:''};
     const context = vm.createContext({document,state,activeWork:null,activeWorkBook:null,escapeHtml:String,
@@ -234,6 +234,14 @@ test('canvas restores only the selected opening and keeps objective rewards when
     render(body, char, 1);
     await new Promise(resolve => setTimeout(resolve, 0));
     const get = s => body.querySelector(s);
+    const openings = body.querySelectorAll('.studio-openings button');
+    assert.equal(openings.length, 2);
+    assert.equal(openings[0].querySelector('.opening-art').textContent, '井');
+    assert.equal(openings[0].getAttribute('aria-pressed'), 'false');
+    assert.equal(openings[1].getAttribute('aria-pressed'), 'true');
+    assert.equal(openings[1].querySelector('strong').textContent, '营地');
+    assert.equal(openings[1].querySelector('small').textContent, '秋夜 · 篝火');
+    assert.equal(openings[1].querySelector('em').textContent, '私语');
     assert.equal(get('[data-rule="wrong"]'), null);
     assert.equal(get('[data-graph] [data-kind="scene_idle"]').dataset.asset, 'idle');
     assert.equal(get('[data-graph] [data-kind="node_video"]').dataset.asset, 'clip');
@@ -282,4 +290,72 @@ test('canvas restores only the selected opening and keeps objective rewards when
     assert.deepEqual(saved[0].achievements, plans[0].achievements);
     assert.equal(JSON.stringify(char), before);
     window.close();
+});
+
+test('players are peers of character entries, edit independently and share the work revision', async () => {
+    const source = readFileSync(new URL('../public/scripts/aita-tavernforge.js', import.meta.url), 'utf8');
+    const { document } = new Window();
+    document.body.innerHTML='<div id="sidebar-list"></div><main></main>';
+    const char={_id:'hero',data:{name:'白洁',first_mes:'卧室',alternate_greetings:['门口'],description:'保密'}};
+    const state={characters:[char],lorebooks:[],searchQuery:''};
+    const draft={title:'北城',members:[{id:'hero',release_id:'v1',public_bio:'老师'}],tags:[],
+        personas:[{id:'wang',name:'王申',description:'丈夫'},{id:'dong',name:'东子',description:'表弟'}],casting:[]};
+    let writes=0;
+    const api={workInfo:async (work,body)=>{
+        assert.equal(work,'work');
+        if(body){assert.equal(body.revision,3);writes++;return {revision:4};}
+        return {draft,revision:3};
+    },publicDirectory:async()=>({characters:[{id:'hero',release_id:'v1'}]})};
+    const main=document.querySelector('main');
+    const context=vm.createContext({document,state,activeWork:'work',activeWorkBook:null,activePersona:'wang',pageEdits:new Map(),
+        escapeHtml:String,crypto,TextEncoder,openingSceneName:String,workKey:()=> 'work',getCharacterWorldGroup:()=>({key:'work'}),
+        ApiService:api,renderAll(){},confirm:()=>true});
+    vm.runInContext(source.slice(source.indexOf('function workTree(')),context);
+    const sidebar=document.querySelector('#sidebar-list');
+    sidebar.innerHTML=context.workTree('北城',[char],()=>'<div data-select-char>白洁</div>');
+    await context.loadPersonaList(sidebar.firstChild);
+    assert.equal(sidebar.querySelectorAll('.work-tree>div>small').length,2);
+    assert.equal(sidebar.querySelector('[data-count]').textContent,'2');
+    assert.equal(sidebar.querySelector('[data-persona="wang"]').getAttribute('aria-pressed'),'true');
+    assert.equal(sidebar.querySelector('[data-work-page]:not([data-persona])').getAttribute('aria-pressed'),'false');
+    const render=async()=>{
+        await context.renderWorkPage(main);
+        for(let i=0; i<50 && !main.querySelector('.persona-actions'); i++)await new Promise(r=>setTimeout(r,2));
+    };
+    await render();
+    assert.equal(main.querySelector('iframe'),null);
+    assert.equal(main.querySelectorAll('.persona-opening').length,2);
+    const name=main.querySelector('.persona-profiles section label input');
+    name.value='王先生';name.oninput();
+    assert.equal(sidebar.querySelector('[data-persona="wang"] strong').textContent,'王先生');
+    const check=main.querySelector('.persona-opening input');
+    check.checked=true;check.onchange();
+    assert.deepEqual([...draft.casting[0].persona_ids],['wang']);
+    assert.equal(draft.casting[0].sha256,await context.greetingHash('卧室'));
+    assert.equal(main.querySelector('[data-outfit]'),null);
+    api.characterMediaPath=(kind,id)=>'/'+kind+'/'+id;
+    api.uploadCharacterMedia=async kind=>{assert.equal(kind,'avatar');return {id:'a'.repeat(64)};};
+    const file=main.querySelector('.persona-avatar input');
+    Object.defineProperty(file,'files',{value:[{}]});
+    await file.onchange();
+    assert.equal(draft.personas[0].avatar,'a'.repeat(64));
+    assert.equal(sidebar.querySelector('[data-persona="wang"] img').getAttribute('src'),'/avatar/'+draft.personas[0].avatar);
+    main.querySelector('[data-remove-avatar]').click();
+    assert.equal(draft.personas[0].avatar,undefined);
+    assert.equal(sidebar.querySelector('[data-persona="wang"] span').textContent,'王');
+    await file.onchange();
+    context.activePersona='dong';
+    await render();
+    assert.equal(main.querySelector('.persona-profiles section label input').value,'东子');
+    assert.equal(main.querySelector('.persona-opening input').checked,false);
+    assert.equal(writes,0);
+    await main.querySelector('[data-save]').onclick();
+    assert.equal(writes,1);
+    const pick=main.querySelector('.persona-actions select');
+    pick.value='hero';pick.onchange();
+    assert.equal(draft.personas[2].description,'老师');
+    assert.equal(draft.personas[2].name,'白洁');
+    assert.equal(char.data.description,'保密');
+    assert.equal(draft.casting.length,1);
+    assert.equal(writes,1);
 });

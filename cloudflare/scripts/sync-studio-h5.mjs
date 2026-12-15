@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const cwd = resolve(process.argv[2] ?? '../aita/web/client');
-const revision = 'fa0bb82a70b6145f6d3d6e34cebfe9849b08d566';
+const revision = 'eb7eb175c4cc5410af7c565f68f5ae033a3398f4';
 const { build } = createRequire(resolve(cwd, 'package.json'))('esbuild');
 const source = file => execFileSync('git', ['show', revision + ':web/client/src/' + file], { cwd, encoding: 'utf8' });
 const banner = '/* H5 Reader ' + revision + ' · sync-studio-h5.mjs */';
@@ -52,8 +52,11 @@ const result = await build({
             if (args.namespace === 'h5' || args.importer === '<stdin>') return {path: args.path.slice(2), namespace:'h5'};
         });
         api.onLoad({filter:/.*/, namespace:'h5'}, ({path}) => {
-            if (path === 'style.css?inline') return {contents: source('style.css'), loader:'text'};
-            if (path === 'scene.css?inline') return {contents: source('scene.css'), loader:'text'};
+            if (path === 'style.css?inline' || path === 'scene.css?inline') {
+                // Vite inlines this import in H5. Resolve it from the same pinned revision here.
+                const css = source(path.split('?')[0]);
+                return {contents: adapt(css, "@import './brand.css';", source('brand.css')), loader:'text'};
+            }
             const ext = ['story','voice','progress','host'].includes(path) ? 'ts' : 'tsx';
             let contents = source(path + '.' + ext);
             // Route only the Reader transport and Studio-controlled asset references.

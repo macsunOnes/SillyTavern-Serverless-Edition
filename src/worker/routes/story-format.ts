@@ -301,11 +301,11 @@ export function storyLore(world: StoryWorld, history: StoryMessage[], card: Stor
 
 export function storyMessages(
     card: StoryCard, lore: StoryEntry[] | StoryWorld, history: StoryMessage[], instruction: string,
-    separateTurn = false, playerName?: string, preset?: StoryPreset, memory = '',
+    separateTurn = false, playerName?: string, preset?: StoryPreset, memory = '', persona = '',
 ): StoryMessage[] {
     const world = Array.isArray(lore) ? { entries: lore } : lore;
     const selected = storyLore(world, history, card).entries;
-    const expand = (text: string) => expandStoryNames(text, card.nickname?.trim() || card.name, playerName);
+    const expand = (text: string) => expandStoryNames(text.replace(/\{\{persona\}\}/giu, () => persona), card.nickname?.trim() || card.name, playerName);
     const loreText = (entry: StoryEntry) => withoutStoryOptions(entry.content!.trim());
     const at = (position: number) => selected.filter(entry => lorePosition(entry) === position).map(loreText).join('\n\n');
     const presetPrompts = resolvedPresetPrompts(preset);
@@ -338,7 +338,8 @@ export function storyMessages(
     const expandOutlets = (text: string) => text.replace(/\{\{outlet::([^}]+)\}\}/gu, (_, name: string) =>
         outlets.filter(entry => loreSetting(entry, 'outletName') === name.trim()).map(loreText).join('\n\n'));
     const grounding = memory ? '\n【角色知情边界】玩家问起既往约定、数量、秘密或物件时，仅可从角色听过的对话中查证。回答回忆问题时暂停推进新情节，只用一句简短台词，逐字说出已知答案，保留数字。若是只有旁人听过或记录里没有答案，直接表示不知情，禁止猜答案、增添反转或编造出处。仍遵守场景与状态格式。' : '';
-    const system = fullName + expand(expandOutlets([...systemPrompts, at(0), base, at(5), withoutStoryOptions(card.mes_example ?? ''),
+    const identity = persona ? '【本存档玩家身份】\n' + expandStoryNames(persona,card.name,playerName) + '\n此身份优先于示例中的扮演身份，示例不属于本档历史。\n\n' : '';
+    const system = fullName + identity + expand(expandOutlets([...systemPrompts, at(0), base, at(5), withoutStoryOptions(card.mes_example ?? ''),
         at(6), '【当前相关世界书】\n' + at(1)].filter(Boolean).join('\n\n'))) + grounding;
     // Keep historical data literal and include it in the context budget.
     const input = history.at(-1)?.content ?? '';

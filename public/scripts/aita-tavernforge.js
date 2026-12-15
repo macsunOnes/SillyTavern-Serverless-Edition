@@ -1,4 +1,4 @@
-/* global mountStudioSystemSettings, DOMPurify, createAitaTavernForgeAdapter, createSillyTavernApiAdapter, lucide */
+/* global  DOMPurify, createAitaTavernForgeAdapter, createSillyTavernApiAdapter, lucide */
 // =========================================================================
 // 1. Sample Images & Grounded Initial State
 // =========================================================================
@@ -9,7 +9,10 @@ function savedTheme() {
 
 let activeWork = null;
 let activeWorkBook = null;
+// null = work info, empty string = all personas, otherwise a work-local Persona ID.
+let activePersona = null;
 function leaveWorkEditor() {
+    activePersona = null;
     activeWork = null;
     activeWorkBook = null;
 }
@@ -925,17 +928,17 @@ async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText 
 
 const openingPreviews = new WeakMap();
 
-function fetchStoryOpening(char, index, content) {
+function fetchStoryOpening(char, index, content, player = state.userName) {
     let previews = openingPreviews.get(char);
     if (!previews) {
         previews = new Map();
         openingPreviews.set(char, previews);
     }
-    const signature = JSON.stringify([content, state.userName, char.data.name, char.data.nickname,
+    const signature = JSON.stringify([content, player, char.data.name, char.data.nickname,
         char.data.extensions?.regex_scripts, char._aita?.draft?.scenePolicy]);
     const previous = previews.get(index);
     if (previous?.signature === signature) return previous.request;
-    const request = ApiService.previewOpening(char, index, state.userName).catch(error => {
+    const request = ApiService.previewOpening(char, index, player).catch(error => {
         if (previews.get(index)?.request === request) previews.delete(index);
         throw error;
     });
@@ -1033,10 +1036,11 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         }
     };
     async function newDraftStory() {
+        const persona = await chooseTestRole(char,openingId,false);
         const id = uidGen('branch');
         const first = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][openingId] ?? '';
         const created = { id, name: '新草稿故事', openingId, pendingOpeningVideo: true, nodes: [
-            { id: uidGen('node'), turn: 1, role: 'char', content: first },
+            { id: uidGen('node'), turn: 1, role: 'char', content: first, persona },
         ] };
         await ApiService.saveDraftStory(char, created);
         tree.branches[id] = created;
@@ -1051,7 +1055,8 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         create.disabled = true;
         try {
             if (char._aita?.active_release) {
-                const opened = await ApiService.startPublishedStory(char, openingId, state.userName);
+                const persona = await chooseTestRole(char,openingId,true);
+                const opened = await ApiService.startPublishedStory(char, openingId, persona?.name || state.userName,persona?.id);
                 const story = fromHistory(opened.session, '新故事', [{ turn: opened.turn }], opened.story_media, opened.character);
                 story.pendingOpeningVideo = true;
                 select(story);
@@ -1073,10 +1078,10 @@ function nodeVideoPath(char, branch, id) {
 }
 
 // Normalize old assistant replies for display without rewriting stored turns or player text.
-function studioReplyText(text, char) {
+function studioReplyText(text, char, player = state.userName) {
     return text.replace(/(?<!\{)(\{\{?)[ \t]*(char|user)[ \t]*(\}\}?)(?!\})/gi,
         (raw, left, key, right) => left.length !== right.length ? raw :
-            key.toLowerCase() === 'user' ? (state.userName || '你') : (char.data.nickname || char.data.name));
+            key.toLowerCase() === 'user' ? (player || '你') : (char.data.nickname || char.data.name));
 }
 
 function openingSceneName(greeting) {
@@ -1101,7 +1106,7 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
     doc.head.append(client);
     const opening = nodes[0];
     const [, first] = await Promise.all([loaded, opening.storyTurn ??
-        fetchStoryOpening(char, index, opening.content)]);
+        fetchStoryOpening(char, index, opening.content, opening.persona?.name)]);
     if (!current()) return;
     const session = branch.publishedSession || branch.id;
     const history = [];
@@ -1111,8 +1116,8 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
         const turn = node === opening ? first : node.storyTurn;
         history.push({ sequence: node.storySequence ?? history.length, choice,
             turn: { ...turn, blocks: (turn?.blocks ?? [{ text: node.content }]).map(block => ({
-                ...block, text: studioReplyText(block.text, char),
-                ...(block.speaker && { speaker: studioReplyText(block.speaker, char) }),
+                ...block, text: studioReplyText(block.text, char, opening.persona?.name || opening.storyTurn?.player_persona?.name),
+                ...(block.speaker && { speaker: studioReplyText(block.speaker, char, opening.persona?.name || opening.storyTurn?.player_persona?.name) }),
             })) } });
         choice = undefined;
     }
@@ -1217,7 +1222,7 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
         else renderRightSidebar();
     }
     // A direct Studio entry has the current work as its parent in the H5 stack.
-    const seed = {story, name:state.userName || '你', fresh, actorId:char._id, pick};
+    const seed = {story, name:opening.persona?.name || opening.storyTurn?.player_persona?.name || state.userName || '你', fresh, actorId:char._id, pick};
     win.mountReader({...seed, rows:[fallback]});
     const directory = await ApiService.publicDirectory().catch(() => null);
     if (directory) {
@@ -1309,9 +1314,6 @@ function renderRightSidebar() {
                   <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">${gIdx + 1}/${allGreetings.length}</span>
                   <button id="btn-phone-swipe-next" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
                 ` : ''}
-                <button id="btn-phone-api-cfg" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 " title="配置真实 LLM API (可选)">
-                  <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
-                </button>
                 <button id="btn-phone-reset-chat" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="重置对话">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
                 </button>
@@ -1411,11 +1413,6 @@ function renderRightSidebar() {
         showToast('已重置当前开场预览', 'success');
     });
 
-    document.getElementById('btn-phone-api-cfg')?.addEventListener('click', () => {
-        if (ApiService.isOfficial) location.assign('/');
-        else location.hash = 'system-prompts';
-    });
-
     function refreshTimeline() {
         const activeIdx = branch.nodes.findIndex(n => n.id === tree.activeNodeId);
         aside.querySelector('#studio-history').innerHTML = `
@@ -1423,7 +1420,7 @@ function renderRightSidebar() {
         <div id="right-bottom-zone" class="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900">
           <div class="relative px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
             <div class="flex items-center gap-1.5">
-              <i data-lucide="git-branch" class="w-3.5 h-3.5 text-emerald-500"></i>
+              <i data-lucide="git-branch" class="w-3.5 h-3.5 text-indigo-500"></i>
               <span class="text-xs font-semibold">轮次历史时间线</span>
               ${appPreview ? `<details id="phone-story-menu" class="story-menu">
                   <summary>故事</summary>
@@ -1438,7 +1435,7 @@ function renderRightSidebar() {
             <div class="flex items-center gap-1 overflow-x-auto">
               ${Object.values(tree.branches).filter(b => Number(b.openingId) === gIdx).map(b => {
         const isAct = b.id === tree.activeBranchId;
-        return `<button type="button" data-switch-branch="${escapeHtml(b.id)}" class="px-2 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${isAct ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}">${escapeHtml(b.name)}</button>`;
+        return `<button type="button" data-switch-branch="${escapeHtml(b.id)}" class="px-2 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap transition-colors ${isAct ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}">${escapeHtml(b.name)}</button>`;
     }).join('')}
             </div>
           </div>
@@ -1461,14 +1458,14 @@ function renderRightSidebar() {
                   <!-- Timeline vertical connector -->
                   ${i < branch.nodes.length - 1 ? '<div class="absolute left-[7px] top-4 bottom-[-10px] w-0.5 bg-slate-200 dark:bg-slate-700"></div>' : ''}
                   <!-- Node Dot -->
-                  <div class="absolute left-0 top-2 w-4 h-4 rounded-full border-2 flex items-center justify-center ${isSelected ? 'border-emerald-500 bg-emerald-500 text-white' : (isUser ? 'border-indigo-500 bg-white dark:bg-slate-900' : 'border-slate-400 bg-white dark:bg-slate-900')}">
+                  <div class="absolute left-0 top-2 w-4 h-4 rounded-full border-2 flex items-center justify-center ${isSelected ? 'border-indigo-500 bg-indigo-500 text-white' : (isUser ? 'border-indigo-500 bg-white dark:bg-slate-900' : 'border-slate-400 bg-white dark:bg-slate-900')}">
                     <span class="w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-white' : (isUser ? 'bg-indigo-500' : 'bg-slate-400')}"></span>
                   </div>
 
-                  <div data-jump-node="${escapeHtml(node.id)}" class="cursor-pointer rounded-xl p-2 border transition-all flex items-start justify-between gap-2 ${isSelected ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500/60' : (isPast ? 'opacity-50 border-slate-200/60 dark:border-slate-800/60 hover:opacity-90' : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60')}">
+                  <div data-jump-node="${escapeHtml(node.id)}" class="cursor-pointer rounded-xl p-2 border transition-all flex items-start justify-between gap-2 ${isSelected ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-500/60' : (isPast ? 'opacity-50 border-slate-200/60 dark:border-slate-800/60 hover:opacity-90' : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60')}">
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-1.5">
-                        <span class="text-[10px] font-mono font-semibold ${isUser ? 'text-indigo-500' : 'text-emerald-600 dark:text-emerald-400'}">#${i + 1} ${isUser ? (state.userName || '你') : (char.data.name || '角色')}</span>
+                        <span class="text-[10px] font-mono font-semibold ${isUser ? 'text-slate-600 dark:text-slate-300' : 'text-indigo-600 dark:text-indigo-400'}">#${i + 1} ${isUser ? (state.userName || '你') : (char.data.name || '角色')}</span>
                         ${replyId ? `<button type="button" data-copy-reply-id="${escapeHtml(replyId)}" aria-label="复制回复 ID" title="复制回复 ID" class="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"><i data-lucide="copy" class="h-3 w-3" aria-hidden="true"></i>ID</button>` : ''}
                         ${node.triggeredLore?.length ? `<span class="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-500 font-mono inline-flex items-center gap-0.5"><i data-lucide="book-open" class="w-2.5 h-2.5"></i>${node.triggeredLore.length}</span>` : ''}
                       </div>
@@ -1798,6 +1795,8 @@ function renderSidebar() {
         listEl.innerHTML = [...groups.values()].map(({ name, characters }) => workTree(name, characters, renderCharCardItem)).join('');
         for (const tree of listEl.querySelectorAll('details.work-tree')) {
             if (expanded.has(tree.dataset.workKey) && !q) tree.open = expanded.get(tree.dataset.workKey);
+            tree.ontoggle = () => { if (tree.open) loadPersonaList(tree); };
+            if (tree.open) loadPersonaList(tree);
         }
         listEl.scrollTop = previousScroll;
     } else {
@@ -1957,7 +1956,7 @@ function renderCharacterEditor(container, char) {
 
     container.innerHTML = `
         <!-- Character Header -->
-        <div class="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 pt-4 pb-0 shrink-0">
+        <div class="studio-character-header bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 pt-4 pb-0 shrink-0">
           <div class="flex flex-wrap items-center justify-between gap-3 pb-4">
             <div class="flex items-center gap-3.5 min-w-0">
               <div class="relative group cursor-pointer shrink-0" id="btn-change-avatar" title="${ApiService.isOfficial ? '点击更换头像' : '点击更换封面'}">
@@ -1972,14 +1971,14 @@ function renderCharacterEditor(container, char) {
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20">V2 Spec</span>
                 </div>
                 <div class="flex items-center gap-3 mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  <span>作者: <strong class="text-slate-700 dark:text-slate-200 font-medium">${escapeHtml(d.creator || '未知')}</strong></span>
-                  <span>•</span>
+                  <span class="studio-author">作者: <strong class="text-slate-700 dark:text-slate-200 font-medium">${escapeHtml(d.creator || '未知')}</strong></span>
+                  <span class="studio-author">•</span>
                   <span>总估算: <strong id="char-total-tokens" class="font-mono text-indigo-600 dark:text-indigo-400">${totalTokens}</strong> tokens</span>
                 </div>
               </div>
             </div>
 
-            <div class="flex items-center gap-1.5 flex-wrap">
+            <div class="studio-actions flex items-center gap-1.5 flex-wrap">
               ${ApiService.isOfficial ? `<button id="studio-save" type="button" class="p-2 text-xs text-indigo-600 dark:text-indigo-400" ${studioActionRunning ? 'disabled' : ''}>保存角色</button>` : `
                 <button id="studio-save" type="button" class="studio-save" ${studioActionRunning ? 'disabled' : ''}>保存草稿</button>
                 <span id="studio-draft-status" class="text-xs text-slate-500" aria-live="polite"></span>
@@ -2009,7 +2008,7 @@ function renderCharacterEditor(container, char) {
           <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
             ${tabs.map(t => {
         const active = state.charTab === t.id;
-        return `<button type="button" data-char-tab="${t.id}" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${active ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"><i data-lucide="${t.icon}" class="w-3.5 h-3.5"></i><span>${escapeHtml(t.label)}</span></button>`;
+        return `<button type="button" data-char-tab="${t.id}" aria-pressed="${active}" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${active ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"><i data-lucide="${t.icon}" class="w-3.5 h-3.5"></i><span>${escapeHtml(t.label)}</span></button>`;
     }).join('')}
           </div>
         </div>
@@ -2681,9 +2680,25 @@ function openingCards(host, char, index) {
         button.setAttribute('aria-pressed', String(i === index));
         const [place, time, mood] = /^\s*<场景>([^<]+)<\/场景>/u.exec(text)?.[1].split(/[|｜]/u) ?? [];
         const id = media?.[i]?.image_asset;
-        button.innerHTML = (id ? '<img alt="" src="' + escapeHtml(ApiService.characterMediaPath('opening_image',id)) + '">' : '')
-            + '<span>' + (i ? '备选 ' + i : '主开场') + '</span><strong>' + escapeHtml(place || '未设置场景')
-            + '</strong><small>' + escapeHtml([time,mood].filter(Boolean).join(' · ') || '待填写') + '</small><em></em>';
+        const title = place || '未设置场景';
+        const subtitle = [time, mood].filter(Boolean).join(' · ') || '待填写';
+        button.innerHTML = `
+            <span class="opening-art" aria-hidden="true"></span>
+            <span class="opening-copy">
+                <span class="opening-kind">${i ? '备选 ' + i : '主开场'}</span>
+                <strong>${escapeHtml(title)}</strong>
+                <small>${escapeHtml(subtitle)}</small>
+                <em></em>
+            </span>
+            <span class="opening-tick" aria-hidden="true">✓</span>`;
+        const art = button.querySelector('.opening-art');
+        art.textContent = Array.from(title)[0];
+        if (id) {
+            const image = document.createElement('img');
+            image.alt = '';
+            image.onload = () => art.replaceChildren(image);
+            image.src = ApiService.characterMediaPath('opening_image', id);
+        }
         button.onclick = () => switchOpening(char, i);
         cards.append(button);
     });
@@ -2826,6 +2841,20 @@ function drawPlotCanvas(root, char, index, draft, refresh) {
     const source = row(lane('开场素材', '点击预览或更换 · 可拖入文件'));
     const start = tile(source, 'map-pin', index ? '备选 ' + index : '主开场', place || '未设置地点', () => root.querySelector('.studio-openings').children[index].focus());
     make(start, 'small', '', text.match(/<状态>\s*(\d+)/u)?.[1] ? '初始好感 ' + text.match(/<状态>\s*(\d+)/u)[1] : '初始状态待填写');
+    function showCasting(panel) {
+        if (!ApiService.workInfo) return;
+        const target = button(panel, '配置玩家身份', () => {
+            activeWork=workKey(char);
+            activePersona='';
+            activeWorkBook=null;
+            renderAll();
+        });
+        readWorkDraft(workKey(char)).then(draft=>{
+            const slot=draft?.casting?.find(b=>b.character_id===char._id && b.opening_id===String(index));
+            const names=draft?.personas?.filter(p=>slot?.persona_ids.includes(p.id)).map(p=>p.name);
+            target.textContent = '玩家身份 · '+(names?.join('、') || '账号称呼')+' ›';
+        }).catch(()=>{target.textContent='身份读取失败 · 打开玩家身份';});
+    }
     const slots = group(source);
     for (const [kind, key, title] of [['opening_image', 'image_asset', '场景图'], ['scene_idle', 'idle_asset', '循环待机'], ['opening_video', 'asset', '开场视频']]) {
         const own = opening[key], inherited = kind === 'scene_idle' && !own && media.scenes?.[place];
@@ -2988,7 +3017,7 @@ function drawPlotCanvas(root, char, index, draft, refresh) {
         if (!closing)el('goals').scrollIntoView?.({ block: 'nearest' });
     });
     if (window.aitaPlotBoard && ApiService.plotLayout) {
-        window.aitaPlotBoard({ graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button,
+        window.aitaPlotBoard({ showCasting, graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button,
             newGoal, newNode, api: ApiService, picker: showMediaPicker, kinds: characterMediaKinds, selectAsset, toast: showToast });
     }
     detail.hidden = true;
@@ -3955,7 +3984,9 @@ function mountOpeningWorkspace(body, char, first) {
                 for (const {tag,i,input} of controls) {
                     input.value = tags.find(m => m[1] === tag)[2].split(/[|｜]/u)[i];
                 }
-                const active = layout.querySelector('[aria-pressed=true]');
+                const active = layout.querySelector('.studio-openings [aria-pressed=true]');
+                const art = active.querySelector('.opening-art');
+                if (!art.querySelector('img')) art.textContent = Array.from(controls[0].input.value)[0] || '未';
                 active.querySelector('strong').textContent = controls[0].input.value;
                 active.querySelector('small').textContent = controls[1].input.value + ' · ' + controls[2].input.value;
             }
@@ -4812,9 +4843,6 @@ function renderLoreJsonTab(body, lore) {
 // 10. Event Delegation & File Handlers
 // =========================================================================
 document.addEventListener('DOMContentLoaded', async () => {
-    if (ApiService.isOfficial) {
-        document.getElementById('studio-system-link').hidden = true;
-    }
     const status = document.getElementById('studio-status');
     try {
         await ApiService.init();
@@ -4826,7 +4854,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     if (window.innerWidth < 1280) state.rightSidebarOpen = false;
-    if (!ApiService.isOfficial) mountStudioSystemSettings(ApiService);
     if (!ApiService.isOfficial && location.pathname === '/') {
         void ApiService.readSession().then(session => {
             const email = document.getElementById('studio-account-email');
@@ -4878,6 +4905,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const book = e.target.closest('[data-work-book]');
         if (page || book) {
             activeWork = page?.dataset.workPage || null;
+            activePersona = page?.dataset.persona ?? null;
             activeWorkBook = book?.dataset.workBook || null;
             if (book) {
                 state.selectedLoreId = activeWorkBook;
@@ -5039,19 +5067,344 @@ function workTree(name, characters, card) {
     const attr = escapeHtml(key);
     return `<details class="work-tree" data-work-key="${attr}" ${state.searchQuery || activeWork === key || activeWorkBook === key || (!activeWorkBook && !activeWork && characters.includes(getSelectedCharacter())) ? 'open' : ''}>
       <summary><i data-lucide="folder"></i>${escapeHtml(name.replace(/\s*·\s*系列世界书$/u,""))}<i data-lucide="chevron-down"></i></summary>
-      <div><button type="button" data-work-page="${attr}" aria-pressed="${activeWork===key}"><i data-lucide="panels-top-left"></i>作品信息</button>
+      <div><button type="button" data-work-page="${attr}" aria-pressed="${activeWork===key && activePersona===null}"><i data-lucide="panels-top-left"></i>作品信息</button>
       ${book ? `<button type="button" data-work-book="${attr}" aria-pressed="${activeWorkBook===key}"><i data-lucide="book-open"></i>世界书</button>` : ''}
-      <small>角色入口　${characters.length}</small>${characters.map(card).join('')}</div></details>`;
+      <small>角色入口　${characters.length}</small>${characters.map(card).join('')}
+      <small class="persona-heading"><button type="button" data-work-page="${attr}" data-persona="" aria-pressed="${activeWork===key && activePersona===''}">玩家身份　<span data-count>…</span></button></small>
+      <div data-persona-list></div></div></details>`;
+}
+
+// Only expanded works need names. Never let a late response replace an edited draft.
+const personaReads = new Map();
+async function readWorkDraft(work) {
+    if (pageEdits.has(work)) return pageEdits.get(work).draft;
+    if (!personaReads.has(work)) {
+        personaReads.set(work, ApiService.workInfo(work).then(saved => saved.draft).catch(error => {
+            personaReads.delete(work);
+            throw error;
+        }));
+    }
+    const draft = await personaReads.get(work);
+    return pageEdits.get(work)?.draft ?? draft;
+}
+
+function showPersonaAvatar(slot, role) {
+    slot.textContent = Array.from(role.name || '新身份')[0];
+    if (!role.avatar) return;
+    const image = document.createElement('img');
+    image.alt = '';
+    image.src = ApiService.characterMediaPath('avatar',role.avatar);
+    image.onerror = () => { slot.textContent = Array.from(role.name || '新身份')[0]; };
+    slot.replaceChildren(image);
+}
+
+function paintPersonaList(tree, roles) {
+    const work = tree.dataset.workKey;
+    tree.querySelector('[data-count]').textContent = roles.length;
+    const list = tree.querySelector('[data-persona-list]');
+    list.replaceChildren(...roles.map(role => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.dataset.workPage = work;
+        row.dataset.persona = role.id;
+        row.setAttribute('aria-pressed', String(activeWork === work && activePersona === role.id));
+        const name = role.name || '新身份';
+        row.innerHTML = '<span aria-hidden="true"></span><strong></strong>';
+        showPersonaAvatar(row.firstChild, role);
+        row.lastChild.textContent = name;
+        return row;
+    }));
+}
+
+async function loadPersonaList(tree) {
+    try {
+        const draft = await readWorkDraft(tree.dataset.workKey);
+        if (tree.isConnected) paintPersonaList(tree,draft?.personas || []);
+    } catch {
+        if (tree.isConnected) tree.querySelector('[data-count]').textContent = '读取失败，点击重试';
+    }
+}
+
+function refreshPersonaList(work, draft) {
+    for (const tree of document.querySelectorAll('#sidebar-list .work-tree')) {
+        if (tree.dataset.workKey === work) paintPersonaList(tree,draft.personas || []);
+    }
+}
+
+async function greetingHash(raw) {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function chooseTestRole(char, openingId, published) {
+    let options;
+    if (published) {
+        const { characters } = await ApiService.publicDirectory();
+        options = characters.find(c => c.id === char._id)?.openings.find(o => o.id === String(openingId))?.personas;
+    } else {
+        const work = workKey(char);
+        const draft = pageEdits.get(work)?.draft ?? (await ApiService.workInfo(work)).draft;
+        const slot = draft?.casting?.find(b => b.character_id === char._id && b.opening_id === String(openingId));
+        if (slot) {
+            const raw = [char.data.first_mes, ...(char.data.alternate_greetings || [])][openingId];
+            if (slot.sha256 !== await greetingHash(raw)) throw Error('开场已修改，请重新核对身份。');
+            options = draft.personas.filter(p => slot.persona_ids.includes(p.id));
+        }
+    }
+    if (!options) return;
+    if (!options.length) throw Error('请核对开场与身份关联。');
+    if (options.length === 1) return options[0];
+    const dialog = document.createElement('dialog');
+    dialog.className = 'rounded-xl p-5 max-w-sm';
+    dialog.innerHTML = '<h3>你将以谁的身份进入？</h3>';
+    for (const p of options) {
+        const button = document.createElement('button');
+        button.className = 'block text-left p-3 w-full border-b';
+        button.textContent = [p.name,p.description].filter(Boolean).join(' · ');
+        button.onclick = () => dialog.close(p.id);
+        dialog.append(button);
+    }
+    const cancel = document.createElement('button');
+    cancel.textContent = '取消';
+    cancel.onclick = () => dialog.close();
+    dialog.append(cancel);
+    document.body.append(dialog);
+    dialog.showModal();
+    await new Promise(resolve => dialog.onclose = resolve);
+    dialog.remove();
+    const selected = options.find(p => p.id === dialog.returnValue);
+    if (!selected) throw Error('已取消');
+    return selected;
+}
+
+function editPersonaProfile(panel, role, model, dirty, refresh) {
+    panel.innerHTML = `<h3>身份信息</h3>
+        <div class="persona-avatar">
+            <span aria-hidden="true"></span>
+            <button type="button" data-upload-avatar></button>
+            <input type="file" accept="image/jpeg,image/png" hidden>
+            <button type="button" data-remove-avatar>移除头像</button>
+        </div>
+        <label>姓名<input maxlength="24" placeholder="玩家在故事中的称呼"></label>
+        <label>简短介绍<input maxlength="80" placeholder="一句话介绍身份及人物关系"></label>
+        <label>详细人设<textarea maxlength="1200" rows="5" placeholder="经历、性格、说话方式和目标"></textarea></label>
+        <button type="button" data-remove-role>移除身份</button>`;
+    const fields = panel.querySelectorAll('label input,label textarea');
+    ['name','title','description'].forEach((key,index)=>{
+        const input = fields[index];
+        input.value = role[key] || '';
+        const count = document.createElement('small');
+        input.before(count);
+        const update = () => { count.textContent = input.value.length+' / '+input.maxLength; };
+        update();
+        input.oninput = () => {
+            role[key] = key==='name' ? input.value.trim() : input.value;
+            if (key==='title' && !role.title) delete role.title;
+            update();
+            dirty();
+            if (key==='name') {
+                if (!role.avatar) drawAvatar();
+                refreshPersonaList(activeWork,model.draft);
+            }
+        };
+    });
+    const picker = panel.querySelector('input[type=file]');
+    const upload = panel.querySelector('[data-upload-avatar]');
+    const remove = panel.querySelector('[data-remove-avatar]');
+    const work = activeWork;
+    function drawAvatar() {
+        showPersonaAvatar(panel.querySelector('.persona-avatar span'),role);
+        upload.textContent = role.avatar ? '更换头像' : '上传头像';
+        remove.hidden = !role.avatar;
+    }
+    function setAvatar(id) {
+        if (id) role.avatar = id;
+        else delete role.avatar;
+        drawAvatar();
+        dirty();
+        refreshPersonaList(work,model.draft);
+    }
+    drawAvatar();
+    remove.onclick = () => setAvatar(null);
+    upload.onclick = () => picker.click();
+    picker.onchange = async () => {
+        const file = picker.files[0];
+        if (!file) return;
+        upload.disabled = remove.disabled = true;
+        model.pending++;
+        refresh();
+        let error;
+        try {
+            const asset = await ApiService.uploadCharacterMedia('avatar',file);
+            setAvatar(asset.id);
+        } catch (err) {
+            error = err.message;
+        } finally {
+            model.pending--;
+            picker.value = '';
+            upload.disabled = remove.disabled = false;
+            refresh(error);
+        }
+    };
+}
+
+function editCast(box, group, model, dirty, selected, refresh) {
+    const draft = model.draft;
+    const roles = draft.personas ??= [];
+    draft.casting ??= [];
+    const rows = group.flatMap(c => [c.data.first_mes, ...(c.data.alternate_greetings || [])].map((raw,i) =>
+        ({c, raw, id:String(i), label:c.data.name+' · '+(i || '主开场')+' · '+(openingSceneName(raw)||'未命名')})));
+    const hashes = Promise.all(rows.map(row => greetingHash(row.raw)));
+    let epoch = 0;
+    async function draw() {
+        const current = ++epoch;
+        const sums = await hashes;
+        if (current !== epoch) return;
+        box.replaceChildren();
+        const visible = selected ? roles.filter(r=>r.id===selected) : roles;
+        const profiles = document.createElement('div');
+        profiles.className = 'persona-profiles';
+        const actions = document.createElement('div');
+        actions.className = 'persona-actions';
+        actions.innerHTML = '<select aria-label="从已有角色选取"><option value="">从已有角色选取</option></select><button type="button">＋ 新建身份</button>';
+        const pick = actions.querySelector('select');
+        function create(c) {
+            const member = c && draft.members.find(m=>m.id===c._id);
+            const id = crypto.randomUUID();
+            const name = Array.from(c?.data.name || '').slice(0,24).join('');
+            const description = member?.public_bio?.slice(0,1200) || '';
+            roles.push({id,name,description});
+            activePersona = id;
+            dirty();
+            renderAll();
+        }
+        for (const c of group) {
+            const option = document.createElement('option');
+            option.value = c._id;
+            option.textContent = c.data.name;
+            pick.append(option);
+        }
+        pick.onchange = () => { if (pick.value) create(group.find(c=>c._id===pick.value)); };
+        actions.querySelector('button').onclick = () => create();
+        pick.disabled = actions.querySelector('button').disabled = roles.length>=48;
+        profiles.append(actions);
+        box.append(profiles);
+        if (!selected) {
+            const intro = document.createElement('p');
+            intro.textContent = '选取已有角色会复制姓名和作品公开简介。新身份可独立编辑。';
+            profiles.append(intro);
+            for (const role of roles) {
+                const button = document.createElement('button');
+                button.type='button';
+                button.className='persona-card';
+                const count = draft.casting.filter(b=>b.persona_ids.includes(role.id)).length;
+                button.dataset.role = role.id;
+                button.innerHTML = '<span aria-hidden="true"></span><strong></strong><small>'+count+' 个开场</small><p></p>';
+                showPersonaAvatar(button.firstChild,role);
+                button.querySelector('strong').textContent = role.name || '新身份';
+                button.querySelector('p').textContent = role.title || role.description || '待填写人设';
+                button.onclick = () => { activePersona=role.id;renderAll(); };
+                profiles.append(button);
+            }
+        } else if (visible.length) {
+            const role=visible[0];
+            const panel=document.createElement('section');
+            profiles.append(panel);
+            editPersonaProfile(panel,role,model,dirty,refresh);
+            panel.querySelector('[data-remove-role]').onclick = () => {
+                if (!confirm('移除该身份及全部关联？无身份限制的开场将使用账号称呼。')) return;
+                roles.splice(roles.indexOf(role),1);
+                for (const b of draft.casting) b.persona_ids = b.persona_ids.filter(id => id !== role.id);
+                draft.casting = draft.casting.filter(b => b.persona_ids.length);
+                activePersona = '';
+                dirty();
+                renderAll();
+            };
+        } else {
+            profiles.append('这个身份已移除，请从左侧重新选择。');
+            return;
+        }
+        if (!roles.length) {
+            const empty = document.createElement('div');
+            empty.className = 'persona-openings';
+            empty.innerHTML = '<h3>尚未添加玩家身份</h3><p>创建身份后，在这里勾选可进入的开场。当前开场沿用玩家的账号称呼。</p>';
+            box.append(empty);
+            return;
+        }
+        const list = document.createElement('div');
+        list.className = 'persona-openings';
+        const heading = document.createElement('h3');
+        heading.textContent = '关联开场';
+        const hint = document.createElement('p');
+        hint.textContent = selected ? '勾选该身份可进入的开场。切换到左侧「玩家身份」可查看所有人的关联。' :
+            '单个身份自动绑定，多个身份由玩家选择。未关联身份时使用账号称呼。';
+        list.append(heading,hint);
+        rows.forEach(({c,id,label},i) => {
+            const slot = draft.casting.find(b=>b.character_id===c._id && b.opening_id===id);
+            const line = document.createElement('div');
+            line.className = 'persona-opening';
+            const title = document.createElement('strong');
+            title.textContent = label;
+            line.append(title);
+            const stale = slot && sums[i] !== slot.sha256;
+            if (stale) {
+                const reset = document.createElement('button');
+                reset.textContent = '开场已变更 · 清除旧关联';
+                reset.onclick = () => {draft.casting.splice(draft.casting.indexOf(slot),1);dirty();draw();};
+                line.append(reset);
+            }
+            const choices = document.createElement('div');
+            choices.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px';
+            for (const role of visible) {
+                const wrap = document.createElement('label'), check = document.createElement('input');
+                wrap.style.cssText = 'display:flex;align-items:center;gap:4px;margin:0';
+                check.type = 'checkbox';check.style.width = 'auto';
+                check.checked = !!slot?.persona_ids.includes(role.id);
+                check.disabled = !!stale;
+                check.onchange = () => {
+                    let b = draft.casting.find(v=>v.character_id===c._id && v.opening_id===id);
+                    if (!b) {
+                        b = {character_id:c._id,opening_id:id,sha256:sums[i],persona_ids:[]};
+                        draft.casting.push(b);
+                    }
+                    b.persona_ids = b.persona_ids.filter(v=>v!==role.id);
+                    if (check.checked) b.persona_ids.push(role.id);
+                    if (!b.persona_ids.length) draft.casting.splice(draft.casting.indexOf(b),1);
+                    const card = [...profiles.querySelectorAll('[data-role]')].find(el=>el.dataset.role===role.id);
+                    if (card) card.querySelector('small').textContent=draft.casting.filter(v=>v.persona_ids.includes(role.id)).length+' 个开场';
+                    dirty();
+                };
+                const caption = document.createElement('span');
+                caption.textContent = role.name || '新身份';
+                caption.dataset.cast = role.id;
+                wrap.append(check,caption);choices.append(wrap);
+            }
+            line.append(choices);list.append(line);
+        });
+        for (const orphan of draft.casting.filter(b=>!rows.some(r=>r.c._id===b.character_id && r.id===b.opening_id))) {
+            const reset = document.createElement('button');
+            reset.type='button';
+            reset.textContent = '移除失效关联 · '+orphan.character_id+' / '+orphan.opening_id;
+            reset.onclick = () => {draft.casting.splice(draft.casting.indexOf(orphan),1);dirty();draw();};
+            list.append(reset);
+        }
+        box.append(list);
+    }
+    box.oninput = () => {
+        for (const label of box.querySelectorAll('[data-cast]')) label.textContent = roles.find(r=>r.id===label.dataset.cast)?.name || '新身份';
+    };
+    draw();
 }
 
 async function renderWorkPage(main) {
     const work = activeWork;
+    const persona = activePersona;
     const group = state.characters.filter(c => workKey(c) === work);
-    if (!group.length) { activeWork = null; return renderAll(); }
+    if (!group.length) { leaveWorkEditor(); return renderAll(); }
     const page = document.createElement('section');
     page.className = 'work-page';
     main.replaceChildren(page);
-    page.textContent = '正在读取作品信息…';
+    page.textContent = persona===null ? '正在读取作品信息…' : '正在读取玩家身份…';
     let model = pageEdits.get(work);
     try {
         if (!model || (!model.dirty && !model.pending)) {
@@ -5068,6 +5421,8 @@ async function renderWorkPage(main) {
         }
     } catch (error) { page.textContent = error.message; return; }
     const {draft,entries} = model;
+    personaReads.delete(work);
+    refreshPersonaList(work,draft);
     const esc = escapeHtml;
     const get = s => page.querySelector(s);
     const members = entries.map(c=>draft.members.find(m=>m.id===c.id) ||
@@ -5075,8 +5430,9 @@ async function renderWorkPage(main) {
     const slot = (kind, name, index = -1) => `<div class="work-asset" data-kind="${kind}" data-index="${index}">
         <label><span></span>${name}<input type="file" accept="${kind==='work_trailer'?'video/webm':'image/jpeg,image/png'}"></label>
         <button type="button">移除</button></div>`;
-    page.innerHTML = `<header><div><h2>作品信息</h2><small></small></div>
-        <button data-save>保存草稿</button><button data-live>发布作品信息</button></header>
+    const header = `<header><div><h2>${persona===null ? '作品信息' : '玩家身份'}</h2><small></small></div>
+        <button data-save>保存草稿</button><button data-live>发布作品信息</button></header>`;
+    page.innerHTML = header + (persona!==null ? '<fieldset class="persona-editor" data-cast-editor></fieldset>' : `
         <div class="work-layout"><section><fieldset>
         <h3>作品展示</h3><div class="work-art">${slot('work_poster','作品海报 · 3:4')}${slot('work_trailer','预告片 · WebM')}</div>
         <label>作品名<input data-field="title" maxlength="100"></label>
@@ -5086,7 +5442,7 @@ async function renderWorkPage(main) {
         <h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的「剧情设计」中编辑。</p>
         <label>首位展示角色<select data-lead></select></label><div data-members></div></fieldset></section>
         <aside><h3>作品详情预览 · H5</h3><iframe title="H5 作品详情预览"></iframe>
-        <small>选择开场可定位到对应文案，不会创建故事。</small></aside></div>`;
+        <small>选择开场可定位到对应文案，不会创建故事。</small></aside></div>`);
     const fieldset=get('fieldset');
     const status=get('header small');
     // Keep edits in memory across Studio navigation, including a pending remove.
@@ -5099,6 +5455,13 @@ async function renderWorkPage(main) {
         get('[data-save]').disabled = !!model.pending || !model.dirty;
         get('[data-live]').disabled = !!model.pending || stale || !ApiService.canPublish || model.dirty || !model.revision || model.revision===model.published_revision;
         fieldset.disabled = !!model.pending;
+    }
+    get('[data-save]').onclick=()=>sync(false);
+    get('[data-live]').onclick=()=>sync(true);
+    refresh();
+    if (persona!==null) {
+        editCast(fieldset,group,model,()=>{ model.dirty=true; refresh(); },persona,refresh);
+        return;
     }
     function media(kind,id) {
         if (!id) return '';
@@ -5248,7 +5611,5 @@ async function renderWorkPage(main) {
         } catch(err){error=err.message;}
         finally {model.pending--;refresh(error);}
     }
-    get('[data-save]').onclick=()=>sync(false);
-    get('[data-live]').onclick=()=>sync(true);
-    refresh();preview();
+    preview();
 }

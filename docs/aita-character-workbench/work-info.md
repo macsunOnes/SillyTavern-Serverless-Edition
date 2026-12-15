@@ -1,6 +1,14 @@
 # 作品信息与同行角色
 
-Studio 在「按作品」下显示作品信息、可用的共享世界书与角色入口。角色的攻略目标仍按角色与开场配置。作品信息独立保存、发布，绝不调用角色或世界书的保存接口。
+Studio 在「按作品」下显示作品信息、可用的共享世界书、角色入口和玩家身份。角色的攻略目标仍按角色与开场配置。作品信息独立保存、发布，绝不调用角色或世界书的保存接口。
+
+## 玩家身份
+
+展开作品后，左侧「玩家身份」与「角色入口」同级。点击「玩家身份」查看全员及开场关联，点击姓名单独编辑。可新建，也可以从同作品的角色复制姓名和公开简介。角色卡私有设定、提示词、世界书与开场不会复制。身份名称在作品内唯一。
+
+姓名沿用 ST 玩家名，简短介绍用 Persona 的 `title`，详细人设用 `description`。头像为可选的 `avatar`，保存头像素材摘要，未设置时显示姓名首字。按作品管理身份和开场关联是 Aita 扩展。旧版服装、全身图和表情图在读取及保存时忽略，不自动用作头像，不删除原素材。作品页草稿与身份编辑共用修订号。在任一页保存会提交整份作品草稿。发布时核对开场摘要及图片可用性，原有无图身份可继续使用。
+
+对话目录与存档只接收身份 ID、姓名和详细人设。头像和简短介绍不传给模型。
 
 ## H5 目录
 
@@ -15,7 +23,7 @@ Studio 在「按作品」下显示作品信息、可用的共享世界书与角�
 | public_bio、banner_path | 展开后完整展示简介与按换行分段的公开长介绍，可选角色横图。按纯文本渲染 |
 | openings[].id、title、detail、image_path、preview | 按角色 ID、release_id、开场 ID 定位。无图和无文案分别降级，禁止按地点合并同名开场 |
 
-路径与 portrait_path 一致，前置 /v1 后通过账号网关读取。H5 媒体代理和前端均须允许 /story/work-media/{work_id}/{work_poster 或 work_trailer 或 character_banner}/{sha256}，转发 Range。仅当前已发布且仍有上架成员的作品可读取关联媒体。未发布的对象不得按摘要直读。开场图直接复用当前发布版 image_asset，无需另传。角色换版后旧开场预览隐藏，核对并重填后再发布。只传 player_name，未设 Persona 时省略 player_role，角色图只用于角色。
+路径与 portrait_path 一致，前置 /v1 后通过账号网关读取。H5 媒体代理和前端均须允许 /story/work-media/{work_id}/{work_poster 或 work_trailer 或 character_banner}/{sha256}，转发 Range。仅当前已发布且仍有上架成员的作品可读取关联媒体。未发布的对象不得按摘要直读。开场图直接复用当前发布版 image_asset，无需另传。角色换版后旧开场预览隐藏，核对并重填后再发布。建档时按开场传入 persona_id，单身份可省略。未配置身份时沿用 player_name。
 
 ## 运维与验收
 
@@ -25,7 +33,7 @@ Studio 在「按作品」下显示作品信息、可用的共享世界书与角�
 
 ## Studio 的 H5 预览
 
-作品信息与剧情试玩共用 [aita H5](https://github.com/macsunOnes/aita/tree/fa0bb82a70b6145f6d3d6e34cebfe9849b08d566/web/client) 的 App、WorkDetail、OpeningDeck 和 Reader，统一打包到 aita-tavernforge-reader.js。Studio 在 iframe 中提供预览数据、初始页面、历史栈和请求适配。直接进入试玩时，上一页为当前作品详情。返回由 H5 exitReader 和 leave 处理，时间线的故事菜单单独操作。
+作品信息与剧情试玩共用 [aita H5](https://github.com/macsunOnes/aita/tree/eb7eb175c4cc5410af7c565f68f5ae033a3398f4/web/client) 的 App、WorkDetail、OpeningDeck 和 Reader，统一打包到 aita-tavernforge-reader.js。Studio 在 iframe 中提供预览数据、初始页面、历史栈和请求适配。直接进入试玩时，上一页为当前作品详情。返回由 H5 exitReader 和 leave 处理，时间线的故事菜单单独操作。
 
 作品信息页选择开场会定位到文案。试玩中选择开场按角色与开场 ID 恢复分支。两个入口都不创建玩家存档。目录不可用时仍可以当前草稿预览。账号写入与退出登录不接入预览。
 

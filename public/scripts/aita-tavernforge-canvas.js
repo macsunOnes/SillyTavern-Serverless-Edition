@@ -83,7 +83,7 @@
     }
 
     const searches = new WeakMap();
-    globalThis.aitaPlotBoard = function ({ graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button, newGoal, newNode, api, picker, kinds, selectAsset, toast }) {
+    globalThis.aitaPlotBoard = function ({ showCasting, graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button, newGoal, newNode, api, picker, kinds, selectAsset, toast }) {
         const store = session(api, char, index);
         const toolbar = make(graph, 'div', 'flow-tools');
         const view = make(graph, 'div', 'flow-view');
@@ -600,6 +600,7 @@
                 const parents = wires.filter(w => w.to === item).map(w => w.from.tile.querySelector('strong').textContent);
                 if (parents.length) info.push('关联 ' + parents.join('、'));
             } else if (type === 'start') {
+                showCasting?.(panel);
                 const text = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][index];
                 info.push(...Array.from(text.matchAll(/<(场景|状态)>(.*?)<\/\1>/gu), m => m[2].replaceAll('|', ' · ')));
             } else if (type === 'award') {
