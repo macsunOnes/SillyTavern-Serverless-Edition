@@ -198,6 +198,36 @@ html body.bg-slate-50 {
 .work-layout>aside{position:sticky;top:104px;max-height:calc(100vh - 195px);overflow:auto}
 .work-page iframe{display:block;width:100%;height:min(76vh,830px);border:0;border-radius:16px;background:#131417}
 .work-page iframe+small{display:block;margin-top:10px}
+/* Player personas are siblings of character entries in a work. */
+.work-tree .persona-heading{padding:5px 0 0}
+.work-tree .persona-heading button{font:inherit;color:inherit;gap:0;padding:8px 10px}
+.work-tree .persona-heading button:after{content:'›';font-size:16px;margin-left:auto}
+.work-tree [data-persona-list] button{padding:6px 10px;gap:10px;color:inherit;text-align:left}
+.work-tree [data-persona-list] span{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--aita-tint);color:var(--aita-accent-text)}
+.work-tree [data-persona-list] strong{font-weight:600;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.work-page .persona-editor{display:grid;grid-template-columns:minmax(320px,2fr) minmax(340px,3fr);gap:18px;padding:20px;align-items:start}
+.persona-profiles,.persona-openings{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:20px}
+.persona-openings{position:sticky;top:104px;max-height:calc(100vh - 195px);overflow:auto}
+.persona-actions,.persona-images{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-bottom:18px}
+.persona-actions select{margin:0;padding:8px}
+.persona-actions button{background:var(--aita-coral);color:var(--aita-on-coral)}
+.persona-profiles label small,.persona-card small{float:right;font-weight:400}
+.persona-profiles .persona-card{display:block;width:100%;margin-top:12px;text-align:left;padding:14px}
+.persona-card p{font-weight:400;margin-top:5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.persona-profiles button:hover,.persona-profiles button[aria-pressed=true]{border-color:var(--aita-coral);color:var(--aita-accent-text);background:var(--aita-tint)}
+.persona-profiles [data-outfit-tabs]{display:flex;flex-wrap:wrap;gap:6px}
+.persona-profiles [data-remove-role]{margin-top:18px;color:var(--aita-accent-text)}
+.persona-images{grid-template-columns:repeat(2,minmax(0,1fr))}
+.persona-images label{position:relative;cursor:pointer;margin:0 0 6px}
+.persona-images span{display:grid;place-items:center;margin-top:6px;height:150px;border:1px dashed var(--line);border-radius:12px;overflow:hidden}
+.persona-images label:focus-within span{outline:2px solid var(--aita-accent-text)}
+.persona-images img{width:100%;height:150px;object-fit:contain}
+.persona-images input[type=file]{position:absolute;inset:0;opacity:0;height:100%;cursor:pointer}
+.persona-opening{padding:12px 0;border-top:1px solid var(--line)}
+.persona-opening:has(input:checked) strong{color:var(--aita-accent-text)}
+.persona-openings>p,.persona-opening>strong{display:block;margin-bottom:6px}
+.persona-opening label{cursor:pointer}
+
 @media(max-width:980px){.work-layout{grid-template-columns:1fr;padding:10px}.work-layout>aside{position:static;max-height:none}}
 
 @media(max-width:800px){

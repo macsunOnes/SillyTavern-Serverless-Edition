@@ -3,7 +3,9 @@ import { storyPlayerName } from './story-format';
 
 export type Persona = { id:string; name:string; description:string };
 export type Casting = { character_id:string; opening_id:string; sha256:string; persona_ids:string[] };
-export type Roles = { personas?:Persona[]; casting?:Casting[] };
+type Outfit = {name:string;description:string;image:string;expression:string};
+type StudioPersona = Persona & {title?:string;extensions?:{aita_media:{outfits:Outfit[]}}};
+export type Roles = { personas?:StudioPersona[]; casting?:Casting[] };
 
 export function cleanRoles(p:Roles):Roles {
     if (p.personas === undefined && p.casting === undefined) return {};
@@ -17,7 +19,23 @@ export function cleanRoles(p:Roles):Roles {
             names.has(v.name) || [...v.name].length>24 || /[{}]/u.test(v.name) ||
             typeof v.description!=='string' || v.description.length>1200) return fail();
         ids.add(v.id); names.add(v.name);
-        return {id:v.id,name:v.name,description:v.description.trim()};
+        const role:StudioPersona={id:v.id,name:v.name,description:v.description.trim()};
+        if (v.title!==undefined) {
+            if (typeof v.title!=='string' || v.title.length>80) return fail();
+            role.title=v.title.trim();
+        }
+        if (v.extensions!==undefined) {
+            const outfits=v.extensions?.aita_media?.outfits;
+            if (!Array.isArray(outfits) || outfits.length<1 || outfits.length>10) return fail();
+            const mediaId=(id:string)=>typeof id==='string' && (id==='' || /^[a-f0-9]{64}$/u.test(id));
+            role.extensions={aita_media:{outfits:outfits.map(o=>{
+                if (!o || typeof o.name!=='string' || o.name.length>20 ||
+                    typeof o.description!=='string' || o.description.length>60 ||
+                    !mediaId(o.image) || !mediaId(o.expression)) return fail();
+                return {name:o.name.trim(),description:o.description.trim(),image:o.image,expression:o.expression};
+            })}};
+        }
+        return role;
     }),casting:casting.map(b=>{
         if (!b || !valid(b.character_id) || typeof b.opening_id!=='string' || !/^(0|[1-9]\d{0,3})$/u.test(b.opening_id)
             || typeof b.sha256!=='string' || !/^[a-f0-9]{64}$/u.test(b.sha256) || !Array.isArray(b.persona_ids)
@@ -38,7 +56,9 @@ export async function optionsFor(page:Roles, character:string, opening:string, r
     const slot=page.casting?.find(b=>b.character_id===character && b.opening_id===opening);
     if (!slot) return undefined;
     if (await openingDigest(raw)!==slot.sha256) return [];
-    return (page.personas??[]).filter(p=>slot.persona_ids.includes(p.id));
+    // Studio artwork and editing metadata stay out of public openings and chat snapshots.
+    return (page.personas??[]).filter(p=>slot.persona_ids.includes(p.id))
+        .map(({id,name,description})=>({id,name,description}));
 }
 
 export function choosePersona(options:Persona[]|undefined,id:unknown) {

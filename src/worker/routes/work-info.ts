@@ -112,7 +112,13 @@ export function registerWorkInfo(router:Router,path:string,allowed:(ctx:RouteCon
         if(page.poster) keys.push(assetKey('work_poster',page.poster));
         if(page.trailer) keys.push(assetKey('work_trailer',page.trailer));
         for(const m of page.members) if(m.banner) keys.push(assetKey('character_banner',m.banner));
-        for(const k of keys) if(!(await ctx.env.BUCKET.head(k))?.size) throw invalid();
+        for(const persona of page.personas??[]) {
+            for(const outfit of persona.extensions?.aita_media.outfits??[]) {
+                if(outfit.image) keys.push(assetKey('avatar',outfit.image));
+                if(outfit.expression) keys.push(assetKey('avatar',outfit.expression));
+            }
+        }
+        for(const k of new Set(keys)) if(!(await ctx.env.BUCKET.head(k))?.size) throw invalid();
         // Check release bindings and exclusive membership in the same statement as publication.
         const result=await db.prepare(`UPDATE aita_work_pages SET published=draft,published_revision=revision
             WHERE work=? AND revision=? AND NOT EXISTS (

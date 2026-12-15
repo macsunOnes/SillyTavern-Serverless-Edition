@@ -1,4 +1,4 @@
-import { openingDigest, cleanRoles, choosePersona } from '../../src/worker/routes/story-persona';
+import { openingDigest, cleanRoles, choosePersona, optionsFor } from '../../src/worker/routes/story-persona';
 import { storyMessages } from '../../src/worker/routes/story-format';
 import pageSchema from '../../migrations/0016_aita_work_pages.sql?raw';
 import objectiveSchema from '../../migrations/0015_aita_objectives.sql?raw';
@@ -25,9 +25,9 @@ const root = 'https://sillytavern.test';
 const actor = { ...env, AITA_CONTENT_PUBLISHERS: 'test' };
 const editor = { ...env, AITA_CONTENT_EDITORS: 'test' };
 
-function send(path: string, body: object, method = 'POST', bindings: Env = actor) {
+function send(path: string, body: object | undefined, method = 'POST', bindings: Env = actor) {
     return worker.fetch(new Request(root + '/api/aita-content' + path, {
-        method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
+        method, ...(body === undefined ? {} : {body:JSON.stringify(body)}), headers: { 'Content-Type': 'application/json' },
     }) as Parameters<typeof worker.fetch>[0], bindings, createExecutionContext());
 }
 
@@ -782,4 +782,26 @@ it('locks a published work persona across resume and forks and rejects incompati
     const prompt=storyMessages(data,[],[],'',false,'王申',undefined,'','白洁的丈夫');
     expect(prompt[0]?.content).toContain('白洁的丈夫');
     expect(prompt[0]?.content).not.toContain('{{persona}}');
+});
+
+it('round trips optional Studio Persona artwork without exposing it in player options', async () => {
+    const image='a'.repeat(64);
+    const outfit={name:'日常',description:'棉衬衣',image,expression:''};
+    const raw='开场';
+    const role={id:'wang',name:'王申',description:'丈夫'};
+    const draft={title:'作品',work_summary:'简介',description:'',tags:[],poster:'',trailer:'',members:[],
+        personas:[{...role,title:'丈夫',extensions:{aita_media:{outfits:[outfit]}}}],
+        casting:[{character_id:'hero',opening_id:'0',sha256:await openingDigest(raw),persona_ids:['wang']}]};
+    const route='/work-info?work=persona-images';
+    expect((await send(route,{revision:0,draft},'PUT',editor)).status).toBe(200);
+    const res=await send(route,undefined,'GET',editor);
+    const saved=await res.json<{draft:typeof draft}>();
+    expect(saved.draft).toEqual(draft);
+    expect(await optionsFor(saved.draft,'hero','0',raw)).toEqual([role]);
+    expect(()=>cleanRoles({...draft,personas:[{...role,title:'长'.repeat(81)}]})).toThrow();
+    outfit.image='../outside';
+    expect((await send(route,{revision:1,draft},'PUT',editor)).status).toBe(422);
+    outfit.image=image;
+    draft.personas[0]!.extensions.aita_media.outfits=Array(11).fill(outfit);
+    expect(()=>cleanRoles(draft)).toThrow();
 });

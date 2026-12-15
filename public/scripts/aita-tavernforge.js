@@ -9,7 +9,10 @@ function savedTheme() {
 
 let activeWork = null;
 let activeWorkBook = null;
+// null = work info, empty string = all personas, otherwise a work-local Persona ID.
+let activePersona = null;
 function leaveWorkEditor() {
+    activePersona = null;
     activeWork = null;
     activeWorkBook = null;
 }
@@ -1792,6 +1795,8 @@ function renderSidebar() {
         listEl.innerHTML = [...groups.values()].map(({ name, characters }) => workTree(name, characters, renderCharCardItem)).join('');
         for (const tree of listEl.querySelectorAll('details.work-tree')) {
             if (expanded.has(tree.dataset.workKey) && !q) tree.open = expanded.get(tree.dataset.workKey);
+            tree.ontoggle = () => { if (tree.open) loadPersonaList(tree); };
+            if (tree.open) loadPersonaList(tree);
         }
         listEl.scrollTop = previousScroll;
     } else {
@@ -2840,14 +2845,15 @@ function drawPlotCanvas(root, char, index, draft, refresh) {
         if (!ApiService.workInfo) return;
         const target = button(panel, '配置玩家身份', () => {
             activeWork=workKey(char);
+            activePersona='';
             activeWorkBook=null;
             renderAll();
         });
-        ApiService.workInfo(workKey(char)).then(({draft})=>{
+        readWorkDraft(workKey(char)).then(draft=>{
             const slot=draft?.casting?.find(b=>b.character_id===char._id && b.opening_id===String(index));
             const names=draft?.personas?.filter(p=>slot?.persona_ids.includes(p.id)).map(p=>p.name);
             target.textContent = '玩家身份 · '+(names?.join('、') || '账号称呼')+' ›';
-        }).catch(()=>{target.textContent='身份读取失败 · 打开作品信息';});
+        }).catch(()=>{target.textContent='身份读取失败 · 打开玩家身份';});
     }
     const slots = group(source);
     for (const [kind, key, title] of [['opening_image', 'image_asset', '场景图'], ['scene_idle', 'idle_asset', '循环待机'], ['opening_video', 'asset', '开场视频']]) {
@@ -4899,6 +4905,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const book = e.target.closest('[data-work-book]');
         if (page || book) {
             activeWork = page?.dataset.workPage || null;
+            activePersona = page?.dataset.persona ?? null;
             activeWorkBook = book?.dataset.workBook || null;
             if (book) {
                 state.selectedLoreId = activeWorkBook;
@@ -5060,9 +5067,58 @@ function workTree(name, characters, card) {
     const attr = escapeHtml(key);
     return `<details class="work-tree" data-work-key="${attr}" ${state.searchQuery || activeWork === key || activeWorkBook === key || (!activeWorkBook && !activeWork && characters.includes(getSelectedCharacter())) ? 'open' : ''}>
       <summary><i data-lucide="folder"></i>${escapeHtml(name.replace(/\s*·\s*系列世界书$/u,""))}<i data-lucide="chevron-down"></i></summary>
-      <div><button type="button" data-work-page="${attr}" aria-pressed="${activeWork===key}"><i data-lucide="panels-top-left"></i>作品信息</button>
+      <div><button type="button" data-work-page="${attr}" aria-pressed="${activeWork===key && activePersona===null}"><i data-lucide="panels-top-left"></i>作品信息</button>
       ${book ? `<button type="button" data-work-book="${attr}" aria-pressed="${activeWorkBook===key}"><i data-lucide="book-open"></i>世界书</button>` : ''}
-      <small>角色入口　${characters.length}</small>${characters.map(card).join('')}</div></details>`;
+      <small>角色入口　${characters.length}</small>${characters.map(card).join('')}
+      <small class="persona-heading"><button type="button" data-work-page="${attr}" data-persona="" aria-pressed="${activeWork===key && activePersona===''}">玩家身份　<span data-count>…</span></button></small>
+      <div data-persona-list></div></div></details>`;
+}
+
+// Only expanded works need names. Never let a late response replace an edited draft.
+const personaReads = new Map();
+async function readWorkDraft(work) {
+    if (pageEdits.has(work)) return pageEdits.get(work).draft;
+    if (!personaReads.has(work)) {
+        personaReads.set(work, ApiService.workInfo(work).then(saved => saved.draft).catch(error => {
+            personaReads.delete(work);
+            throw error;
+        }));
+    }
+    const draft = await personaReads.get(work);
+    return pageEdits.get(work)?.draft ?? draft;
+}
+
+function paintPersonaList(tree, roles) {
+    const work = tree.dataset.workKey;
+    tree.querySelector('[data-count]').textContent = roles.length;
+    const list = tree.querySelector('[data-persona-list]');
+    list.replaceChildren(...roles.map(role => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.dataset.workPage = work;
+        row.dataset.persona = role.id;
+        row.setAttribute('aria-pressed', String(activeWork === work && activePersona === role.id));
+        const name = role.name || '新身份';
+        row.innerHTML = '<span aria-hidden="true"></span><strong></strong>';
+        row.firstChild.textContent = Array.from(name)[0];
+        row.lastChild.textContent = name;
+        return row;
+    }));
+}
+
+async function loadPersonaList(tree) {
+    try {
+        const draft = await readWorkDraft(tree.dataset.workKey);
+        if (tree.isConnected) paintPersonaList(tree,draft?.personas || []);
+    } catch {
+        if (tree.isConnected) tree.querySelector('[data-count]').textContent = '读取失败，点击重试';
+    }
+}
+
+function refreshPersonaList(work, draft) {
+    for (const tree of document.querySelectorAll('#sidebar-list .work-tree')) {
+        if (tree.dataset.workKey === work) paintPersonaList(tree,draft.personas || []);
+    }
 }
 
 async function greetingHash(raw) {
@@ -5111,7 +5167,117 @@ async function chooseTestRole(char, openingId, published) {
     return selected;
 }
 
-function editCast(box, group, draft, dirty) {
+function editPersonaProfile(panel, role, model, dirty, refresh) {
+    panel.innerHTML = `<h3>身份信息</h3>
+        <label>姓名<input maxlength="24" placeholder="玩家在故事中的称呼"></label>
+        <label>简短介绍<input maxlength="80" placeholder="一句话介绍身份及人物关系"></label>
+        <label>详细人设<textarea maxlength="1200" rows="5" placeholder="经历、性格、说话方式和目标"></textarea></label>
+        <h3>身份形象</h3><div data-outfit-tabs></div><div data-outfit></div>
+        <button type="button" data-remove-role>移除身份</button>`;
+    const fields = panel.querySelectorAll('input,textarea');
+    ['name','title','description'].forEach((key,index)=>{
+        const input = fields[index];
+        input.value = role[key] || '';
+        const count = document.createElement('small');
+        input.before(count);
+        const update = () => { count.textContent = input.value.length+' / '+input.maxLength; };
+        update();
+        input.oninput = () => {
+            role[key] = key==='name' ? input.value.trim() : input.value;
+            if (key==='title' && !role.title) delete role.title;
+            update();
+            dirty();
+            if (key==='name') refreshPersonaList(activeWork,model.draft);
+        };
+    });
+    const outfits = role.extensions?.aita_media?.outfits ?? [{name:'',description:'',image:'',expression:''}];
+    function updateOutfits() {
+        role.extensions ??= {};
+        role.extensions.aita_media = {outfits};
+        dirty();
+    }
+    const tabs = panel.querySelector('[data-outfit-tabs]');
+    const body = panel.querySelector('[data-outfit]');
+    function show(index) {
+        tabs.replaceChildren();
+        const item = outfits[index];
+        const nameOf = i => outfits[i].name || (i===0?'默认服装':'服装 '+(i+1));
+        function tab(label, click) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = label;
+            b.onclick = click;
+            tabs.append(b);
+            return b;
+        }
+        outfits.forEach((_,i)=>tab(nameOf(i),()=>show(i)).setAttribute('aria-pressed',String(i===index)));
+        tab('＋ 添加服装',()=>{
+            outfits.push({name:'',description:'',image:'',expression:''});
+            updateOutfits();
+            show(outfits.length-1);
+        }).disabled = outfits.length >= 10;
+        body.innerHTML = `<label>服装名称<input maxlength="20" placeholder="例如，日常便服"></label>
+            <label>服装描述<textarea rows="2" maxlength="60" placeholder="款式和穿着场合"></textarea></label>
+            <div class="persona-images"></div>`;
+        ['name','description'].forEach((key,i)=>{
+            const input = body.querySelectorAll('input,textarea')[i];
+            input.value = item[key];
+            input.oninput = () => {
+                item[key] = input.value;
+                tabs.children[index].textContent = nameOf(index);
+                updateOutfits();
+            };
+        });
+        for (const [key,title] of [['image','全身图'],['expression','表情图（可选）']]) {
+            const slot = document.createElement('div');
+            slot.innerHTML = `<label>${title}<span></span><input type="file" accept="image/jpeg,image/png"></label><button type="button">移除图片</button>`;
+            const button = slot.querySelector('button');
+            const thumb = slot.querySelector('span');
+            const draw = () => {
+                button.hidden = !item[key];
+                thumb.textContent = '＋ 添加图片';
+                if (item[key]) {
+                    const image = document.createElement('img');
+                    image.src = ApiService.characterMediaPath('avatar',item[key]);
+                    image.alt = title;
+                    thumb.replaceChildren(image);
+                }
+            };
+            draw();
+            button.onclick = () => { item[key]=''; draw(); updateOutfits(); };
+            slot.querySelector('input').onchange = async e=>{
+                const file=e.target.files[0];
+                if (!file) return;
+                model.pending++;
+                refresh();
+                let error;
+                try {
+                    item[key]=(await ApiService.uploadCharacterMedia('avatar',file)).id;
+                    draw();
+                    updateOutfits();
+                } catch(err) { error=err.message; }
+                finally { model.pending--; e.target.value=''; refresh(error); }
+            };
+            body.querySelector('.persona-images').append(slot);
+        }
+        if (index) {
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.textContent = '移除此套服装';
+            remove.onclick = () => {
+                if (!confirm('移除这套服装及它的图片关联？')) return;
+                outfits.splice(index,1);
+                updateOutfits();
+                show(0);
+            };
+            body.append(remove);
+        }
+    }
+    show(0);
+}
+
+function editCast(box, group, model, dirty, selected, refresh) {
+    const draft = model.draft;
     const roles = draft.personas ??= [];
     draft.casting ??= [];
     const rows = group.flatMap(c => [c.data.first_mes, ...(c.data.alternate_greetings || [])].map((raw,i) =>
@@ -5123,39 +5289,90 @@ function editCast(box, group, draft, dirty) {
         const sums = await hashes;
         if (current !== epoch) return;
         box.replaceChildren();
-        const add = document.createElement('button');
-        add.type = 'button';
-        add.textContent = '＋ 添加玩家身份';
-        add.onclick = () => { roles.push({id:crypto.randomUUID(),name:'',description:''}); dirty(); draw(); };
-        box.append(add);
-        for (const role of roles) {
-            const item = document.createElement('details');
-            item.open = !role.name;
-            item.innerHTML = '<summary></summary><label>身份名<input maxlength="24"></label><label>公开人设与关系<textarea maxlength="1200" rows="2"></textarea></label><button type="button">移除身份</button>';
-            const name = item.querySelector('input'), bio = item.querySelector('textarea');
-            name.value = role.name;
-            bio.value = role.description;
-            const title = () => item.querySelector('summary').textContent = role.name || '新身份';
-            title();
-            name.oninput = () => { role.name = name.value.trim(); title(); dirty(); };
-            bio.oninput = () => { role.description = bio.value; dirty(); };
-            item.querySelector('button').onclick = () => {
+        const visible = selected ? roles.filter(r=>r.id===selected) : roles;
+        const profiles = document.createElement('div');
+        profiles.className = 'persona-profiles';
+        const actions = document.createElement('div');
+        actions.className = 'persona-actions';
+        actions.innerHTML = '<select aria-label="从已有角色选取"><option value="">从已有角色选取</option></select><button type="button">＋ 新建身份</button>';
+        const pick = actions.querySelector('select');
+        function create(c) {
+            const member = c && draft.members.find(m=>m.id===c._id);
+            const id = crypto.randomUUID();
+            const name = Array.from(c?.data.name || '').slice(0,24).join('');
+            const description = member?.public_bio?.slice(0,1200) || '';
+            roles.push({id,name,description});
+            activePersona = id;
+            dirty();
+            renderAll();
+        }
+        for (const c of group) {
+            const option = document.createElement('option');
+            option.value = c._id;
+            option.textContent = c.data.name;
+            pick.append(option);
+        }
+        pick.onchange = () => { if (pick.value) create(group.find(c=>c._id===pick.value)); };
+        actions.querySelector('button').onclick = () => create();
+        pick.disabled = actions.querySelector('button').disabled = roles.length>=48;
+        profiles.append(actions);
+        box.append(profiles);
+        if (!selected) {
+            const intro = document.createElement('p');
+            intro.textContent = '选取已有角色会复制姓名和作品公开简介。新身份可独立编辑。';
+            profiles.append(intro);
+            for (const role of roles) {
+                const button = document.createElement('button');
+                button.type='button';
+                button.className='persona-card';
+                const count = draft.casting.filter(b=>b.persona_ids.includes(role.id)).length;
+                button.dataset.role = role.id;
+                button.innerHTML = '<strong></strong><small>'+count+' 个开场</small><p></p>';
+                button.querySelector('strong').textContent = role.name || '新身份';
+                button.querySelector('p').textContent = role.title || role.description || '待填写人设';
+                button.onclick = () => { activePersona=role.id;renderAll(); };
+                profiles.append(button);
+            }
+        } else if (visible.length) {
+            const role=visible[0];
+            const panel=document.createElement('section');
+            profiles.append(panel);
+            editPersonaProfile(panel,role,model,dirty,refresh);
+            panel.querySelector('[data-remove-role]').onclick = () => {
                 if (!confirm('移除该身份及全部关联？无身份限制的开场将使用账号称呼。')) return;
                 roles.splice(roles.indexOf(role),1);
                 for (const b of draft.casting) b.persona_ids = b.persona_ids.filter(id => id !== role.id);
                 draft.casting = draft.casting.filter(b => b.persona_ids.length);
-                dirty(); draw();
+                activePersona = '';
+                dirty();
+                renderAll();
             };
-            box.append(item);
+        } else {
+            profiles.append('这个身份已移除，请从左侧重新选择。');
+            return;
         }
-        if (!roles.length) return;
+        if (!roles.length) {
+            const empty = document.createElement('div');
+            empty.className = 'persona-openings';
+            empty.innerHTML = '<h3>尚未添加玩家身份</h3><p>创建身份后，在这里勾选可进入的开场。当前开场沿用玩家的账号称呼。</p>';
+            box.append(empty);
+            return;
+        }
         const list = document.createElement('div');
-        list.style.cssText = 'max-height:340px;overflow:auto;margin-top:10px';
+        list.className = 'persona-openings';
+        const heading = document.createElement('h3');
+        heading.textContent = '关联开场';
+        const hint = document.createElement('p');
+        hint.textContent = selected ? '勾选该身份可进入的开场。切换到左侧「玩家身份」可查看所有人的关联。' :
+            '单个身份自动绑定，多个身份由玩家选择。未关联身份时使用账号称呼。';
+        list.append(heading,hint);
         rows.forEach(({c,id,label},i) => {
             const slot = draft.casting.find(b=>b.character_id===c._id && b.opening_id===id);
             const line = document.createElement('div');
-            line.style.cssText = 'padding:8px 0;border-top:1px solid #8883';
-            line.textContent = label;
+            line.className = 'persona-opening';
+            const title = document.createElement('strong');
+            title.textContent = label;
+            line.append(title);
             const stale = slot && sums[i] !== slot.sha256;
             if (stale) {
                 const reset = document.createElement('button');
@@ -5165,7 +5382,7 @@ function editCast(box, group, draft, dirty) {
             }
             const choices = document.createElement('div');
             choices.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px';
-            for (const role of roles) {
+            for (const role of visible) {
                 const wrap = document.createElement('label'), check = document.createElement('input');
                 wrap.style.cssText = 'display:flex;align-items:center;gap:4px;margin:0';
                 check.type = 'checkbox';check.style.width = 'auto';
@@ -5180,6 +5397,8 @@ function editCast(box, group, draft, dirty) {
                     b.persona_ids = b.persona_ids.filter(v=>v!==role.id);
                     if (check.checked) b.persona_ids.push(role.id);
                     if (!b.persona_ids.length) draft.casting.splice(draft.casting.indexOf(b),1);
+                    const card = [...profiles.querySelectorAll('[data-role]')].find(el=>el.dataset.role===role.id);
+                    if (card) card.querySelector('small').textContent=draft.casting.filter(v=>v.persona_ids.includes(role.id)).length+' 个开场';
                     dirty();
                 };
                 const caption = document.createElement('span');
@@ -5206,12 +5425,13 @@ function editCast(box, group, draft, dirty) {
 
 async function renderWorkPage(main) {
     const work = activeWork;
+    const persona = activePersona;
     const group = state.characters.filter(c => workKey(c) === work);
-    if (!group.length) { activeWork = null; return renderAll(); }
+    if (!group.length) { leaveWorkEditor(); return renderAll(); }
     const page = document.createElement('section');
     page.className = 'work-page';
     main.replaceChildren(page);
-    page.textContent = '正在读取作品信息…';
+    page.textContent = persona===null ? '正在读取作品信息…' : '正在读取玩家身份…';
     let model = pageEdits.get(work);
     try {
         if (!model || (!model.dirty && !model.pending)) {
@@ -5228,6 +5448,8 @@ async function renderWorkPage(main) {
         }
     } catch (error) { page.textContent = error.message; return; }
     const {draft,entries} = model;
+    personaReads.delete(work);
+    refreshPersonaList(work,draft);
     const esc = escapeHtml;
     const get = s => page.querySelector(s);
     const members = entries.map(c=>draft.members.find(m=>m.id===c.id) ||
@@ -5235,18 +5457,19 @@ async function renderWorkPage(main) {
     const slot = (kind, name, index = -1) => `<div class="work-asset" data-kind="${kind}" data-index="${index}">
         <label><span></span>${name}<input type="file" accept="${kind==='work_trailer'?'video/webm':'image/jpeg,image/png'}"></label>
         <button type="button">移除</button></div>`;
-    page.innerHTML = `<header><div><h2>作品信息</h2><small></small></div>
-        <button data-save>保存草稿</button><button data-live>发布作品信息</button></header>
+    const header = `<header><div><h2>${persona===null ? '作品信息' : '玩家身份'}</h2><small></small></div>
+        <button data-save>保存草稿</button><button data-live>发布作品信息</button></header>`;
+    page.innerHTML = header + (persona!==null ? '<fieldset class="persona-editor" data-cast-editor></fieldset>' : `
         <div class="work-layout"><section><fieldset>
         <h3>作品展示</h3><div class="work-art">${slot('work_poster','作品海报 · 3:4')}${slot('work_trailer','预告片 · WebM')}</div>
         <label>作品名<input data-field="title" maxlength="100"></label>
         <label>一句话简介<input data-field="work_summary" maxlength="240" placeholder="用一句话告诉玩家故事从哪里开始"></label>
         <label>作品介绍<textarea data-field="description" rows="5" maxlength="6000" placeholder="支持分段。仅填写可公开的剧情背景。"></textarea></label>
         <label>标签<input data-field="tags" placeholder="以逗号分隔，最多 16 个"></label>
-        <h3>玩家身份</h3><p>勾选每个开场可扮演的身份。单选自动绑定，多选由玩家选择，留空使用账号称呼。</p><div data-cast-editor></div><h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的「剧情设计」中编辑。</p>
+        <h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的「剧情设计」中编辑。</p>
         <label>首位展示角色<select data-lead></select></label><div data-members></div></fieldset></section>
         <aside><h3>作品详情预览 · H5</h3><iframe title="H5 作品详情预览"></iframe>
-        <small>选择开场可定位到对应文案，不会创建故事。</small></aside></div>`;
+        <small>选择开场可定位到对应文案，不会创建故事。</small></aside></div>`);
     const fieldset=get('fieldset');
     const status=get('header small');
     // Keep edits in memory across Studio navigation, including a pending remove.
@@ -5259,6 +5482,13 @@ async function renderWorkPage(main) {
         get('[data-save]').disabled = !!model.pending || !model.dirty;
         get('[data-live]').disabled = !!model.pending || stale || !ApiService.canPublish || model.dirty || !model.revision || model.revision===model.published_revision;
         fieldset.disabled = !!model.pending;
+    }
+    get('[data-save]').onclick=()=>sync(false);
+    get('[data-live]').onclick=()=>sync(true);
+    refresh();
+    if (persona!==null) {
+        editCast(fieldset,group,model,()=>{ model.dirty=true; refresh(); },persona,refresh);
+        return;
     }
     function media(kind,id) {
         if (!id) return '';
@@ -5310,7 +5540,6 @@ async function renderWorkPage(main) {
         });
     }
     function dirty(){ model.dirty=true; refresh(); preview(); }
-    editCast(get('[data-cast-editor]'),group,draft,dirty);
     for (const input of page.querySelectorAll('[data-field]')) {
         const key=input.dataset.field;
         input.value=key==='tags'?draft.tags.join('，'):draft[key];
@@ -5409,7 +5638,5 @@ async function renderWorkPage(main) {
         } catch(err){error=err.message;}
         finally {model.pending--;refresh(error);}
     }
-    get('[data-save]').onclick=()=>sync(false);
-    get('[data-live]').onclick=()=>sync(true);
-    refresh();preview();
+    preview();
 }
