@@ -1,3 +1,4 @@
+import { privateWorlds, scopedBucket } from './security/studio-scope';
 import { processMemory } from './routes/story-memory';
 import { processCampJobs } from './routes/story-camp-vectors';
 import { HttpError, json, withSecurityHeaders } from './http';
@@ -92,6 +93,10 @@ export default {
                     await studioResponse(request, url, env);
                     if (!studioRead && !studioPost) throw new HttpError(404, 'Not found');
                     identity = await requireStudioIdentity(request, env);
+                    if (identity.studioScope) {
+                        if (url.pathname === '/v1/story/characters') return withSecurityHeaders(json({characters:[]}));
+                        throw new HttpError(404, 'Not found');
+                    }
                 } else {
                     const account = await requireAitaStoryAccount(request, env);
                     identity = { subject: account, diagnosticId: `aita:${account}`, expiresAt: 0 };
@@ -118,14 +123,18 @@ export default {
                 }));
                 if (page) url.pathname = '/aita/characters';
                 if (request.method === 'GET' && url.pathname === '/api/aita-content/session') {
-                    return withSecurityHeaders(json({ email: env.AITA_WORKBENCH_ADMIN_EMAIL, role: 'administrator' }, {
+                    return withSecurityHeaders(json({ email: identity.email,
+                        role: 'creator', permissions: identity.permissions }, {
                         headers: { 'cache-control': 'no-store' },
                     }));
                 }
                 if (!studioDataPath(url.pathname)) throw new HttpError(404, 'Not found');
+                if (identity.studioScope && url.pathname.startsWith('/api/worldinfo/'))
+                    return withSecurityHeaders(await privateWorlds(request, env, identity.studioScope));
                 const routeEnv = aitaManagementPath(url.pathname)
                     ? { ...env, DB: env.AITA_CONTENT ?? env.DB, BUCKET: env.AITA_CONTENT_MEDIA ?? env.BUCKET }
                     : env;
+                if (identity.studioScope) routeEnv.BUCKET = scopedBucket(routeEnv.BUCKET, identity.studioScope);
                 const response = await router.dispatch({ request, env: routeEnv, execution, url, identity });
                 return withSecurityHeaders(response ?? json({ error: 'Not found' }, { status: 404 }));
             }

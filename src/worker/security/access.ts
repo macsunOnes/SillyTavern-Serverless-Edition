@@ -12,6 +12,7 @@ import { isTestBypassRequest } from './request';
 const remoteKeySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 export interface AccessIdentity {
+    studioScope?: string;
     subject: string;
     diagnosticId: string;
     expiresAt: number;

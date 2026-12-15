@@ -1,4 +1,4 @@
-/* global mountStudioSystemSettings, DOMPurify, createAitaTavernForgeAdapter, createSillyTavernApiAdapter, lucide */
+/* global  DOMPurify, createAitaTavernForgeAdapter, createSillyTavernApiAdapter, lucide */
 // =========================================================================
 // 1. Sample Images & Grounded Initial State
 // =========================================================================
@@ -1309,9 +1309,6 @@ function renderRightSidebar() {
                   <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">${gIdx + 1}/${allGreetings.length}</span>
                   <button id="btn-phone-swipe-next" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="切换开场白"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
                 ` : ''}
-                <button id="btn-phone-api-cfg" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 " title="配置真实 LLM API (可选)">
-                  <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
-                </button>
                 <button id="btn-phone-reset-chat" type="button" class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300" title="重置对话">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
                 </button>
@@ -1409,11 +1406,6 @@ function renderRightSidebar() {
         saveState();
         renderRightSidebar();
         showToast('已重置当前开场预览', 'success');
-    });
-
-    document.getElementById('btn-phone-api-cfg')?.addEventListener('click', () => {
-        if (ApiService.isOfficial) location.assign('/');
-        else location.hash = 'system-prompts';
     });
 
     function refreshTimeline() {
@@ -4830,9 +4822,6 @@ function renderLoreJsonTab(body, lore) {
 // 10. Event Delegation & File Handlers
 // =========================================================================
 document.addEventListener('DOMContentLoaded', async () => {
-    if (ApiService.isOfficial) {
-        document.getElementById('studio-system-link').hidden = true;
-    }
     const status = document.getElementById('studio-status');
     try {
         await ApiService.init();
@@ -4844,7 +4833,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     if (window.innerWidth < 1280) state.rightSidebarOpen = false;
-    if (!ApiService.isOfficial) mountStudioSystemSettings(ApiService);
     if (!ApiService.isOfficial && location.pathname === '/') {
         void ApiService.readSession().then(session => {
             const email = document.getElementById('studio-account-email');

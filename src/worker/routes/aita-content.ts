@@ -37,7 +37,10 @@ function object(value: unknown, label: string): Input {
 
 function allowed(context: RouteContext, publish = false) {
     if (context.env.AITA_WORKBENCH_ORIGIN === context.url.origin
-        && context.identity.subject.startsWith('aita-workbench:')) return true;
+        && context.identity.subject.startsWith('aita-workbench:')) {
+        if (publish) throw new HttpError(403, '发布由运营平台管理。');
+        return false;
+    }
     const matches = (list?: string) => list?.split(',').some(subject => subject.trim() === context.identity.subject);
     const publisher = matches(context.env.AITA_CONTENT_PUBLISHERS) ?? false;
     if (!publisher && (publish || !matches(context.env.AITA_CONTENT_EDITORS))) throw new HttpError(403, '当前账号没有操作权限。');
@@ -47,7 +50,7 @@ function allowed(context: RouteContext, publish = false) {
 function characterId(context: RouteContext) {
     const id = context.params.id;
     if (!id || !/^[a-z0-9][a-z0-9-]{0,47}$/u.test(id)) throw new HttpError(400, '角色 ID 无效。');
-    return id;
+    return (context.identity.studioScope ?? '') + id;
 }
 
 function draftStoryScope(context: RouteContext) {
@@ -545,15 +548,18 @@ export function registerAitaContentRoutes(router: Router) {
     });
     router.on('GET', root, async context => {
         const canPublish = allowed(context);
-        const rows = await context.env.DB.prepare(`SELECT d.character_id, d.revision, a.release_id AS active_release,
+        const scope = context.identity.studioScope ?? '';
+        const rows = await context.env.DB.prepare(`SELECT substr(d.character_id,?) AS character_id, d.revision, a.release_id AS active_release,
             json_extract(d.content_json, '$.card.data.name') AS name
             FROM aita_character_drafts d LEFT JOIN aita_character_directory a USING (character_id)
-            ORDER BY d.character_id`).all();
+            WHERE CASE WHEN ? = '' THEN instr(d.character_id, ':') = 0 ELSE substr(d.character_id,1,?) = ? END
+            ORDER BY d.character_id`).bind(scope.length+1,scope,scope.length,scope).all();
         return json({ characters: rows.results, can_publish: canPublish });
     });
     router.on('GET', root + '/choices', async context => {
         allowed(context);
-        return json(await readSystemSettings(context.env));
+        const settings = await readSystemSettings(context.env);
+        return json(context.identity.studioScope !== undefined ? {model:settings.model} : settings);
     });
     router.on('PUT', root + '/choices', async context => {
         allowed(context, true);
@@ -585,7 +591,8 @@ export function registerAitaContentRoutes(router: Router) {
                 etag = excluded.etag, updated_at = excluded.updated_at WHERE settings.etag = ?`)
             .bind(JSON.stringify({prompt: prompt.trim(), personaPrompt: identity.trim(), qwenPrompt: (qwenPrompt ?? current.qwenPrompt).trim(), ...sampling}), crypto.randomUUID(), now, now, version, version).run();
         if (!result.meta.changes) throw new HttpError(409, '全局提示词已被更新，请刷新后核对。');
-        return json(await readSystemSettings(context.env));
+        const settings = await readSystemSettings(context.env);
+        return json(context.identity.studioScope !== undefined ? {model:settings.model} : settings);
     });
     router.on('POST', root + '/source', async context => {
         allowed(context);

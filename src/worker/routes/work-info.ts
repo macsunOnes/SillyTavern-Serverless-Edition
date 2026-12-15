@@ -66,8 +66,8 @@ export function registerWorkInfo(router:Router,path:string,allowed:(ctx:RouteCon
     function key(ctx:RouteContext,publish=false) {
         allowed(ctx,publish);
         const work=field(ctx.url.searchParams.get('work'),512);
-        if (!work) throw invalid();
-        return work;
+        if (!work || work.startsWith('u:')) throw invalid();
+        return (ctx.identity.studioScope ?? '') + work;
     }
     router.on('GET',path,async ctx=>{
         const row=await ctx.env.DB.prepare('SELECT revision,published_revision,draft FROM aita_work_pages WHERE work=?').bind(key(ctx)).first<Row>();

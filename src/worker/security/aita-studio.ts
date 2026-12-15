@@ -1,3 +1,4 @@
+import { grants, permits } from './studio-permissions';
 import { HttpError } from '../http';
 import { aitaSessionDigest, requireAitaAccountToken } from './aita-account';
 
@@ -34,17 +35,21 @@ function redirect(location: string, cookies: string[] = []) {
 }
 
 export async function requireStudioIdentity(request: Request, env: Env) {
-    const token = cookie(request, sessionName);
-    const account = await requireAitaAccountToken(token && opaque.test(token) ? token : undefined, env);
-    const admin = await env.AITA_ACCOUNTS!.prepare(`
-        SELECT 1 AS allowed FROM workbench_admin_google_identities i
-        WHERE i.verified_email = ? AND (
-            EXISTS (SELECT 1 FROM accounts a WHERE a.id = ? AND a.issuer = 'https://accounts.google.com' AND a.subject = i.subject) OR
-            EXISTS (SELECT 1 FROM linked_identities l WHERE l.account_id = ? AND l.issuer = 'https://accounts.google.com' AND l.subject = i.subject)
-        )
-    `).bind(env.AITA_WORKBENCH_ADMIN_EMAIL?.toLowerCase() ?? '', account, account).first();
-    if (!admin) throw new HttpError(403, '该 aita 账号没有角色工作台权限。');
-    return { subject: 'aita-workbench:' + account, diagnosticId: 'aita-workbench:' + account, expiresAt: 0 };
+    const skill = request.headers.has('authorization');
+    const key = /^Bearer ask_([A-Za-z0-9_-]{43})$/u.exec(request.headers.get('authorization') ?? '')?.[1];
+    const token = skill ? /^Bearer ([A-Za-z0-9_-]{43})$/u.exec(request.headers.get('authorization')!)?.[1]
+        : cookie(request, sessionName);
+    const account = key
+        ? await env.AITA_CONTENT?.prepare('SELECT account_id FROM studio_skill_keys WHERE digest=? AND expires_at>unixepoch()')
+            .bind(await aitaSessionDigest(key)).first<string>('account_id')
+        : await requireAitaAccountToken(token && opaque.test(token) ? token : undefined, env);
+    if (!account) throw new HttpError(401, '技能授权无效或已过期。');
+    const {permissions, legacy, email} = await grants(env, account);
+    if (!permits(request.method, new URL(request.url).pathname, permissions, skill))
+        throw new HttpError(403, '该账号未获此项创作权限。');
+    const studioScope = legacy ? '' : 'u:' + await aitaSessionDigest(account) + ':';
+    return { email, studioScope, permissions, subject: 'aita-workbench:' + account, diagnosticId: 'aita-workbench:' + account, expiresAt: 0 };
+
 }
 
 export function studioDataPath(path: string) {
@@ -77,7 +82,7 @@ export async function studioResponse(request: Request, url: URL, env: Env): Prom
             const [state, verifier] = cookie(request, pendingName)?.split('.') ?? [];
             const code = url.searchParams.get('code');
             if (!state || url.searchParams.get('state') !== state || !verifier || !opaque.test(verifier) || !code || !opaque.test(code)) {
-                throw new HttpError(401, '无法完成登录。请使用获授权的 Google 账号重试。');
+                throw new HttpError(401, '无法完成登录。请使用已授权创作的 Google 账号重试。');
             }
             if (!env.AITA_ACCOUNT_SERVICE) throw new HttpError(503, '工作台账号服务未配置。');
             let res: Response;
@@ -95,8 +100,8 @@ export async function studioResponse(request: Request, url: URL, env: Env): Prom
             }
             const session = await res.json<{ access_token?: string }>();
             if (!session.access_token || !opaque.test(session.access_token)) throw new HttpError(401, '登录无效。');
-            const adminRequest = new Request(url, { headers: { cookie: sessionName + '=' + session.access_token } });
-            await requireStudioIdentity(adminRequest, env);
+            const loginRequest = new Request(url, { headers: { cookie: sessionName + '=' + session.access_token } });
+            await requireStudioIdentity(loginRequest, env);
             return redirect('/', [
                 setCookie(pendingName, '', 0), setCookie(sessionName, session.access_token, 86400),
             ]);
@@ -109,6 +114,13 @@ export async function studioResponse(request: Request, url: URL, env: Env): Prom
     }
     if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('origin') !== url.origin) {
         throw new HttpError(403, '请求来源无效。');
+    }
+    if (request.method === 'POST' && url.pathname === '/aita/auth/session') {
+        const token = /^Bearer ([A-Za-z0-9_-]{43})$/u.exec(request.headers.get('authorization') ?? '')?.[1];
+        if (!token) throw new HttpError(401, '请先登录 aita');
+        const login = new Request(new URL('/', url), { headers: { cookie: sessionName + '=' + token } });
+        await requireStudioIdentity(login, env);
+        return new Response(null, {status:204, headers:{'set-cookie':setCookie(sessionName,token,86400),'cache-control':'no-store'}});
     }
     if (request.method === 'POST' && url.pathname === '/aita/auth/sign-out') {
         const token = cookie(request, sessionName);

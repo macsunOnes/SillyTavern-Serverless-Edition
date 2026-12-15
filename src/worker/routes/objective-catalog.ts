@@ -15,7 +15,8 @@ type Plan = {id:string; character_id:string; release_id:string; opening_id:strin
 function workId(context: RouteContext) {
     const work = context.url.searchParams.get('work')?.trim();
     if (!work || work.length > 512 || /[\u0000-\u001f]/u.test(work)) throw new HttpError(400,'作品标识无效。');
-    return work;
+    if (work.startsWith('u:')) throw new HttpError(400,'作品标识无效。');
+    return (context.identity.studioScope ?? '') + work;
 }
 
 async function validate(env:Env, plans:Plan[], publishing:boolean) {
