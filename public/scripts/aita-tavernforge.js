@@ -925,17 +925,17 @@ async function forkBranchFromNode(char, sourceBranchId, nodeId, pendingUserText 
 
 const openingPreviews = new WeakMap();
 
-function fetchStoryOpening(char, index, content) {
+function fetchStoryOpening(char, index, content, player = state.userName) {
     let previews = openingPreviews.get(char);
     if (!previews) {
         previews = new Map();
         openingPreviews.set(char, previews);
     }
-    const signature = JSON.stringify([content, state.userName, char.data.name, char.data.nickname,
+    const signature = JSON.stringify([content, player, char.data.name, char.data.nickname,
         char.data.extensions?.regex_scripts, char._aita?.draft?.scenePolicy]);
     const previous = previews.get(index);
     if (previous?.signature === signature) return previous.request;
-    const request = ApiService.previewOpening(char, index, state.userName).catch(error => {
+    const request = ApiService.previewOpening(char, index, player).catch(error => {
         if (previews.get(index)?.request === request) previews.delete(index);
         throw error;
     });
@@ -1033,10 +1033,11 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         }
     };
     async function newDraftStory() {
+        const persona = await chooseTestRole(char,openingId,false);
         const id = uidGen('branch');
         const first = [char.data.first_mes, ...(char.data.alternate_greetings ?? [])][openingId] ?? '';
         const created = { id, name: '新草稿故事', openingId, pendingOpeningVideo: true, nodes: [
-            { id: uidGen('node'), turn: 1, role: 'char', content: first },
+            { id: uidGen('node'), turn: 1, role: 'char', content: first, persona },
         ] };
         await ApiService.saveDraftStory(char, created);
         tree.branches[id] = created;
@@ -1051,7 +1052,8 @@ function bindPlaytestStories(aside, char, tree, branch, openingId) {
         create.disabled = true;
         try {
             if (char._aita?.active_release) {
-                const opened = await ApiService.startPublishedStory(char, openingId, state.userName);
+                const persona = await chooseTestRole(char,openingId,true);
+                const opened = await ApiService.startPublishedStory(char, openingId, persona?.name || state.userName,persona?.id);
                 const story = fromHistory(opened.session, '新故事', [{ turn: opened.turn }], opened.story_media, opened.character);
                 story.pendingOpeningVideo = true;
                 select(story);
@@ -1073,10 +1075,10 @@ function nodeVideoPath(char, branch, id) {
 }
 
 // Normalize old assistant replies for display without rewriting stored turns or player text.
-function studioReplyText(text, char) {
+function studioReplyText(text, char, player = state.userName) {
     return text.replace(/(?<!\{)(\{\{?)[ \t]*(char|user)[ \t]*(\}\}?)(?!\})/gi,
         (raw, left, key, right) => left.length !== right.length ? raw :
-            key.toLowerCase() === 'user' ? (state.userName || '你') : (char.data.nickname || char.data.name));
+            key.toLowerCase() === 'user' ? (player || '你') : (char.data.nickname || char.data.name));
 }
 
 function openingSceneName(greeting) {
@@ -1101,7 +1103,7 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
     doc.head.append(client);
     const opening = nodes[0];
     const [, first] = await Promise.all([loaded, opening.storyTurn ??
-        fetchStoryOpening(char, index, opening.content)]);
+        fetchStoryOpening(char, index, opening.content, opening.persona?.name)]);
     if (!current()) return;
     const session = branch.publishedSession || branch.id;
     const history = [];
@@ -1111,8 +1113,8 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
         const turn = node === opening ? first : node.storyTurn;
         history.push({ sequence: node.storySequence ?? history.length, choice,
             turn: { ...turn, blocks: (turn?.blocks ?? [{ text: node.content }]).map(block => ({
-                ...block, text: studioReplyText(block.text, char),
-                ...(block.speaker && { speaker: studioReplyText(block.speaker, char) }),
+                ...block, text: studioReplyText(block.text, char, opening.persona?.name || opening.storyTurn?.player_persona?.name),
+                ...(block.speaker && { speaker: studioReplyText(block.speaker, char, opening.persona?.name || opening.storyTurn?.player_persona?.name) }),
             })) } });
         choice = undefined;
     }
@@ -1217,7 +1219,7 @@ async function mountStudioReader(frame, char, tree, branch, index, nodes, refres
         else renderRightSidebar();
     }
     // A direct Studio entry has the current work as its parent in the H5 stack.
-    const seed = {story, name:state.userName || '你', fresh, actorId:char._id, pick};
+    const seed = {story, name:opening.persona?.name || opening.storyTurn?.player_persona?.name || state.userName || '你', fresh, actorId:char._id, pick};
     win.mountReader({...seed, rows:[fallback]});
     const directory = await ApiService.publicDirectory().catch(() => null);
     if (directory) {
@@ -2834,6 +2836,19 @@ function drawPlotCanvas(root, char, index, draft, refresh) {
     const source = row(lane('开场素材', '点击预览或更换 · 可拖入文件'));
     const start = tile(source, 'map-pin', index ? '备选 ' + index : '主开场', place || '未设置地点', () => root.querySelector('.studio-openings').children[index].focus());
     make(start, 'small', '', text.match(/<状态>\s*(\d+)/u)?.[1] ? '初始好感 ' + text.match(/<状态>\s*(\d+)/u)[1] : '初始状态待填写');
+    function showCasting(panel) {
+        if (!ApiService.workInfo) return;
+        const target = button(panel, '配置玩家身份', () => {
+            activeWork=workKey(char);
+            activeWorkBook=null;
+            renderAll();
+        });
+        ApiService.workInfo(workKey(char)).then(({draft})=>{
+            const slot=draft?.casting?.find(b=>b.character_id===char._id && b.opening_id===String(index));
+            const names=draft?.personas?.filter(p=>slot?.persona_ids.includes(p.id)).map(p=>p.name);
+            target.textContent = '玩家身份 · '+(names?.join('、') || '账号称呼')+' ›';
+        }).catch(()=>{target.textContent='身份读取失败 · 打开作品信息';});
+    }
     const slots = group(source);
     for (const [kind, key, title] of [['opening_image', 'image_asset', '场景图'], ['scene_idle', 'idle_asset', '循环待机'], ['opening_video', 'asset', '开场视频']]) {
         const own = opening[key], inherited = kind === 'scene_idle' && !own && media.scenes?.[place];
@@ -2996,7 +3011,7 @@ function drawPlotCanvas(root, char, index, draft, refresh) {
         if (!closing)el('goals').scrollIntoView?.({ block: 'nearest' });
     });
     if (window.aitaPlotBoard && ApiService.plotLayout) {
-        window.aitaPlotBoard({ graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button,
+        window.aitaPlotBoard({ showCasting, graph, char, index, start, slots, links, draft, plan, modify, refresh, make, button,
             newGoal, newNode, api: ApiService, picker: showMediaPicker, kinds: characterMediaKinds, selectAsset, toast: showToast });
     }
     detail.hidden = true;
@@ -5050,6 +5065,145 @@ function workTree(name, characters, card) {
       <small>角色入口　${characters.length}</small>${characters.map(card).join('')}</div></details>`;
 }
 
+async function greetingHash(raw) {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function chooseTestRole(char, openingId, published) {
+    let options;
+    if (published) {
+        const { characters } = await ApiService.publicDirectory();
+        options = characters.find(c => c.id === char._id)?.openings.find(o => o.id === String(openingId))?.personas;
+    } else {
+        const work = workKey(char);
+        const draft = pageEdits.get(work)?.draft ?? (await ApiService.workInfo(work)).draft;
+        const slot = draft?.casting?.find(b => b.character_id === char._id && b.opening_id === String(openingId));
+        if (slot) {
+            const raw = [char.data.first_mes, ...(char.data.alternate_greetings || [])][openingId];
+            if (slot.sha256 !== await greetingHash(raw)) throw Error('开场已修改，请重新核对身份。');
+            options = draft.personas.filter(p => slot.persona_ids.includes(p.id));
+        }
+    }
+    if (!options) return;
+    if (!options.length) throw Error('请核对开场与身份关联。');
+    if (options.length === 1) return options[0];
+    const dialog = document.createElement('dialog');
+    dialog.className = 'rounded-xl p-5 max-w-sm';
+    dialog.innerHTML = '<h3>你将以谁的身份进入？</h3>';
+    for (const p of options) {
+        const button = document.createElement('button');
+        button.className = 'block text-left p-3 w-full border-b';
+        button.textContent = [p.name,p.description].filter(Boolean).join(' · ');
+        button.onclick = () => dialog.close(p.id);
+        dialog.append(button);
+    }
+    const cancel = document.createElement('button');
+    cancel.textContent = '取消';
+    cancel.onclick = () => dialog.close();
+    dialog.append(cancel);
+    document.body.append(dialog);
+    dialog.showModal();
+    await new Promise(resolve => dialog.onclose = resolve);
+    dialog.remove();
+    const selected = options.find(p => p.id === dialog.returnValue);
+    if (!selected) throw Error('已取消');
+    return selected;
+}
+
+function editCast(box, group, draft, dirty) {
+    const roles = draft.personas ??= [];
+    draft.casting ??= [];
+    const rows = group.flatMap(c => [c.data.first_mes, ...(c.data.alternate_greetings || [])].map((raw,i) =>
+        ({c, raw, id:String(i), label:c.data.name+' · '+(i || '主开场')+' · '+(openingSceneName(raw)||'未命名')})));
+    const hashes = Promise.all(rows.map(row => greetingHash(row.raw)));
+    let epoch = 0;
+    async function draw() {
+        const current = ++epoch;
+        const sums = await hashes;
+        if (current !== epoch) return;
+        box.replaceChildren();
+        const add = document.createElement('button');
+        add.type = 'button';
+        add.textContent = '＋ 添加玩家身份';
+        add.onclick = () => { roles.push({id:crypto.randomUUID(),name:'',description:''}); dirty(); draw(); };
+        box.append(add);
+        for (const role of roles) {
+            const item = document.createElement('details');
+            item.open = !role.name;
+            item.innerHTML = '<summary></summary><label>身份名<input maxlength="24"></label><label>公开人设与关系<textarea maxlength="1200" rows="2"></textarea></label><button type="button">移除身份</button>';
+            const name = item.querySelector('input'), bio = item.querySelector('textarea');
+            name.value = role.name;
+            bio.value = role.description;
+            const title = () => item.querySelector('summary').textContent = role.name || '新身份';
+            title();
+            name.oninput = () => { role.name = name.value.trim(); title(); dirty(); };
+            bio.oninput = () => { role.description = bio.value; dirty(); };
+            item.querySelector('button').onclick = () => {
+                if (!confirm('移除该身份及全部关联？无身份限制的开场将使用账号称呼。')) return;
+                roles.splice(roles.indexOf(role),1);
+                for (const b of draft.casting) b.persona_ids = b.persona_ids.filter(id => id !== role.id);
+                draft.casting = draft.casting.filter(b => b.persona_ids.length);
+                dirty(); draw();
+            };
+            box.append(item);
+        }
+        if (!roles.length) return;
+        const list = document.createElement('div');
+        list.style.cssText = 'max-height:340px;overflow:auto;margin-top:10px';
+        rows.forEach(({c,id,label},i) => {
+            const slot = draft.casting.find(b=>b.character_id===c._id && b.opening_id===id);
+            const line = document.createElement('div');
+            line.style.cssText = 'padding:8px 0;border-top:1px solid #8883';
+            line.textContent = label;
+            const stale = slot && sums[i] !== slot.sha256;
+            if (stale) {
+                const reset = document.createElement('button');
+                reset.textContent = '开场已变更 · 清除旧关联';
+                reset.onclick = () => {draft.casting.splice(draft.casting.indexOf(slot),1);dirty();draw();};
+                line.append(reset);
+            }
+            const choices = document.createElement('div');
+            choices.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px';
+            for (const role of roles) {
+                const wrap = document.createElement('label'), check = document.createElement('input');
+                wrap.style.cssText = 'display:flex;align-items:center;gap:4px;margin:0';
+                check.type = 'checkbox';check.style.width = 'auto';
+                check.checked = !!slot?.persona_ids.includes(role.id);
+                check.disabled = !!stale;
+                check.onchange = () => {
+                    let b = draft.casting.find(v=>v.character_id===c._id && v.opening_id===id);
+                    if (!b) {
+                        b = {character_id:c._id,opening_id:id,sha256:sums[i],persona_ids:[]};
+                        draft.casting.push(b);
+                    }
+                    b.persona_ids = b.persona_ids.filter(v=>v!==role.id);
+                    if (check.checked) b.persona_ids.push(role.id);
+                    if (!b.persona_ids.length) draft.casting.splice(draft.casting.indexOf(b),1);
+                    dirty();
+                };
+                const caption = document.createElement('span');
+                caption.textContent = role.name || '新身份';
+                caption.dataset.cast = role.id;
+                wrap.append(check,caption);choices.append(wrap);
+            }
+            line.append(choices);list.append(line);
+        });
+        for (const orphan of draft.casting.filter(b=>!rows.some(r=>r.c._id===b.character_id && r.id===b.opening_id))) {
+            const reset = document.createElement('button');
+            reset.type='button';
+            reset.textContent = '移除失效关联 · '+orphan.character_id+' / '+orphan.opening_id;
+            reset.onclick = () => {draft.casting.splice(draft.casting.indexOf(orphan),1);dirty();draw();};
+            list.append(reset);
+        }
+        box.append(list);
+    }
+    box.oninput = () => {
+        for (const label of box.querySelectorAll('[data-cast]')) label.textContent = roles.find(r=>r.id===label.dataset.cast)?.name || '新身份';
+    };
+    draw();
+}
+
 async function renderWorkPage(main) {
     const work = activeWork;
     const group = state.characters.filter(c => workKey(c) === work);
@@ -5089,7 +5243,7 @@ async function renderWorkPage(main) {
         <label>一句话简介<input data-field="work_summary" maxlength="240" placeholder="用一句话告诉玩家故事从哪里开始"></label>
         <label>作品介绍<textarea data-field="description" rows="5" maxlength="6000" placeholder="支持分段。仅填写可公开的剧情背景。"></textarea></label>
         <label>标签<input data-field="tags" placeholder="以逗号分隔，最多 16 个"></label>
-        <h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的「剧情设计」中编辑。</p>
+        <h3>玩家身份</h3><p>勾选每个开场可扮演的身份。单选自动绑定，多选由玩家选择，留空使用账号称呼。</p><div data-cast-editor></div><h3>同行角色 · ${entries.length}</h3><p>勾选要展示的已发布角色。攻略目标在对应角色的「剧情设计」中编辑。</p>
         <label>首位展示角色<select data-lead></select></label><div data-members></div></fieldset></section>
         <aside><h3>作品详情预览 · H5</h3><iframe title="H5 作品详情预览"></iframe>
         <small>选择开场可定位到对应文案，不会创建故事。</small></aside></div>`;
@@ -5156,6 +5310,7 @@ async function renderWorkPage(main) {
         });
     }
     function dirty(){ model.dirty=true; refresh(); preview(); }
+    editCast(get('[data-cast-editor]'),group,draft,dirty);
     for (const input of page.querySelectorAll('[data-field]')) {
         const key=input.dataset.field;
         input.value=key==='tags'?draft.tags.join('，'):draft[key];

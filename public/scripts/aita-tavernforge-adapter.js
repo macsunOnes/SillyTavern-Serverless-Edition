@@ -82,7 +82,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
             path: root + '/preview',
             payload: { ...draftPayload(char), opening_id: branch.openingId ?? 0, prompt_opening: opening?.content,
                 scene,
-                player_name: playerName, history: nodes.slice(-24).map(node => ({
+                player_name: opening?.persona?.name || playerName, persona:opening?.persona?.description, history: nodes.slice(-24).map(node => ({
                     role: node.role === 'user' ? 'user' : 'assistant', content: (node.source ?? node.content).slice(0, 4000),
                 })), ...extras },
         };
@@ -272,9 +272,9 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 revision: branch.draftRevision, node_id: nodeId,
             });
         },
-        startPublishedStory(char, openingId, playerName) {
+        startPublishedStory(char, openingId, playerName, persona_id) {
             return request('/v1/story/start', { character_id: char._id, release_id: char._aita.active_release,
-                opening_id: String(openingId), player_name: playerName });
+                opening_id: String(openingId), player_name: playerName, persona_id });
         },
         listPublishedStories(char) {
             return request('/v1/story/list', { character_id: char._id });
@@ -329,7 +329,7 @@ globalThis.createAitaTavernForgeAdapter = function ({ state, normalizeImportedCh
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
-                    ...draftPayload(char), opening_id: String(openingId), player_name: playerName, input, history, run: true, stream: true, voice_reply: voice,
+                    ...draftPayload(char), opening_id: String(openingId), player_name: branch.nodes[0]?.persona?.name || playerName, persona:branch.nodes[0]?.persona?.description, input, history, run: true, stream: true, voice_reply: voice,
                     node_preview: nodePreview,
                     ...(messages[0]?.content !== branch.nodes[0]?.content && { prompt_opening: messages[0]?.content.slice(0, 12_000) }),
                 }),

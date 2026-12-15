@@ -1,9 +1,10 @@
+import { openingDigest, cleanRoles, type Roles } from './story-persona';
 import { HttpError, json, readJson } from '../http';
 import type { RouteContext, Router } from '../router';
 import { assetKey, readStoryMedia } from './story-media';
 
 type Member = {id:string; release_id:string; public_bio:string; banner:string; previews:Record<string,string>};
-type Page = {title:string; work_summary:string; description:string; tags:string[]; poster:string; trailer:string; members:Member[]};
+type Page = Roles & {title:string; work_summary:string; description:string; tags:string[]; poster:string; trailer:string; members:Member[]};
 type Row = {id:string; revision:number; published_revision:number; draft:string; published:string|null};
 const invalid = () => new HttpError(422,'请检查作品文案、角色版本和素材。');
 const conflict = () => new HttpError(409,'版本已变化，请刷新核对后重试。');
@@ -30,7 +31,7 @@ function clean(data:unknown):Page {
         }
         return {id:field(m.id,128),release_id:field(m.release_id,160),public_bio:field(m.public_bio,4000),banner:asset(m.banner),previews};
     });
-    return {title:field(p.title,100),work_summary:field(p.work_summary,240),description:field(p.description,6000),
+    return {...cleanRoles(p),title:field(p.title,100),work_summary:field(p.work_summary,240),description:field(p.description,6000),
         tags:[...new Set(p.tags.map(t=>field(t,32)).filter(Boolean))],poster:asset(p.poster),trailer:asset(p.trailer),members};
 }
 const media = (id:string, kind:string, digest:string) => digest ? '/story/work-media/'+id+'/'+kind+'/'+digest : undefined;
@@ -71,7 +72,7 @@ export function registerWorkInfo(router:Router,path:string,allowed:(ctx:RouteCon
     }
     router.on('GET',path,async ctx=>{
         const row=await ctx.env.DB.prepare('SELECT revision,published_revision,draft FROM aita_work_pages WHERE work=?').bind(key(ctx)).first<Row>();
-        return json(row ? {...row,draft:JSON.parse(row.draft)} : {revision:0,published_revision:0},{headers:{'cache-control':'no-store'}});
+        return json({supports_casting:true,...(row ? {...row,draft:JSON.parse(row.draft)} : {revision:0,published_revision:0})},{headers:{'cache-control':'no-store'}});
     });
     router.on('PUT',path,async ctx=>{
         const work=key(ctx);
@@ -93,6 +94,20 @@ export function registerWorkInfo(router:Router,path:string,allowed:(ctx:RouteCon
         if (!row || row.revision!==revision) throw conflict();
         const page=clean(JSON.parse(row.draft));
         if (!page.title || !page.work_summary || !page.members.length) throw new HttpError(422,'请填写作品名、一句话简介并选择已发布角色。');
+        // Validate the exact released text before publishing a positional binding.
+        for (const id of new Set(page.casting?.map(b=>b.character_id))) {
+            const member=page.members.find(m=>m.id===id);
+            if (!member) throw new HttpError(422,'请先添加有身份关联的已发布角色。');
+            const release=await db.prepare('SELECT content_json FROM aita_character_releases WHERE character_id=? AND release_id=?')
+                .bind(id,member.release_id).first<{content_json:string}>();
+            if (!release) throw conflict();
+            const card=JSON.parse(release.content_json).card.data;
+            const openings=[card.first_mes,...(card.alternate_greetings??[])];
+            for (const slot of page.casting!.filter(b=>b.character_id===id)) {
+                const raw=openings[Number(slot.opening_id)];
+                if (!raw || await openingDigest(raw)!==slot.sha256) throw new HttpError(409,'开场内容或顺序已变化，请重新核对身份。');
+            }
+        }
         const keys=[];
         if(page.poster) keys.push(assetKey('work_poster',page.poster));
         if(page.trailer) keys.push(assetKey('work_trailer',page.trailer));

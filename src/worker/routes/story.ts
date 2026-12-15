@@ -1,3 +1,5 @@
+import { choosePersona, lockedPersona, optionsFor, type Persona } from './story-persona';
+import { publicPages } from './work-info';
 import { workMedia } from './work-info';
 import { objectiveEnv } from './objective-catalog';
 import { memoryInstruction, memoryEvidence, memoryInstalled, memoryLive, recentMemory, processMemory, observerSnapshot, type Observation } from './story-memory';
@@ -35,7 +37,7 @@ interface ActiveStory {
 const recordingBytes = 2 * 1024 * 1024;
 const voiceInstruction = '每段台词仅在开引号后用 [简短可听语气] 标记语气。动作和旁白不标语气。';
 
-type StoryOpening = { opening_id?: string; scene?: string[]; opening_video?: unknown };
+type StoryOpening = { player_persona?: Persona; opening_id?: string; scene?: string[]; opening_video?: unknown };
 
 function storyMedia(character: StoryCharacter, opening?: StoryOpening) {
     const id = opening?.opening_id;
@@ -93,12 +95,18 @@ async function startStory(context: RouteContext) {
     const opening = openingCatalog(card, character).find(item => item.id === (body.opening_id ?? '0'));
     if (!opening) throw new HttpError(400, '未找到这个故事开场。');
     const actionSetId = crypto.randomUUID();
-    const playerName = storyPlayerName(body.player_name);
+    const pages = await publicPages(env.STORY_CATALOG ?? env.DB).catch(error=>{
+        if (String(error).includes('no such table: aita_work_pages')) return [];
+        throw error;
+    });
+    const work = pages.find(w=>w.page.members.some(m=>m.id===character.id));
+    const role = choosePersona(work && await optionsFor(work.page,character.id,opening.id,opening.raw),body.persona_id);
+    const playerName = role?.name ?? storyPlayerName(body.player_name);
     const opened = openingTurn(opening.raw, card.name, character, playerName, card.nickname);
     const video = publishedOpeningVideo(character, opening.id);
     const rules = await objectiveEnv(context,character,{opening:opening.id});
     const turn = { ...clientTurn({ ...opened, blocks: storyDisplayBlocks(opened.blocks, card) }, actionSetId),
-        opening_id: opening.id,
+        opening_id: opening.id, ...(role && {player_persona:role}),
         ...initialObjective(rules, character, opening.id),
         ...(body.camp === true && { camp: await openCamp(env, character, opening.raw, playerName) }),
         ...(video && { opening_video: video }) };
@@ -225,7 +233,8 @@ async function forkStory(context: RouteContext) {
     if (selected?.sequence !== sequence) throw new HttpError(404, '没有找到这个轮次。');
     const character = await resolveCharacter(env, parent.character_id, parent.release_id);
     const name = character.card.data.name;
-    const player = storyPlayerName(body.player_name);
+    const role = await lockedPersona(env.DB,session,owner);
+    const player = role?.name ?? storyPlayerName(body.player_name);
     const history: StoryMessage[] = [];
     for (const row of results.reverse()) {
         if (row.choice) history.push({ role: 'user', content: row.choice });
@@ -249,7 +258,7 @@ async function forkStory(context: RouteContext) {
         env.DB.prepare(`INSERT INTO liveavatar_story_transcript (session_id, sequence, choice, raw, turn_json${memoryInstalled(env) ? ', memory_observers' : ''})
             SELECT ?, sequence, choice, raw, CASE WHEN sequence = ? THEN ? ELSE turn_json END${memoryInstalled(env) ? ', memory_observers' : ''}
             FROM liveavatar_story_transcript WHERE session_id = ? AND sequence <= ? ORDER BY sequence`)
-            .bind(id, sequence, JSON.stringify(snapshot), session, sequence),
+            .bind(id, sequence, JSON.stringify({...snapshot,...(sequence===0 && {opening_id:JSON.parse(selected.turn_json || '{}')?.opening_id,player_persona:role})}), session, sequence),
         ...(env.AITA_STORY_VOICE ? [env.DB.prepare(`INSERT INTO aita_story_voice
             (session_id, sequence, segment, audio_id, blocks_json)
             SELECT ?, sequence, segment, audio_id, blocks_json FROM aita_story_voice
@@ -412,9 +421,10 @@ async function syncStory(context: RouteContext, session: string, body: Record<st
         (body.character_id !== undefined && body.character_id !== head.character_id)) {
         throw new HttpError(404, '没有找到这个故事。');
     }
-    const sync = { session, revision: head.revision, latest_sequence: head.latest_sequence };
+
     const character = await resolveCharacter(context.env, head.character_id, head.release_id);
     const opening = head.opening_json ? JSON.parse(head.opening_json) as StoryOpening : undefined;
+    const sync = { session, revision: head.revision, latest_sequence: head.latest_sequence, player_persona:opening?.player_persona };
     const originalMedia = storyMedia(character, opening);
     const media = await resumeStoryMedia(context.env, character, opening, head.opening_raw);
     const includesNewIllustration = !!media.opening_image && !originalMedia.opening_image;
@@ -513,7 +523,7 @@ export function storyReplyInstruction(card: StoryCard, character: Pick<StoryChar
 }
 
 function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard, lore: StoryEntry[],
-    history: StoryMessage[], voice: boolean, playerName?: string, audience?: unknown): Response {
+    history: StoryMessage[], voice: boolean, playerName?: string, audience?: unknown, persona = ''): Response {
     const cancelled = new AbortController();
     const signal = AbortSignal.any([context.request.signal, cancelled.signal, AbortSignal.timeout(125_000)]);
     const encoder = new TextEncoder();
@@ -626,7 +636,7 @@ function replyStream(context: RouteContext, story: ActiveStory, card: StoryCard,
                     const live = memoryLive(context.env, story.id);
                     const instruction = storyReplyInstruction(card, format, story.scene, previousStatus, playerName, voice, retry, live);
                     const messages = storyMessages(card, { ...story.character.world, entries: lore }, dialogueHistory,
-                        instruction, false, playerName, story.character.preset, live ? memoryInstruction(evidence) : '');
+                        instruction, false, playerName, story.character.preset, live ? memoryInstruction(evidence) : '', persona);
                     const hint = objectiveHint(guidedObjective(rules, story.character, previousTurn.objective, [story.character.id]));
                     if (hint) messages.at(-1)!.content += hint;
                     stage = 'model';
@@ -782,9 +792,10 @@ async function suggestReplies(context: RouteContext) {
     const session = requireString(body.session, 'session', 36);
     const previous = previousSuggestions(body.previous);
     const owner = context.identity.diagnosticId;
-    const playerName = storyPlayerName(body.player_name);
+    const role = await lockedPersona(context.env.DB,session,owner);
+    const playerName = role?.name ?? storyPlayerName(body.player_name);
     const settings = await readStorySuggestionSettings(context.env.STORY_CATALOG ?? context.env.DB);
-    const persona = body.mode === 'impersonate' ? '' : await boundStoryPersona(context.env.DB, session, owner);
+    const persona = role?.description ?? (body.mode === 'impersonate' ? '' : await boundStoryPersona(context.env.DB, session, owner));
     const suggestionCacheKey = JSON.stringify([suggestionPromptVersion, memoryLive(context.env, session), settings.version, playerName ?? '', persona]);
     const row = await context.env.DB.prepare(`SELECT story.history_json, story.scene_json, story.character_id, story.release_id,
             (SELECT json_extract(turn_json, '$.objective') FROM liveavatar_story_transcript
@@ -835,7 +846,7 @@ export async function suggestDraftReplies(context: RouteContext, character: Stor
     openingRaw: string, scene: string[] | undefined, body: Record<string, unknown>) {
     return generateStorySuggestions(context, {
         character, history, openingRaw, scene, impersonate: body.mode === 'impersonate',
-        playerName: storyPlayerName(body.player_name), persona: '',
+        playerName: storyPlayerName(body.player_name), persona: typeof body.persona==='string' ? body.persona.slice(0,1200) : '',
         settings: await readStorySuggestionSettings(context.env.DB), previous: previousSuggestions(body.previous),
     });
 }
@@ -862,7 +873,7 @@ async function generateStorySuggestions(context: RouteContext, {
             [...(entry.content ?? '').matchAll(/【(?=[^】]*(?:主角|玩家))[^】]*】([^【]*)/gu)].map(m => m[1]!.trim().slice(0, 800))
         ).filter(Boolean).slice(0, 2);
         const identity = {
-            玩家在本故事中的身份: playerProfile,
+            玩家在本故事中的身份: persona ? [persona] : playerProfile,
             玩家称呼: playerName ?? null, 对话角色: card.name,
             身份依据: '玩家是开场中对话角色面对的人。示例中的玩家台词属于玩家，对话角色的台词不属于玩家。',
             玩家示例台词: (card.mes_example ?? '').split(/\r?\n/u)
@@ -1053,8 +1064,9 @@ async function storyRequest(context: RouteContext) {
         const lore = story.character.world.entries;
         const choice = requireString(body.text, 'text', 500).trim();
         if (!choice) throw new HttpError(400, '请输入文字。');
+        const role = await lockedPersona(context.env.DB,story.id,context.identity.diagnosticId);
         const response = replyStream(context, story, card, lore, [...story.history, { role: 'user', content: choice }],
-            body.voice === true, storyPlayerName(body.player_name), body.audience);
+            body.voice === true, role?.name ?? storyPlayerName(body.player_name), body.audience, role?.description);
         streaming = true;
         return response;
     } finally {

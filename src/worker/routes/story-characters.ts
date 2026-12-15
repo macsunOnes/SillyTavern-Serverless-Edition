@@ -1,3 +1,4 @@
+import { optionsFor } from './story-persona';
 import { publicPages, pageFields } from './work-info';
 import { HttpError } from '../http';
 import { parseTurn, type StoryCard } from './story-format';
@@ -121,19 +122,21 @@ export async function storyCatalog(env: Env) {
         if (String(error).includes('no such table: aita_work_pages')) return [];
         throw error;
     });
-    return results.map(row => {
+    return Promise.all(results.map(async row => {
         const character = publishedCharacter(row);
         const entry = publicCharacter(character.card.data, character);
         for (const {id,page} of pages) {
             const member = page.members.find(m=>m.id===entry.id);
             if (!member) continue;
-            return {...entry,...pageFields(id,page,member),openings:entry.openings.map(o=>{
+            return {...entry,...pageFields(id,page,member),openings:await Promise.all(entry.openings.map(async o=>{
                 const preview = member.release_id===entry.release_id && member.previews[o.id];
-                return preview ? {...o,preview} : o;
-            })};
+                const raw = o.id==='0' ? character.card.data.first_mes : character.card.data.alternate_greetings?.[Number(o.id)-1];
+                const personas = await optionsFor(page,entry.id,o.id,raw??'');
+                return {...o,...(preview && {preview}),...(personas && {personas})};
+            }))};
         }
         return entry;
-    });
+    }));
 }
 
 export async function storyCover(env: Env, digest: string | undefined) {

@@ -1,3 +1,5 @@
+import { openingDigest, cleanRoles, choosePersona } from '../../src/worker/routes/story-persona';
+import { storyMessages } from '../../src/worker/routes/story-format';
 import pageSchema from '../../migrations/0016_aita_work_pages.sql?raw';
 import objectiveSchema from '../../migrations/0015_aita_objectives.sql?raw';
 import { applyD1Migrations, createExecutionContext, env } from 'cloudflare:test';
@@ -743,4 +745,41 @@ it('expands ST names in draft context and streamed actions without rewriting pla
     const prompt = run.mock.calls[0]?.[1].messages.map(m => m.content).join('\n');
     expect(prompt).toContain('小林请坐');
     expect(prompt).toContain('我写下{{user}}。');
+});
+
+it('locks a published work persona across resume and forks and rejects incompatible identities', async () => {
+    const id='persona-test';
+    const raw='<场景>门口|午后|微风</场景>\n「{{user}}，回来了？」\n<状态>30|期待|你好</状态>';
+    const data={name:'白洁',first_mes:raw,alternate_greetings:[raw],scenario:'{{persona}}'};
+    const body=JSON.stringify({card:{data},world:{entries:[]},subtitle:'简介',scenePolicy:'required'});
+    await env.DB.prepare("INSERT INTO aita_character_releases VALUES (?,?,1,?,'test',0)").bind(id,'cast1',body).run();
+    await env.DB.prepare('INSERT INTO aita_character_directory(character_id,release_id) VALUES (?,?)').bind(id,'cast1').run();
+    const personas=[{id:'wang',name:'王申',description:'白洁的丈夫'},{id:'gao',name:'高义',description:'校长'}];
+    const slot={character_id:id,opening_id:'0',sha256:await openingDigest(raw),persona_ids:['wang']};
+    const draft={title:'作品',work_summary:'简介',description:'',tags:[],poster:'',trailer:'',
+        members:[{id,release_id:'cast1',previews:{},public_bio:'',banner:''}],personas,
+        casting:[slot,{...slot,opening_id:'1',persona_ids:['wang','gao']}]};
+    expect(()=>cleanRoles({...draft,casting:[slot,slot]})).toThrow();
+    expect(()=>choosePersona([],undefined)).toThrow();
+    expect((await send('/work-info?work=cast',{revision:0,draft},'PUT')).status).toBe(200);
+    expect((await send('/work-info/publish?work=cast',{revision:1})).status).toBe(200);
+    expect((await storyCatalog(env)).find(c=>c.id===id)?.openings[0]).toMatchObject({personas:[personas[0]]});
+    const token=await storyTestAccount();
+    const post=(path:string,payload:object)=>worker.fetch(new Request(root+'/v1/story/'+path,{method:'POST',
+        body:JSON.stringify(payload),headers:{Host:new URL(root).host,Authorization:'Bearer '+token}}) as Parameters<typeof worker.fetch>[0],{...actor,AITA_ACCOUNTS:env.DB,AITA_STORY_ORIGIN:root},createExecutionContext());
+    const req={character_id:id,player_name:'冒名',opening_id:'0'};
+    expect((await post('start',{...req,persona_id:'gao'})).status).toBe(422);
+    expect((await post('start',{...req,opening_id:'1'})).status).toBe(422);
+    const second=await (await post('start',{...req,opening_id:'1',persona_id:'gao'})).json();
+    expect(second).toMatchObject({turn:{player_persona:personas[1]}});
+    const result=await (await post('start',req)).json<{session:string;turn:unknown}>();
+    expect(JSON.stringify(result.turn)).toContain('王申，回来了');
+    expect(JSON.stringify(result.turn)).not.toContain('冒名');
+    const child=await (await post('fork',{session:result.session,sequence:0,player_name:'其他'})).json<{session:string}>();
+    for(const session of [result.session,child.session]){
+        expect(await (await post('resume',{session,sync:true})).json()).toMatchObject({player_persona:personas[0]});
+    }
+    const prompt=storyMessages(data,[],[],'',false,'王申',undefined,'','白洁的丈夫');
+    expect(prompt[0]?.content).toContain('白洁的丈夫');
+    expect(prompt[0]?.content).not.toContain('{{persona}}');
 });

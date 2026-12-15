@@ -73,6 +73,7 @@ function draftStoryNodes(input: unknown): Input[] {
             id: draftStoryId(node.id), role: node.role,
             content: requireString(node.content, '试玩消息', 32_000),
             ...(typeof node.source === 'string' && { source: node.source.slice(0, 32_000) }),
+            ...(node.persona == null ? {} : {persona:object(node.persona,'玩家身份')}),
             ...(node.storyTurn == null ? {} : { storyTurn: object(node.storyTurn, '试玩回复') }),
         };
     });
@@ -438,7 +439,7 @@ async function previewDraft(context: RouteContext) {
             const retry = budget === 1024;
             if (retry) emit({ type: 'voice.reset' });
             const instruction = storyReplyInstruction(card, draft, scene, status, playerName, voice, retry);
-            const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, playerName, draft.preset), budget,
+            const raw = await streamCompletion(context, storyMessages(card, draft.world, history, instruction, false, playerName, draft.preset, '', typeof body.persona==='string' ? body.persona.slice(0,1200) : ''), budget,
                 signal, text => emit({ type: 'preview', blocks: storyDisplayBlocks(previewStoryBlocks(text, card, input, voice, playerName), card) }), draft.preset);
             try {
                 const reply = expandStoryTurn(parseTurn(normalizeStoryReplyTags(withoutStoryPlayerDialogue(raw, card.name, input)),
