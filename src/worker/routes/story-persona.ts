@@ -3,8 +3,7 @@ import { storyPlayerName } from './story-format';
 
 export type Persona = { id:string; name:string; description:string };
 export type Casting = { character_id:string; opening_id:string; sha256:string; persona_ids:string[] };
-type Outfit = {name:string;description:string;image:string;expression:string};
-type StudioPersona = Persona & {title?:string;extensions?:{aita_media:{outfits:Outfit[]}}};
+type StudioPersona = Persona & {title?:string;avatar?:string};
 export type Roles = { personas?:StudioPersona[]; casting?:Casting[] };
 
 export function cleanRoles(p:Roles):Roles {
@@ -24,16 +23,9 @@ export function cleanRoles(p:Roles):Roles {
             if (typeof v.title!=='string' || v.title.length>80) return fail();
             role.title=v.title.trim();
         }
-        if (v.extensions!==undefined) {
-            const outfits=v.extensions?.aita_media?.outfits;
-            if (!Array.isArray(outfits) || outfits.length<1 || outfits.length>10) return fail();
-            const mediaId=(id:string)=>typeof id==='string' && (id==='' || /^[a-f0-9]{64}$/u.test(id));
-            role.extensions={aita_media:{outfits:outfits.map(o=>{
-                if (!o || typeof o.name!=='string' || o.name.length>20 ||
-                    typeof o.description!=='string' || o.description.length>60 ||
-                    !mediaId(o.image) || !mediaId(o.expression)) return fail();
-                return {name:o.name.trim(),description:o.description.trim(),image:o.image,expression:o.expression};
-            })}};
+        if (v.avatar!==undefined) {
+            if (typeof v.avatar!=='string' || !/^[a-f0-9]{64}$/u.test(v.avatar)) return fail();
+            role.avatar=v.avatar;
         }
         return role;
     }),casting:casting.map(b=>{

@@ -72,7 +72,7 @@ export function registerWorkInfo(router:Router,path:string,allowed:(ctx:RouteCon
     }
     router.on('GET',path,async ctx=>{
         const row=await ctx.env.DB.prepare('SELECT revision,published_revision,draft FROM aita_work_pages WHERE work=?').bind(key(ctx)).first<Row>();
-        return json({supports_casting:true,...(row ? {...row,draft:JSON.parse(row.draft)} : {revision:0,published_revision:0})},{headers:{'cache-control':'no-store'}});
+        return json({supports_casting:true,...(row ? {...row,draft:clean(JSON.parse(row.draft))} : {revision:0,published_revision:0})},{headers:{'cache-control':'no-store'}});
     });
     router.on('PUT',path,async ctx=>{
         const work=key(ctx);
@@ -113,14 +113,11 @@ export function registerWorkInfo(router:Router,path:string,allowed:(ctx:RouteCon
         if(page.trailer) keys.push(assetKey('work_trailer',page.trailer));
         for(const m of page.members) if(m.banner) keys.push(assetKey('character_banner',m.banner));
         for(const persona of page.personas??[]) {
-            for(const outfit of persona.extensions?.aita_media.outfits??[]) {
-                if(outfit.image) keys.push(assetKey('avatar',outfit.image));
-                if(outfit.expression) keys.push(assetKey('avatar',outfit.expression));
-            }
+            if(persona.avatar) keys.push(assetKey('avatar',persona.avatar));
         }
         for(const k of new Set(keys)) if(!(await ctx.env.BUCKET.head(k))?.size) throw invalid();
         // Check release bindings and exclusive membership in the same statement as publication.
-        const result=await db.prepare(`UPDATE aita_work_pages SET published=draft,published_revision=revision
+        const result=await db.prepare(`UPDATE aita_work_pages SET published=?,published_revision=revision
             WHERE work=? AND revision=? AND NOT EXISTS (
               SELECT 1 FROM json_each(aita_work_pages.draft,'$.members') m
               LEFT JOIN aita_character_directory d ON d.character_id=json_extract(m.value,'$.id')
@@ -129,7 +126,7 @@ export function registerWorkInfo(router:Router,path:string,allowed:(ctx:RouteCon
                 OR EXISTS (SELECT 1 FROM json_each(m.value,'$.previews') p WHERE CAST(p.key AS INTEGER)>
                     coalesce(json_array_length(r.content_json,'$.card.data.alternate_greetings'),0))
                 OR EXISTS (SELECT 1 FROM aita_work_pages other,json_each(other.published,'$.members') om
-                    WHERE other.work<>? AND json_extract(om.value,'$.id')=d.character_id))`).bind(work,revision,work).run();
+                    WHERE other.work<>? AND json_extract(om.value,'$.id')=d.character_id))`).bind(JSON.stringify(page),work,revision,work).run();
         if(!result.meta.changes) throw new HttpError(409,'请核对角色版本、开场序号及角色是否已在其他作品发布。');
         return json({published_revision:revision});
     });

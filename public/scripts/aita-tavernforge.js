@@ -5088,6 +5088,16 @@ async function readWorkDraft(work) {
     return pageEdits.get(work)?.draft ?? draft;
 }
 
+function showPersonaAvatar(slot, role) {
+    slot.textContent = Array.from(role.name || '新身份')[0];
+    if (!role.avatar) return;
+    const image = document.createElement('img');
+    image.alt = '';
+    image.src = ApiService.characterMediaPath('avatar',role.avatar);
+    image.onerror = () => { slot.textContent = Array.from(role.name || '新身份')[0]; };
+    slot.replaceChildren(image);
+}
+
 function paintPersonaList(tree, roles) {
     const work = tree.dataset.workKey;
     tree.querySelector('[data-count]').textContent = roles.length;
@@ -5100,7 +5110,7 @@ function paintPersonaList(tree, roles) {
         row.setAttribute('aria-pressed', String(activeWork === work && activePersona === role.id));
         const name = role.name || '新身份';
         row.innerHTML = '<span aria-hidden="true"></span><strong></strong>';
-        row.firstChild.textContent = Array.from(name)[0];
+        showPersonaAvatar(row.firstChild, role);
         row.lastChild.textContent = name;
         return row;
     }));
@@ -5169,12 +5179,17 @@ async function chooseTestRole(char, openingId, published) {
 
 function editPersonaProfile(panel, role, model, dirty, refresh) {
     panel.innerHTML = `<h3>身份信息</h3>
+        <div class="persona-avatar">
+            <span aria-hidden="true"></span>
+            <button type="button" data-upload-avatar></button>
+            <input type="file" accept="image/jpeg,image/png" hidden>
+            <button type="button" data-remove-avatar>移除头像</button>
+        </div>
         <label>姓名<input maxlength="24" placeholder="玩家在故事中的称呼"></label>
         <label>简短介绍<input maxlength="80" placeholder="一句话介绍身份及人物关系"></label>
         <label>详细人设<textarea maxlength="1200" rows="5" placeholder="经历、性格、说话方式和目标"></textarea></label>
-        <h3>身份形象</h3><div data-outfit-tabs></div><div data-outfit></div>
         <button type="button" data-remove-role>移除身份</button>`;
-    const fields = panel.querySelectorAll('input,textarea');
+    const fields = panel.querySelectorAll('label input,label textarea');
     ['name','title','description'].forEach((key,index)=>{
         const input = fields[index];
         input.value = role[key] || '';
@@ -5187,93 +5202,50 @@ function editPersonaProfile(panel, role, model, dirty, refresh) {
             if (key==='title' && !role.title) delete role.title;
             update();
             dirty();
-            if (key==='name') refreshPersonaList(activeWork,model.draft);
+            if (key==='name') {
+                if (!role.avatar) drawAvatar();
+                refreshPersonaList(activeWork,model.draft);
+            }
         };
     });
-    const outfits = role.extensions?.aita_media?.outfits ?? [{name:'',description:'',image:'',expression:''}];
-    function updateOutfits() {
-        role.extensions ??= {};
-        role.extensions.aita_media = {outfits};
+    const picker = panel.querySelector('input[type=file]');
+    const upload = panel.querySelector('[data-upload-avatar]');
+    const remove = panel.querySelector('[data-remove-avatar]');
+    const work = activeWork;
+    function drawAvatar() {
+        showPersonaAvatar(panel.querySelector('.persona-avatar span'),role);
+        upload.textContent = role.avatar ? '更换头像' : '上传头像';
+        remove.hidden = !role.avatar;
+    }
+    function setAvatar(id) {
+        if (id) role.avatar = id;
+        else delete role.avatar;
+        drawAvatar();
         dirty();
+        refreshPersonaList(work,model.draft);
     }
-    const tabs = panel.querySelector('[data-outfit-tabs]');
-    const body = panel.querySelector('[data-outfit]');
-    function show(index) {
-        tabs.replaceChildren();
-        const item = outfits[index];
-        const nameOf = i => outfits[i].name || (i===0?'默认服装':'服装 '+(i+1));
-        function tab(label, click) {
-            const b = document.createElement('button');
-            b.type = 'button';
-            b.textContent = label;
-            b.onclick = click;
-            tabs.append(b);
-            return b;
+    drawAvatar();
+    remove.onclick = () => setAvatar(null);
+    upload.onclick = () => picker.click();
+    picker.onchange = async () => {
+        const file = picker.files[0];
+        if (!file) return;
+        upload.disabled = remove.disabled = true;
+        model.pending++;
+        refresh();
+        let error;
+        try {
+            const asset = await ApiService.uploadCharacterMedia('avatar',file);
+            setAvatar(asset.id);
+        } catch (err) {
+            error = err.message;
+        } finally {
+            model.pending--;
+            picker.value = '';
+            upload.disabled = remove.disabled = false;
+            refresh(error);
         }
-        outfits.forEach((_,i)=>tab(nameOf(i),()=>show(i)).setAttribute('aria-pressed',String(i===index)));
-        tab('＋ 添加服装',()=>{
-            outfits.push({name:'',description:'',image:'',expression:''});
-            updateOutfits();
-            show(outfits.length-1);
-        }).disabled = outfits.length >= 10;
-        body.innerHTML = `<label>服装名称<input maxlength="20" placeholder="例如，日常便服"></label>
-            <label>服装描述<textarea rows="2" maxlength="60" placeholder="款式和穿着场合"></textarea></label>
-            <div class="persona-images"></div>`;
-        ['name','description'].forEach((key,i)=>{
-            const input = body.querySelectorAll('input,textarea')[i];
-            input.value = item[key];
-            input.oninput = () => {
-                item[key] = input.value;
-                tabs.children[index].textContent = nameOf(index);
-                updateOutfits();
-            };
-        });
-        for (const [key,title] of [['image','全身图'],['expression','表情图（可选）']]) {
-            const slot = document.createElement('div');
-            slot.innerHTML = `<label>${title}<span></span><input type="file" accept="image/jpeg,image/png"></label><button type="button">移除图片</button>`;
-            const button = slot.querySelector('button');
-            const thumb = slot.querySelector('span');
-            const draw = () => {
-                button.hidden = !item[key];
-                thumb.textContent = '＋ 添加图片';
-                if (item[key]) {
-                    const image = document.createElement('img');
-                    image.src = ApiService.characterMediaPath('avatar',item[key]);
-                    image.alt = title;
-                    thumb.replaceChildren(image);
-                }
-            };
-            draw();
-            button.onclick = () => { item[key]=''; draw(); updateOutfits(); };
-            slot.querySelector('input').onchange = async e=>{
-                const file=e.target.files[0];
-                if (!file) return;
-                model.pending++;
-                refresh();
-                let error;
-                try {
-                    item[key]=(await ApiService.uploadCharacterMedia('avatar',file)).id;
-                    draw();
-                    updateOutfits();
-                } catch(err) { error=err.message; }
-                finally { model.pending--; e.target.value=''; refresh(error); }
-            };
-            body.querySelector('.persona-images').append(slot);
-        }
-        if (index) {
-            const remove = document.createElement('button');
-            remove.type = 'button';
-            remove.textContent = '移除此套服装';
-            remove.onclick = () => {
-                if (!confirm('移除这套服装及它的图片关联？')) return;
-                outfits.splice(index,1);
-                updateOutfits();
-                show(0);
-            };
-            body.append(remove);
-        }
-    }
-    show(0);
+    };
 }
 
 function editCast(box, group, model, dirty, selected, refresh) {
@@ -5327,7 +5299,8 @@ function editCast(box, group, model, dirty, selected, refresh) {
                 button.className='persona-card';
                 const count = draft.casting.filter(b=>b.persona_ids.includes(role.id)).length;
                 button.dataset.role = role.id;
-                button.innerHTML = '<strong></strong><small>'+count+' 个开场</small><p></p>';
+                button.innerHTML = '<span aria-hidden="true"></span><strong></strong><small>'+count+' 个开场</small><p></p>';
+                showPersonaAvatar(button.firstChild,role);
                 button.querySelector('strong').textContent = role.name || '新身份';
                 button.querySelector('p').textContent = role.title || role.description || '待填写人设';
                 button.onclick = () => { activePersona=role.id;renderAll(); };

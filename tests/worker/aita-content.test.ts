@@ -762,7 +762,11 @@ it('locks a published work persona across resume and forks and rejects incompati
     expect(()=>cleanRoles({...draft,casting:[slot,slot]})).toThrow();
     expect(()=>choosePersona([],undefined)).toThrow();
     expect((await send('/work-info?work=cast',{revision:0,draft},'PUT')).status).toBe(200);
+    const legacy={...draft,personas:personas.map(p=>({...p,extensions:{aita_media:{outfits:[{image:'a'.repeat(64)}]}}}))};
+    await env.DB.prepare("UPDATE aita_work_pages SET draft=? WHERE work='cast'").bind(JSON.stringify(legacy)).run();
     expect((await send('/work-info/publish?work=cast',{revision:1})).status).toBe(200);
+    const published=await env.DB.prepare("SELECT published FROM aita_work_pages WHERE work='cast'").first<string>('published');
+    expect(JSON.parse(published!).personas).toEqual(personas);
     expect((await storyCatalog(env)).find(c=>c.id===id)?.openings[0]).toMatchObject({personas:[personas[0]]});
     const token=await storyTestAccount();
     const post=(path:string,payload:object)=>worker.fetch(new Request(root+'/v1/story/'+path,{method:'POST',
@@ -784,13 +788,12 @@ it('locks a published work persona across resume and forks and rejects incompati
     expect(prompt[0]?.content).not.toContain('{{persona}}');
 });
 
-it('round trips optional Studio Persona artwork without exposing it in player options', async () => {
+it('round trips optional Studio Persona avatar without exposing it in player options', async () => {
     const image='a'.repeat(64);
-    const outfit={name:'日常',description:'棉衬衣',image,expression:''};
     const raw='开场';
     const role={id:'wang',name:'王申',description:'丈夫'};
     const draft={title:'作品',work_summary:'简介',description:'',tags:[],poster:'',trailer:'',members:[],
-        personas:[{...role,title:'丈夫',extensions:{aita_media:{outfits:[outfit]}}}],
+        personas:[{...role,title:'丈夫',avatar:image}],
         casting:[{character_id:'hero',opening_id:'0',sha256:await openingDigest(raw),persona_ids:['wang']}]};
     const route='/work-info?work=persona-images';
     expect((await send(route,{revision:0,draft},'PUT',editor)).status).toBe(200);
@@ -799,9 +802,8 @@ it('round trips optional Studio Persona artwork without exposing it in player op
     expect(saved.draft).toEqual(draft);
     expect(await optionsFor(saved.draft,'hero','0',raw)).toEqual([role]);
     expect(()=>cleanRoles({...draft,personas:[{...role,title:'长'.repeat(81)}]})).toThrow();
-    outfit.image='../outside';
+    const legacy={...role,extensions:{aita_media:{outfits:[{image}]}}};
+    expect(cleanRoles({...draft,personas:[legacy]})).toEqual({personas:[role],casting:draft.casting});
+    draft.personas[0]!.avatar='../outside';
     expect((await send(route,{revision:1,draft},'PUT',editor)).status).toBe(422);
-    outfit.image=image;
-    draft.personas[0]!.extensions.aita_media.outfits=Array(11).fill(outfit);
-    expect(()=>cleanRoles(draft)).toThrow();
 });
