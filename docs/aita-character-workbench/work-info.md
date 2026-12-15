@@ -25,7 +25,7 @@ Studio 在「按作品」下显示作品信息、可用的共享世界书与角�
 
 ## Studio 的 H5 预览
 
-作品信息与剧情试玩共用 [aita H5](https://github.com/macsunOnes/aita/tree/20d7963f3bae78431c2e57b1ca965f69909550e6/web/client) 的 App、WorkDetail、OpeningDeck 和 Reader，统一打包到 aita-tavernforge-reader.js。Studio 在 iframe 中提供预览数据、初始页面、历史栈和请求适配。直接进入试玩时，上一页为当前作品详情。返回由 H5 exitReader 和 leave 处理，时间线的故事菜单单独操作。
+作品信息与剧情试玩共用 [aita H5](https://github.com/macsunOnes/aita/tree/eb7eb175c4cc5410af7c565f68f5ae033a3398f4/web/client) 的 App、WorkDetail、OpeningDeck 和 Reader，统一打包到 aita-tavernforge-reader.js。Studio 在 iframe 中提供预览数据、初始页面、历史栈和请求适配。直接进入试玩时，上一页为当前作品详情。返回由 H5 exitReader 和 leave 处理，时间线的故事菜单单独操作。
 
 作品信息页选择开场会定位到文案。试玩中选择开场按角色与开场 ID 恢复分支。两个入口都不创建玩家存档。目录不可用时仍可以当前草稿预览。账号写入与退出登录不接入预览。
 
